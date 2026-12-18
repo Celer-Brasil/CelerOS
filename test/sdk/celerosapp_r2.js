@@ -38,6 +38,28 @@ module.exports = function (check) {
             c.U.end(60);
         }
     }
+    [[240, 320, 0], [410, 502, 24], [480, 480, 0], [800, 480, 0], [1024, 600, 0]].forEach(function (size) {
+        var ctx = fresh(['panels'], function (env) {
+            env.System.getInfo = function () { return { screenW: size[0], screenH: size[1], inset: size[2] }; };
+        });
+        var area = ctx.A.layout.bounds({ top: 40 });
+        var panes = ctx.A.panels.split(area, 90, 40);
+        var a = panes.summary, l = panes.list, b = panes.action, k = ctx.A.panels.scale();
+        check('panels: colunas e rodape ' + size[0], panes.wide === (size[0] >= 800) &&
+              b.y + b.h === area.y + area.h && a.x === b.x && b.w === a.w &&
+              l.x + l.w === area.x + area.w && (panes.wide ?
+              l.x >= a.x + a.w + 6 && l.h === area.h && a.y + a.h + 6 === b.y :
+              l.y === a.y + 96 && l.y + l.h + 6 === b.y));
+        check('panels: raio fisico ' + size[0], Math.abs(k.x * size[0] / 240 - k.y * size[1] / 320) < 0.001);
+        var closed = false;
+        tap(ctx.env, 120, b.y + 20);
+        frames(ctx, 3, function (full) {
+            if (ctx.A.panels.detail('detail', area, full, [{ s: 'Texto', role: 'title' },
+                    { s: new Array(45).join('Detalhes com rolagem. ') }])) closed = true;
+        });
+        check('panels: toque fecha detalhe ' + size[0], closed);
+    });
+
     function size(m) {
         return jsstrip.strip(fs.readFileSync(path.join(ENGINE_DIR, m + '.js'))).length;
     }
@@ -155,6 +177,41 @@ module.exports = function (check) {
     check('layout: Ajustes agrupa quatro colunas no S31 e o toque abre Seguranca',
           !settings.err && first && fourth && first[1] === fourth[1] &&
           first[0] < 60 && fourth[0] > 180 && opened, String(settings.err || JSON.stringify(menu)));
+
+    // O botao dentro da linha do Hardware Lab deve capturar o toque
+    // sem tambem acionar o prompt numerico da linha.
+    [[240, 320], [410, 502, 24], [1024, 600]].forEach(function (size) {
+        var servo, plus, prompts = 0, changes = [], count = 0;
+        var lab = harness.runApp('hub_apps/Hardware Lab/main.js', function (env) {
+            var info = env.System.getInfo(), ui = env.UI;
+            env.System.gpio = {};
+            env.System.getInfo = function () {
+                return Object.assign({}, info, { screenW: size[0], screenH: size[1], inset: size[2] || 0 });
+            };
+            env.System.prompt = function () { prompts++; return null; };
+            var label = ui.text, button = ui.button, end = ui.end;
+            ui.text = function (s, x, y) {
+                if (s === 'Servo' && !servo) servo = [x + 4, y + 4];
+                if (String(s).indexOf('GPIO ') === 0 && changes[changes.length - 1] !== s) changes.push(s);
+                return label.apply(this, arguments);
+            };
+            ui.button = function (s, x, y, w, h) {
+                if (s === '+' && !plus) plus = [x + (w >> 1), y + (h >> 1)];
+                return button.apply(this, arguments);
+            };
+            ui.end = function () {
+                count++;
+                if (count === 2 && servo) env.__harness.tap(servo[0], servo[1]);
+                if (count === 7 && plus) env.__harness.tap(plus[0], plus[1]);
+                if (count > 13) throw { harnessStop: true };
+                return end.apply(this, arguments);
+            };
+        });
+        check('layout: Hardware Lab incrementa o pino uma vez em ' + size[0],
+              !lab.err && prompts === 0 && changes.length === 2 &&
+              Number(changes[1].slice(5)) === Number(changes[0].slice(5)) + 1,
+              String(lab.err || JSON.stringify([servo, plus, changes, prompts])));
+    });
 
     var odd = { x: 3, y: 7, w: 33, h: 28 };
     var a = layout.cell(odd, 4, 3, 0, 3), b = layout.cell(odd, 4, 3, 1, 3);

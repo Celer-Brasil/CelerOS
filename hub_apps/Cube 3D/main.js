@@ -1,6 +1,6 @@
 // CelerOS Cubo 3D — cubo interativo (CelerKit UI 2.0, sem engine).
 // Arraste gira, pinca aproxima (System.getTouches, UMA leitura por quadro),
-// toque no cubo/chip troca solido <-> arestas e o rodape mostra os FPS.
+// toque no cubo/chip troca solido <-> arestas e o topo mostra os FPS.
 // O canvas e uma area pintada pelo app: A.custom (UI.custom nativo nas S3,
 // caminho base na CYD) redesenha so o retangulo do cubo; o chrome (header,
 // chip, FPS) e pintado direto com System.* — um laco de multitoque nao pode
@@ -8,6 +8,7 @@
 // tokens do A.style. ES5 (Duktape).
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 require("celeros.app.style");
 require("celeros.app.icons");
 A.init();
@@ -16,22 +17,25 @@ var T = A.style.T;
 var S = System;
 // nucleo do hub (1.1.0) pode nao ter A.custom: cai no frame total do canvas
 var CUSTOM = !!(A.custom && A.custom.call);
-var L = A.L;
 // tamanho virtual do vidro (240x320; o canvas nativo muda so nas S3)
 var SW = S.screenWidth(), SH = S.screenHeight();
 
 // ---- layout -----------------------------------------------------------------
-var CX = L.x;                       // canvas do cubo
-var HDR = 40;                       // faixa do header pintada pelo app
-var CY = 74;
-var CW = L.w;
-var FOOT = L.bottom - 8;            // 304 no retangular; sobe no watch redondo
-var CH = FOOT - 6 - CY;
-// chip de modo e X alinhados a direita do vidro (nada de x fixo: o watch
-// redondo e mais estreito na area util)
-var CHIP_W = 78, CHIP_H = 24, CHIP_Y = 8;
-var CHIP_X = SW - 8 - 24 - 6 - CHIP_W;
-var XBTN = SW - 8 - 24;
+var area = A.layout.bounds();
+var panel = A.caps.probe();
+var aspect = panel.h * SW / (panel.w * SH);
+var CHIP_W = Math.max(A.layout.widthForHeight(48), S.textWidth("Arestas", 1) + 12);
+var CHIP_H = 30, CHIP_Y = area.y + 2;
+var closeW = Math.max(18, A.layout.widthForHeight(CHIP_H));
+var XBTN = area.x + area.w - closeW;
+var CHIP_X = XBTN - 5 - CHIP_W;
+var fpsW = S.textWidth("120 fps", 1);
+var inline = CHIP_X - area.x >= S.textWidth("Cubo 3D", 2) + fpsW + 12;
+var HDR = CHIP_Y + CHIP_H + 6 + (inline ? 0 : S.fontHeight(1));
+var FOOT = area.y + area.h - S.fontHeight(1);
+var CY = HDR + 4, CH = FOOT - 4 - CY;
+var CW = Math.min(area.w, Math.ceil(CH * aspect) + 4);
+var CX = Math.floor((SW - CW) / 2);
 
 // ---- geometria --------------------------------------------------------------
 var V = [
@@ -56,7 +60,7 @@ var nPrev = 0, sx = 0, sy = 0, lx = 0, ly = 0, moved = false, downAt = 0;
 var lastDist = 0, lastAct = 0;
 
 function dist2(a, b) {
-    var dx = a.x - b.x, dy = a.y - b.y;
+    var dx = (a.x - b.x) / aspect, dy = a.y - b.y;
     return Math.sqrt(dx * dx + dy * dy);
 }
 function toggleMode() {
@@ -67,7 +71,7 @@ function tapAt(x, y) {
     if (y < HDR) {                       // header: chip de modo e X
         if (x >= CHIP_X && x <= CHIP_X + CHIP_W &&
             y >= CHIP_Y && y <= CHIP_Y + CHIP_H) { toggleMode(); return; }
-        if (x >= XBTN && x <= XBTN + 24 && y >= 8 && y <= 32) { S.exitApp(); return; }
+        if (x >= XBTN && x <= XBTN + closeW && y >= CHIP_Y && y <= CHIP_Y + CHIP_H) { S.exitApp(); return; }
         return;
     }
     if (x >= CX && x <= CX + CW && y >= CY && y <= CY + CH) toggleMode();
@@ -93,8 +97,8 @@ function poll(now) {
             lx = ts[0].x;
             ly = ts[0].y;
         } else if (nPrev === 1) {        // arrasto de um dedo gira
-            if (Math.abs(ts[0].x - sx) + Math.abs(ts[0].y - sy) > 8) moved = true;
-            angleY += (ts[0].x - lx) * 0.012;
+            if (Math.abs(ts[0].x - sx) / aspect + Math.abs(ts[0].y - sy) > 8) moved = true;
+            angleY += (ts[0].x - lx) * 0.012 / aspect;
             angleX += (ts[0].y - ly) * 0.012;
             lx = ts[0].x;
             ly = ts[0].y;
@@ -112,8 +116,8 @@ function poll(now) {
 
 // ---- canvas do cubo ---------------------------------------------------------
 function drawCube(x, y, w, h) {
-    var cx = x + w / 2, cy = y + h / 2 - 4;
-    var fov = 170 * zoom * (w / 224), dist = 5.2;   // encolhe no vidro estreito
+    var cx = x + w / 2, cy = y + h / 2;
+    var fov = Math.min(w / aspect, h) * .99 * zoom, dist = 5.2;
     var sinX = Math.sin(angleX), cosX = Math.cos(angleX);
     var sinY = Math.sin(angleY), cosY = Math.cos(angleY);
     var proj = [];
@@ -129,7 +133,7 @@ function drawCube(x, y, w, h) {
         var z2 = vy * sinX + z1 * cosX;
         var zd = z2 + dist;
         if (zd < 0.6) zd = 0.6;
-        proj.push({ x: cx + x1 * fov / zd, y: cy + y2 * fov / zd, z: zd });
+        proj.push({ x: cx + x1 * fov * aspect / zd, y: cy + y2 * fov / zd, z: zd });
     }
 
     if (wire) {
@@ -182,9 +186,10 @@ function chrome(now) {
     S.fillGradient(0, 0, SW, HDR, S.mixColor(T.card, 0xFFFFFF, 6), T.card, 0);
     S.setTextDatum(0);
     S.setTextColor(T.text, T.card);
-    S.drawString("Cubo 3D", 12, 10, 2);
+    S.drawString("Cubo 3D", area.x, CHIP_Y + 2, 2);
     S.setTextColor(T.textDim, T.card);
-    S.drawString(fps + " fps", 12, 27, 1);
+    S.drawString(fps + " fps", inline ? CHIP_X - fpsW - 6 : area.x,
+                 inline ? CHIP_Y + 6 : CHIP_Y + CHIP_H, 1);
 
     // chip solido/arestas
     S.fillRoundRect(CHIP_X, CHIP_Y, CHIP_W, CHIP_H, 12, wire ? T.raised : T.accent);
@@ -195,13 +200,14 @@ function chrome(now) {
     S.setTextDatum(0);
 
     // X: sai do app
-    S.fillRoundRect(XBTN, 8, 24, 24, 12, T.raised);
-    A.icons.draw("close", XBTN + 4, 12, 16, { color: T.text });
+    S.fillRoundRect(XBTN, CHIP_Y, closeW, CHIP_H, 12, T.raised);
+    A.icons.draw("close", XBTN + closeW / 2 - 8, CHIP_Y + 7, 16, { color: T.text });
 
     S.fillRect(0, HDR - 1, SW, 1, T.stroke);
     S.setTextColor(T.textDim, T.bg);
     S.setTextDatum(1);                   // TC
-    S.drawString("arraste gira · pinça aproxima", SW / 2, FOOT, 1);
+    S.drawString(S.textWidth("arraste gira · pinça aproxima", 1) > area.w ?
+                 "arraste · pinça" : "arraste gira · pinça aproxima", SW / 2, FOOT, 1);
     S.setTextDatum(0);
 }
 

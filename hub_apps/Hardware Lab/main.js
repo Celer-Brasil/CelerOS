@@ -8,12 +8,21 @@
 // 5 V para os servos e GND comum com a placa.
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 require("celeros.app.form");
 var HW = require("celeros.hw");
 A.init();
 
 var T = A.T || System.theme();
-var LX = A.L.x, LW = A.L.w, BOTTOM = A.L.bottom;
+var safe = A.layout.bounds({ top: 40 });
+var wide = A.layout.columns(safe, 320, 6) >= 2;
+var banner = wide ? A.layout.cell(safe, 2, 1, 0, 6) : safe;
+var panel = wide ? A.layout.cell(safe, 2, 1, 1, 6) : safe;
+var line = UI.lineHeight("caption"), body = UI.lineHeight("body");
+var bannerH = wide ? banner.h : Math.max(68, body + 2 * line + 18);
+var listY = wide ? panel.y : panel.y + bannerH + 6;
+var listH = panel.y + panel.h - listY;
+var adjusted = false;
 
 var G = (typeof System.gpio === "object" && System.gpio) ? System.gpio : null;
 var I2C = (typeof System.i2c === "object" && System.i2c) ? System.i2c : null;
@@ -135,13 +144,24 @@ function newButton() {
 
 // ---- formulario generico ---------------------------------------------------
 function card(lines) {
-    UI.card(LX, 44, LW, 62);
+    UI.card(banner.x, banner.y, banner.w, bannerH);
+    var y = banner.y + 5, x = banner.x + 6, w = banner.w - 12;
+    if (wide) {
+        y += UI.text("HARDWARE LAB", x, y + 5, { role: "caption", color: T.accent, bg: T.card, w: w }) + 22;
+    }
     for (var i = 0; i < lines.length; i++) {
-        UI.text(lines[i][0], LX + 8, 52 + i * 19,
-                { role: i === 0 ? "body" : "caption",
-                  color: lines[i][1] || T.text, w: LW - 16, lines: 1, bg: T.card });
+        y += UI.text(lines[i][0], x, y, { role: i ? "caption" : wide ? "title" : "body",
+                     color: lines[i][1] || T.text, w: w, lines: wide ? 3 : 1, bg: T.card }) + (wide ? 12 : 3);
     }
     UI.cardEnd();
+}
+
+function formList(id, rows) {
+    adjusted = false;
+    var hit = A.list.view(id, panel.x, listY, panel.w, listH, rows,
+                          { row: Math.max(42, body + line + 10), pad: 3, paintRow: paintRow });
+    if (adjusted) UI.invalidate();
+    else if (hit >= 0) tapRow(hit, rows);
 }
 
 function paintRow(r, x, y, w, h) {
@@ -153,10 +173,10 @@ function paintRow(r, x, y, w, h) {
     }
     if (r.k === "info") {
         UI.text(r.label, x, y + ((h - lh) >> 1),
-                { role: "body", color: T.text, w: w - 96, lines: 1 });
+                { role: "body", color: T.text, w: Math.floor(w * .5) - 4, lines: 1 });
         UI.text(String(r.right), x + w - 6, y + ((h - cap) >> 1),
                 { role: "caption", align: "right", color: r.rightColor || T.textDim,
-                  w: 92, lines: 1 });
+                  w: Math.floor(w * .5) - 6, lines: 1 });
         return;
     }
     if (r.k === "action") {
@@ -165,26 +185,31 @@ function paintRow(r, x, y, w, h) {
         return;
     }
     // toggle / choice / stepper
-    var rw = (r.k === "stepper" || r.k === "choice") ? 92 : 50;
-    UI.text(r.label, x, y + ((h - lh) >> 1),
-            { role: "body", color: T.text, w: w - rw - 6, lines: 1 });
+    var step = r.k === "stepper";
+    var rw = step ? Math.min(106, Math.floor(w * .56)) : r.k === "choice" ? Math.floor(w * .42) : 46;
+    var avail = w - rw - 4;
+    var wraps = UI.measure(r.label, "body") > avail;
+    UI.text(r.label, x, y + ((h - (wraps ? Math.min(2 * cap, UI.measureWrap(r.label, avail, "caption")) : lh)) >> 1),
+            { role: wraps ? "caption" : "body", color: T.text, w: avail, lines: 2 });
     if (r.k === "toggle") {
         var tv = UI.toggle(x + w - 44, y + ((h - 24) >> 1), !!r.get());
-        if (tv !== r.get()) r.set(tv);
-    } else if (r.k === "stepper") {
-        var sv = r.get();
-        if (UI.button("-", x + w - 92, y + 2, 26, h - 4, { style: "ghost" }))
-            r.set(Math.max(r.min, sv - r.step));
-        if (UI.button("+", x + w - 30, y + 2, 26, h - 4, { style: "ghost" }))
-            r.set(Math.min(r.max, sv + r.step));
-        UI.text(r.fmt ? r.fmt(sv) : String(sv), x + w - 66, y + ((h - lh) >> 1),
-                { role: "body", align: "center", color: T.text, w: 34, lines: 1 });
+        if (tv !== r.get()) { r.set(tv); adjusted = true; }
+    } else if (step) {
+        var sv = r.get(), bw = Math.floor(rw * .29);
+        var minus = UI.button("-", x + w - rw, y + 3, bw, h - 6, { style: "ghost" });
+        var plus = UI.button("+", x + w - bw, y + 3, bw, h - 6, { style: "ghost" });
+        if (minus || plus) {
+            r.set(Math.max(r.min, Math.min(r.max, sv + (plus ? r.step : -r.step))));
+            adjusted = true;
+        }
+        UI.text(r.fmt ? r.fmt(sv) : String(sv), x + w - Math.round(rw / 2), y + ((h - cap) >> 1),
+                { role: "caption", align: "center", color: T.text, w: rw - 2 * bw, lines: 1 });
     } else if (r.k === "choice") {
         var cv = r.get() | 0, co = r.opts || [];
         var ci = co.length ? ((cv % co.length) + co.length) % co.length : 0;
         UI.text(co[ci] === undefined ? "" : String(co[ci]), x + w - 8,
                 y + ((h - cap) >> 1), { role: "caption", align: "right",
-                color: T.textDim, w: 84, lines: 1 });
+                color: T.textDim, w: rw - 8, lines: 1 });
     }
 }
 
@@ -223,9 +248,9 @@ function telaMain(c) {
         [BOARD_I2C ? ("bus " + BOARD_I2C.port + " · SDA " + BOARD_I2C.sda + " · SCL " + BOARD_I2C.scl)
                    : "sem bus I2C de placa", T.textDim]
     ]);
-    var i = UI.list("hw:main", LX, 116, LW, BOTTOM - 116,
-                    ["Servo", "Ponte H", "LED / fita", "Botao", "I2C / PCA9685"],
-                    { rowH: 40 });
+    var i = A.list.view("hw:main", panel.x, listY, panel.w, listH,
+                    ["Servo", "Ponte H", "LED / fita", "Botão", "I2C / PCA9685"],
+                    { row: Math.max(38, Math.floor((listH - 4) / 5)), pad: 4 });
     if (i === 0) return "servo";
     if (i === 1) return "motor";
     if (i === 2) return "led";
@@ -238,7 +263,7 @@ var servoRows = [
     A.form.stepper("Pino do servo", function () { return servoPin; },
                     function (v) { servoPin = v; },
                     { min: PIN_MIN, max: PIN_MAX, step: 1 }),
-    A.form.stepper("Angulo", function () { return servoAngle; },
+    A.form.stepper("Ângulo", function () { return servoAngle; },
                     function (v) { servoAngle = v; },
                     { min: 0, max: 180, step: 5, fmt: function (v) { return v + "°"; } }),
     A.form.choice("Rampa", function () { return servoRampIdx; },
@@ -266,9 +291,7 @@ function telaServo(c) {
     }
     card([["GPIO " + servoPin, T.text], [state, T.textDim],
           ["500..2500 us · 5 canais nativos", T.textDim]]);
-    var i = A.list.view("hw:servo", LX, 116, LW, BOTTOM - 116, servoRows,
-                        { row: 40, paintRow: paintRow });
-    if (i >= 0) tapRow(i, servoRows);
+    formList("hw:servo", servoRows);
     return undefined;
 }
 
@@ -308,9 +331,7 @@ function telaMotor(c) {
     card([["EN " + motorPwm + " · IN " + motorIn1 + "/" + motorIn2, T.text],
           [state, T.textDim],
           ["1 PWM = 8 bits · 3 canais no total", T.textDim]]);
-    var i = A.list.view("hw:motor", LX, 116, LW, BOTTOM - 116, motorRows,
-                        { row: 40, paintRow: paintRow });
-    if (i >= 0) tapRow(i, motorRows);
+    formList("hw:motor", motorRows);
     return undefined;
 }
 
@@ -362,9 +383,7 @@ function telaLed(c) {
           [state, T.textDim],
           [HW.led.hasStatus() ? "LED RGB de status disponivel" : "sem LED RGB de status",
            T.textDim]]);
-    var i = A.list.view("hw:led", LX, 116, LW, BOTTOM - 116, ledRows,
-                        { row: 38, paintRow: paintRow });
-    if (i >= 0) tapRow(i, ledRows);
+    formList("hw:led", ledRows);
     return undefined;
 }
 
@@ -394,9 +413,7 @@ function telaButton(c) {
                         " · " + Math.round(button.heldMs()) + " ms";
     var log = btnEvents.length ? btnEvents.slice(-2).join(" · ") : "sem eventos";
     card([["GPIO " + btnPin + " -> GND", T.text], [state, T.textDim], [log, T.textDim]]);
-    var i = A.list.view("hw:button", LX, 116, LW, BOTTOM - 116, buttonRows,
-                        { row: 40, paintRow: paintRow });
-    if (i >= 0) tapRow(i, buttonRows);
+    formList("hw:button", buttonRows);
     return undefined;
 }
 
@@ -445,7 +462,7 @@ function i2cRows() {
         A.form.stepper("Canal", function () { return pcaCh; },
                         function (v) { pcaCh = v; },
                         { min: 0, max: 15, step: 1 }),
-        A.form.stepper("Angulo", function () { return pcaAngle; },
+        A.form.stepper("Ângulo", function () { return pcaAngle; },
                         function (v) { pcaAngle = v; },
                         { min: 0, max: 180, step: 5, fmt: function (v) { return v + "°"; } }),
         A.form.action("Servo no canal", function () {
@@ -474,9 +491,7 @@ function telaI2c(c) {
           [I2C_HZ_LABELS[i2cHzIdx] + " · " + bus, T.textDim],
           ["V+ dos servos em 5 V externo, GND comum", T.textDim]]);
     var rows = i2cRows();
-    var i = A.list.view("hw:i2c", LX, 116, LW, BOTTOM - 116, rows,
-                        { row: 38, paintRow: paintRow });
-    if (i >= 0) tapRow(i, rows);
+    formList("hw:i2c", rows);
     return undefined;
 }
 

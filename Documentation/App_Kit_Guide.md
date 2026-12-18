@@ -31,6 +31,7 @@ A.run({ main: function (c) { /* ... */ } }, "main");
 | `celeros.app.icons` | 0.2 KB | thin shim over the shared icon table below (`A.icons`, same 12 + `dot`) |
 | `celeros.ui.icons` | 2.6 KB | **shared vector icon table** (dot + 12 common), used by apps **and** `celeros.game.ui`; depends only on `System.*` |
 | `celeros.app.layout` | ~2 KB | safe content bounds, physical-width breakpoints and grid cells |
+| `celeros.app.panels` | ~2 KB | responsive summary, list and action, scrollable reading view |
 | `celeros.app.widgets` | 4.7 KB | **header with actions**, icon button, ring/gauge, bottom sheet, segmented |
 | `celeros.app.rows` | 2.0 KB | rich form row painter for `A.list.view` (toggle/gauge/stepper/choice/picker/info) |
 | `celeros.app.launch` | 1.6 KB | installed-app scan (first seen wins), state rows against a hub catalog, open app |
@@ -61,6 +62,8 @@ var cols = Math.min(2, A.layout.columns(body, 200, 6));
 var timer = A.layout.cell(body, cols, 2 / cols, 0, 6);
 var laps = A.layout.cell(body, cols, 2 / cols, 1, 6);
 ```
+
+With `require("celeros.app.panels")`, call `A.panels.split(A.layout.bounds({top:40}), 96, 40)` at setup. It returns `summary`, `list`, `action` and `wide`. When two 320 physical pixel columns fit, the action follows the summary and the list fills the right side. `A.panels.scale()` maps circle offsets to virtual x and y. `A.panels.article(id, rect, c.full, [{s: text}])` measures and scrolls the content. `detail` takes the same arguments and returns true on close.
 
 ## UI kit 2.0 (`celeros.app.style`, `.icons`, `.widgets`, `.rows`)
 

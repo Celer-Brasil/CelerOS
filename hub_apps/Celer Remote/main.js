@@ -1,8 +1,7 @@
 // Celer Remote — controle remoto de CelerOS proximos pelo Celer Link.
 // UI 2.0 sobre o CelerKit (deps celeros.app.*): header do A.widgets com
 // acao WiFi, D-pad circular com anel de status (bateria do robo) desenhado
-// por System.fillArc, sheets de truques e afino sobre a tela de controle e
-// lista de pares rica do A.list.view. O protocolo Celer Link e o MESMO:
+// por System.fillArc, paineis de truques e afino e lista de pares. O protocolo Celer Link e o MESMO:
 // scan/connect/verify, {type:move,dir}, {type:stop}, tel/say, truques,
 // afino hop/stance e WiFi selado (sendSealed). Robo velho sem tel.modes,
 // tel.tricks ou tel.tune simplesmente nao mostra o botao.
@@ -13,12 +12,20 @@
 // 6 digitos na tela do robo digitado aqui e verificado no firmware.
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 require("celeros.app.style");
-require("celeros.app.widgets");   // header/acoes, sheet, anel; traz icons
+require("celeros.app.widgets");   // header e acoes; traz icons
 
 A.init();
 var T = A.style.T;
-var L = A.L, LX = L.x, LW = L.w;
+var safe = A.layout.bounds({ top: 40 });
+var page = A.layout.constrain(safe, 610);
+var LX = page.x, LW = page.w;
+var capH = UI.lineHeight("caption");
+var wide = A.layout.columns(safe, 320, 6) >= 2;
+var drive = wide ? A.layout.cell(safe, 2, 1, 0, 6) : safe;
+var statusPane = wide ? A.layout.cell(safe, 2, 1, 1, 6) : safe;
+var bottom = safe.y + safe.h;
 
 var peers = [];
 var target = null;        // par conectado (para reconectar)
@@ -111,6 +118,7 @@ function doScan() {
     peers = CelerLink.scan(3000);
     peers.sort(function (a, b) { return b.rssi - a.rssi; });
     peerRows = null;
+    peerStamp = "";
     UI.resetScroll("peers");
     UI.invalidate();
 }
@@ -122,27 +130,29 @@ function scanFrame(c) {
         actions: [{ icon: "search", id: "scan" }] });
     if (h.action === "scan") doScan();
 
+    var searchY = bottom - 46;
+    var listEnd = searchY - capH - 10;
     if (!peers.length) {
-        A.style.card(LX, 56, LW, 150, { full: c.full, elev: 1, grad: true,
+        A.style.card(LX, safe.y, LW, listEnd - safe.y, { full: c.full, elev: 1, grad: true,
             draw: function (r) {
                 A.icons.draw("wifi", r.x + (r.w - 32) / 2, r.y + 6, 32, { color: T.stroke });
                 // legenda EMPILHADA pela altura do titulo: no vidro pequeno o
                 // titulo mede 29 px e o +76 fixo encostava nele
-                var ty = r.y + 48;
+                var ty = r.y + 44;
                 ty += UI.text("Nenhum CelerOS por perto", LX + LW / 2, ty,
-                              { role: "title", align: "center", color: T.textDim, w: r.w }) + 4;
+                              { role: "body", align: "center", color: T.text, w: r.w, lines: 2 }) + 4;
                 UI.text("Ligue o robô (ou outro aparelho com Celer Link), pareie e pilote.",
                         LX + LW / 2, ty,
-                        { role: "caption", align: "center", color: T.textDim, w: r.w, lines: 2 });
+                        { role: "caption", align: "center", color: T.textDim, w: r.w, lines: 3 });
             }
         });
     } else {
-        var k = UI.list("peers", LX, 48, LW, 214, rowsPeers(), { rowH: 48 });
+        var k = UI.list("peers", LX, safe.y, LW, listEnd - safe.y, rowsPeers(), { rowH: 48 });
         if (k >= 0) return connectTo(peers[k]) ? "ctrl" : undefined;
     }
-    UI.text("1 ligue · 2 pareie · 3 pilote", 120, 238,
+    UI.text("1 ligue · 2 pareie · 3 pilote", 120, listEnd + 4,
             { role: "caption", align: "center", color: T.textDim });
-    if (A.style.button(peers.length ? "Procurar de novo" : "Procurar", LX, 262, LW, 40,
+    if (A.style.button(peers.length ? "Procurar de novo" : "Procurar", LX, searchY, LW, 40,
                        { variant: peers.length ? "ghost" : "primary" })) {
         doScan();
     }
@@ -162,13 +172,17 @@ function connectTo(p) {
 
 // ---- pareamento por codigo -------------------------------------------------
 function pairCard(name, err) {
-    UI.card(20, 80, 200, 150);
-    UI.text("Digite o código", 120, 96, { role: "title", align: "center" });
-    UI.text("código na tela do robô", 120, 128, { align: "center", color: T.accent });
-    UI.text("6 dígitos, válido por 60 s", 120, 156, { role: "caption", align: "center", color: T.textDim });
+    var y = page.y + 12, w = page.w - 16;
+    UI.card(page.x, page.y, page.w, page.h);
+    y += UI.text(name || "robô", 120, y, { role: "caption", align: "center",
+                 color: T.textDim, w: w, lines: 1 }) + 12;
+    y += UI.text("Digite o código", 120, y, { role: "title", align: "center", w: w, lines: 2 }) + 8;
+    y += UI.text("código na tela do robô", 120, y,
+                 { align: "center", color: T.accent, w: w, lines: 2 }) + 6;
+    y += UI.text("6 dígitos, válido por 60 s", 120, y,
+                 { role: "caption", align: "center", color: T.textDim, w: w, lines: 2 }) + 12;
+    if (err) UI.text(err, 120, y, { align: "center", color: T.err, w: w, lines: 2 });
     UI.cardEnd();
-    UI.text(name || "robô", 120, 60, { role: "caption", align: "center", color: T.textDim });
-    if (err) UI.text(err, 120, 186, { align: "center", color: T.err, w: LW });
 }
 function ensurePairing(name) {
     var err = null;
@@ -228,14 +242,27 @@ function reconnect() {
 }
 
 // ---- D-pad + anel de status ------------------------------------------------
-var CX = 120, CY = 168, PR = 80;
-// areas de toque medidas a partir do centro (o desenho e o circulo por cima)
+// Os vetores do pad e as areas de toque partem da mesma grade.
+var panel = A.caps.probe();
+var aspect = panel.h * System.screenWidth() / (panel.w * System.screenHeight());
+var rowY = bottom - capH - 40;
+var head = drive.y + (wide ? 0 : capH * 2 + 10);
+var room = (wide ? bottom : rowY - 3) - head;
+var CX = drive.x + Math.floor(drive.w / 2), CY = head + Math.floor(room / 2);
+var scale = Math.min(drive.w / Math.min(1, aspect), room * Math.max(1, aspect)) / 188;
+var kx = scale * Math.min(1, aspect), ky = scale / Math.max(1, aspect);
+var PR = Math.round(80 * scale);
+function px(n) { return CX + Math.round(n * kx); }
+function py(n) { return CY + Math.round(n * ky); }
+function padRect(x, y, w, h, dir) {
+    return [px(x), py(y), px(x + w) - px(x), py(y + h) - py(y), dir];
+}
 var PAD = [
-    [CX - 32, CY - 76, 64, 50, "up"],
-    [CX - 32, CY + 28, 64, 50, "down"],
-    [CX - 84, CY - 28, 54, 56, "left"],
-    [CX + 30, CY - 28, 54, 56, "right"],
-    [CX - 26, CY - 24, 52, 48, "stop"]
+    padRect(-30, -80, 60, 52, "up"),
+    padRect(-30, 28, 60, 52, "down"),
+    padRect(-84, -28, 56, 56, "left"),
+    padRect(28, -28, 56, 56, "right"),
+    padRect(-28, -28, 56, 56, "stop")
 ];
 var STOP_IDX = 4;
 function inR(t, r) { return t.x >= r[0] && t.x < r[0] + r[2] && t.y >= r[1] && t.y < r[1] + r[3]; }
@@ -251,6 +278,7 @@ function sendDir(i) {
 
 var held = -1;
 var padDrawn = -2;
+var chromeSig = "";
 var lastSend = 0;
 var ringKey = "";
 
@@ -260,44 +288,48 @@ function drawPad(full) {
         padDrawn = held;
         System.fillSmoothCircle(CX, CY, PR, T.card);
         System.fillSmoothCircle(CX, CY, PR - 2, T.raised);
-        var a = 16;
         var tris = [
-            [CX, CY - 64, CX - a, CY - 40, CX + a, CY - 40],
-            [CX, CY + 64, CX - a, CY + 40, CX + a, CY + 40],
-            [CX - 64, CY, CX - 40, CY - a, CX - 40, CY + a],
-            [CX + 64, CY, CX + 40, CY - a, CX + 40, CY + a]
+            [CX, py(-64), px(-16), py(-40), px(16), py(-40)],
+            [CX, py(64), px(-16), py(40), px(16), py(40)],
+            [px(-64), CY, px(-40), py(-16), px(-40), py(16)],
+            [px(64), CY, px(40), py(-16), px(40), py(16)]
         ];
         for (var i = 0; i < 4; i++) {
             var t = tris[i];
             if (held === i) {
                 var hx = (t[0] + t[2] + t[4]) / 3, hy = (t[1] + t[3] + t[5]) / 3;
-                System.fillSmoothCircle(Math.round(hx), Math.round(hy), 26, T.accentD);
+                System.fillSmoothCircle(Math.round(hx), Math.round(hy), Math.round(26 * scale), T.accentD);
             }
             System.fillTriangle(t[0], t[1], t[2], t[3], t[4], t[5],
                                 held === i ? T.accent : T.text);
         }
-        System.fillSmoothCircle(CX, CY, 24, held === STOP_IDX ? T.err : T.bg);
-        System.fillSmoothRoundRect(CX - 8, CY - 8, 16, 16, 3,
+        System.fillSmoothCircle(CX, CY, Math.round(24 * scale), held === STOP_IDX ? T.err : T.bg);
+        System.fillSmoothRoundRect(px(-8), py(-8), px(8) - px(-8), py(8) - py(-8), 3,
                                    held === STOP_IDX ? T.text : T.err);
     }
     // anel de status: bateria do robo (ou o stroke quando sem telemetria)
     var f = battFrac(), connected = CelerLink.status().connected;
-    var key = Math.round(f * 100) + (connected ? 1 : 0);
+    var key = Math.round(f * 100) + (connected ? 101 : 0);
     if (full || key !== ringKey) {
         ringKey = key;
-        System.fillArc(CX, CY, 84, 88, 0, 360, T.raised);
+        System.fillArc(CX, CY, PR + 3, PR + 7, 0, 360, T.raised);
         if (connected && f > 0.01) {
-            System.fillArc(CX, CY, 84, 88, -90, -90 + 360 * f,
+            System.fillArc(CX, CY, PR + 3, PR + 7, -90, -90 + 360 * f,
                            f < 0.2 ? T.err : (f < 0.4 ? T.warn : T.ok));
         }
     }
 }
 
 // faixa: modo do robo + truques + afino (so com o que a telemetria anuncia)
-var MODE_BTN = [LX, 256, 92, 30];
-var TRICK_BTN = [LX + 96, 256, 62, 30];
-var TUNE_BTN = [LX + 162, 256, 70, 30];
-var chromeSig = "";
+function option(index) {
+    var q = statusPane;
+    if (wide) return [q.x, q.y + 90 + index * 45, q.w, 38];
+    var w = Math.floor((safe.w - 8) * .29);
+    if (!index) return [safe.x, rowY, safe.w - 2 * w - 8, 30];
+    return [safe.x + safe.w - w - (index === 1 ? w + 4 : 0), rowY, w, 30];
+}
+var MODE_BTN = option(0), TRICK_BTN = option(1), TUNE_BTN = option(2);
+
 function hasModes() { return !!(tel && tel.mode && tel.modes && tel.modes.length > 1); }
 function hasTricks() { return !!(tel && tel.tricks && tel.tricks.length); }
 function hasTune() { return !!(tel && tel.tune); }
@@ -324,13 +356,15 @@ function ctrlFrame(c) {
     var fechou = false;
     if (!open) {
         // estado: conexao + telemetria + aviso corrente
-        UI.badge(st.connected ? "conectado" : "desconectado", LX + 2, 48,
-                 { color: st.connected ? T.ok : T.err, textColor: T.onAccent });
-        UI.text(tel ? "batt " + tel.batt + (tel.state ? "  ·  " + tel.state : "")
-                     : "aguardando telemetria...",
-                240 - LX - 2, 50, { role: "caption", align: "right", color: T.textDim, w: 150 });
-        UI.text(curNote(), 120, 66, { role: "caption", align: "center",
-                                     color: T.accent, w: LW, lines: 2 });
+        var q = statusPane;
+        var mid = q.x + Math.floor(q.w / 2);
+        UI.text("conectado", q.x, q.y, { role: "caption", color: T.ok, w: wide ? q.w : 66, lines: 1 });
+        UI.text(tel ? "batt " + tel.batt + (tel.state ? " · " + tel.state : "") : "Sem telemetria",
+                wide ? q.x : q.x + q.w, q.y + (wide ? 22 : 0),
+                { role: "caption", align: wide ? "left" : "right", color: T.textDim,
+                  w: wide ? q.w : q.w - 68, lines: 1 });
+        UI.text(curNote(), mid, q.y + (wide ? 44 : capH + 3), { role: "caption", align: "center",
+                color: T.accent, w: q.w, lines: wide ? 2 : 1 });
 
         drawPad(c.full);
 
@@ -349,8 +383,8 @@ function ctrlFrame(c) {
             held = -1;
             openSheet("tune");
         }
-        UI.text("segure para andar · solte para parar", 120, 300,
-                { role: "caption", align: "center", color: T.textDim });
+        UI.text("Segure para andar · solte para parar", mid, bottom - capH - 2,
+                { role: "caption", align: "center", color: T.textDim, w: q.w, lines: 1 });
 
         // D-pad: segurar repete o move; soltar a seta manda stop
         var t = UI.touch();
@@ -363,21 +397,16 @@ function ctrlFrame(c) {
         } else if (held >= 0 && held !== STOP_IDX && System.millis() - lastSend > REPEAT_MS) {
             sendDir(held);
         }
-    } else {
-        drawPad(c.full);   // visual de fundo (o sheet cobre a interacao)
     }
 
-    if (sheet === "tricks") fechou = sheetTricks(c) === "close";
-    else if (sheet === "tune") fechou = sheetTune(c) === "close";
+    if (open && sheet === "tricks") fechou = sheetTricks(c) === "close";
+    else if (open && sheet === "tune") fechou = sheetTune(c) === "close";
 
-    // O header e desenhado DEPOIS do sheet: o veu do sheet apaga a tela toda
-    // e o frame parcial seguinte nao repinta o header (o slot nao mudou).
-    // Desenhando por cima, voltar e WiFi continuam legiveis com o sheet aberto.
     var h = A.widgets.header(name, { full: c.full, back: true,
         sub: st.rssi ? st.rssi + " dBm" : "",
         actions: wifiAvailable() ? [{ icon: "wifi", id: "wifi" }] : null });
     if (h.back) {
-        // toque na seta com o sheet aberto: o mesmo tap ja fechou o sheet
+        // No painel, o mesmo toque ja fechou o detalhe.
         if (!fechou) { leaveLink(null); return A.BACK; }
     } else if (h.action === "wifi" && !fechou) { sheet = null; return "wifi"; }
 }
@@ -387,11 +416,10 @@ var pendingTrick = null, pendingBump = null, pendingTest = false;
 
 function openSheet(kind) {
     sheet = kind;
+    UI.invalidate();
     sheetMsg = "";
     sheetErr = false;
     if (kind === "tune") {
-        // sem overlay aqui: um frame extra do A.busy comeria um quadro da
-        // animacao do sheet (os testes tocam no + ja no 2o frame)
         sheetMsg = "lendo o robo...";
         UI.invalidate();
         if (!CelerLink.send({ type: "tune" })) {
@@ -414,21 +442,27 @@ function closeSheet() {
     UI.invalidate();
 }
 
+function controls(c, draw) {
+    var t = UI.touch();
+    if (t.tap && (t.y < page.y || t.x < page.x || t.x >= page.x + page.w)) return "close";
+    A.style.card(page.x, page.y, page.w, page.h, { full: c.full, pad: 6, draw: draw });
+}
+
 function sheetTricks(c) {
     var names = (tel && tel.tricks) || [];
-    var r = A.widgets.sheet("tricks", { open: true, h: 280, full: c.full, pad: 12 },
+    var r = controls(c,
         function (q) {
-            UI.text(names.length + " truques", 228, q.y - 9,
+            UI.text(names.length + " truques", q.x + q.w, q.y,
                     { role: "caption", align: "right", color: T.textDim, w: 80, bg: q.bg });
             var rows = [];
             for (var i = 0; i < names.length; i++) rows.push({ label: names[i] });
-            var k = UI.list("tricklist", q.x, q.y, q.w, q.h - 28, rows, { rowH: 36 });
+            var k = UI.list("tricklist", q.x, q.y + capH + 2, q.w, q.h - capH * 2 - 6, rows, { rowH: 36 });
             if (k >= 0) pendingTrick = names[k];
             // MESMA linha para os dois textos (mutuamente exclusivos): as duas
             // legendas em -16/-10 fixo se sobrepunham no vidro grande
             UI.text(pendingTrick ? "mandando " + pendingTrick + "..."
                                  : "toque fora para fechar",
-                    q.x + q.w / 2, q.y + q.h - 16,
+                    q.x + q.w / 2, q.y + q.h - capH,
                     { role: "caption", align: "center", w: q.w,
                       color: pendingTrick ? T.accent : T.textDim, bg: q.bg });
         });
@@ -483,23 +517,25 @@ function tuneBump(r, delta) {
 }
 
 function sheetTune(c) {
-    var r = A.widgets.sheet("tune", { open: true, h: 280, full: c.full, pad: 12 },
+    var r = controls(c,
         function (q) {
-            UI.text("afinar", 228, q.y - 9, { role: "caption", align: "right", color: T.textDim, w: 80 });
+            var rowH = Math.floor((q.h - capH - 38) / TUNE_ROWS.length);
+            var right = q.x + q.w;
             var y = q.y;
             for (var i = 0; i < TUNE_ROWS.length; i++) {
                 var row = TUNE_ROWS[i];
-                UI.text(row.lbl, q.x, y + 8, { role: "caption", color: T.textDim, w: 96 });
-                UI.text(String(tuneVal(row)), 160, y + 8,
-                        { role: "caption", align: "right", color: T.text, w: 46 });
-                if (A.style.button("-", 162, y, 30, 28, { variant: "ghost", role: "caption" }))
+                var ty = y + Math.floor((rowH - capH) / 2);
+                UI.text(row.lbl, q.x, ty, { role: "caption", color: T.textDim, w: q.w - 108, lines: 1 });
+                UI.text(String(tuneVal(row)), right - 70, ty,
+                        { role: "caption", align: "right", color: T.text, w: 36, lines: 1 });
+                if (A.style.button("-", right - 66, y, 30, rowH - 2, { variant: "ghost", role: "caption" }))
                     pendingBump = [row, -row.stp];
-                if (A.style.button("+", 198, y, 30, 28, { variant: "ghost", role: "caption" }))
+                if (A.style.button("+", right - 30, y, 30, rowH - 2, { variant: "ghost", role: "caption" }))
                     pendingBump = [row, row.stp];
-                y += 30;
+                y += rowH;
             }
-            if (A.style.button("testar: andar 3 s", q.x, y + 2, q.w, 28)) pendingTest = true;
-            UI.text(sheetMsg || "cada toque aplica na hora", q.x + q.w / 2, y + 34,
+            if (A.style.button("testar: andar 3 s", q.x, y + 2, q.w, 30)) pendingTest = true;
+            UI.text(sheetMsg || "cada toque aplica na hora", q.x + q.w / 2, y + 35,
                     { role: "caption", align: "center", w: q.w, lines: 1,
                       color: sheetErr ? T.err : T.textDim });
         });
@@ -544,7 +580,7 @@ function wifiFrame(c) {
     }
     rows.push({ label: "Outra rede...", sub: "digitar o nome (SSID)" });
 
-    var k = UI.list("wifi", LX, 48, LW, 264, rows, { rowH: 40 });
+    var k = UI.list("wifi", LX, safe.y + 4, LW, safe.h - 4, rows, { rowH: 40 });
     if (k === rows.length - 1) {
         var nm = System.prompt("nome da rede (SSID)", "", { nullOnCancel: true });
         if (!nm) { note("WiFi: cancelado", 6000); return A.BACK; }

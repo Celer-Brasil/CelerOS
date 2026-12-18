@@ -1,24 +1,36 @@
 // CelerOS Snake — classico da cobrinha no CelerKit UI 2.0. HUD em card
 // (placar, recorde e nivel), tabuleiro pintado em A.custom (redesenha so o
-// retangulo do campo; UI.custom nativo nas S3), pausa e fim de jogo em sheet,
+// retangulo do campo; UI.custom nativo nas S3), pausa e fim de jogo em painel,
 // swipe vira e toque pausa. Fruta dourada a cada 5 frutas (+3, pisca e
 // expira). Recorde persistido em /local/config_snake_hi.txt. ES5 (Duktape).
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 require("celeros.app.style");
-require("celeros.app.widgets");
 A.init();
 var T = A.style.T;
 // nucleo antigo (hub 1.1.0) sem A.custom: cai no desenho direto do quadro
 var CUSTOM = !!(A.custom && A.custom.call);
 
-var CELL = 12;
-var COLS = Math.floor(A.L.w / CELL);            // 18 no 240x320
-var BY = 52;
-// linhas que cabem na area segura (20 no retangular; menos no watch redondo)
-var ROWS = Math.max(12, Math.min(20, Math.floor((A.L.bottom - BY - 14) / CELL)));
-var BW = COLS * CELL, BH = ROWS * CELL;
-var BX = A.L.x + Math.floor((A.L.w - BW) / 2);
+// A grade logica e a mesma em todos os aparelhos. Arredonde as bordas
+// de cada celula separadamente para distribuir os pixels restantes.
+var area = A.layout.bounds();
+var side = A.layout.columns(area, 310, 6) >= 2;
+var caps = A.caps.probe();
+var aspect = caps.h * System.screenWidth() / (caps.w * System.screenHeight());
+var COLS = 18, ROWS = 20;
+var capH = UI.lineHeight("caption");
+var hudH = UI.lineHeight("body") + capH + 14;
+var top = area.y + (side ? 0 : hudH + 5);
+var avail = area.h - (side ? 0 : hudH + capH + 14);
+var ch = Math.min(avail / ROWS, (area.w - (side ? 82 : 0)) / (COLS * aspect));
+var cw = ch * aspect;
+var BW = Math.round(COLS * cw), BH = Math.round(ROWS * ch);
+var BX = area.x + (side ? 0 : Math.floor((area.w - BW) / 2));
+var BY = top + Math.floor((avail - BH) / 2);
+var hudX = side ? BX + BW + 6 : area.x, hudW = area.w + area.x - hudX;
+var foodR = Math.max(2, Math.floor(Math.max(cw, ch) * .34));
+var dialog = A.layout.constrain(area, 490);
 var HI_FILE = "/local/config_snake_hi.txt";
 var GOLD_EVERY = 5;
 var GOLD_MS = 7000;
@@ -41,7 +53,7 @@ try {
 // ---- estado ---------------------------------------------------------------
 var snake, dir, nextDir, food, gold, score, interval, state, growPending;
 var fruits, goldUntil, newRecord, tick, countUntil, lastTick;
-var sheetKind = 0, sheetOpen = false, sheetUntil = 0, wasBusy = false;
+var sheetKind = 0;
 
 function reset() {
     var x0 = Math.floor(COLS / 2), y0 = Math.floor(ROWS / 2);
@@ -155,18 +167,20 @@ function drawBoard(x, y, w, h) {
 
     var i, cx, cy;
     for (i = 0; i < snake.length; i++) {
-        cx = x + snake[i].x * CELL;
-        cy = y + snake[i].y * CELL;
-        System.fillRoundRect(cx + 1, cy + 1, CELL - 2, CELL - 2, 3,
+        cx = Math.round(snake[i].x * cw);
+        cy = Math.round(snake[i].y * ch);
+        var tw = Math.round((snake[i].x + 1) * cw) - cx;
+        var th = Math.round((snake[i].y + 1) * ch) - cy;
+        System.fillRoundRect(x + cx, y + cy, tw - 1, th - 1, 2,
                              i === 0 ? T.ok : T.accent);
     }
     if (food) {
-        System.fillSmoothCircle(x + food.x * CELL + CELL / 2,
-                                y + food.y * CELL + CELL / 2, 4, T.err);
+        System.fillSmoothCircle(x + Math.round((food.x + .5) * cw),
+                                y + Math.round((food.y + .5) * ch), foodR, T.err);
     }
     if (gold && Math.floor(now / 220) % 2 === 0) {
-        System.fillSmoothCircle(x + gold.x * CELL + CELL / 2,
-                                y + gold.y * CELL + CELL / 2, 5, T.warn);
+        System.fillSmoothCircle(x + Math.round((gold.x + .5) * cw),
+                                y + Math.round((gold.y + .5) * ch), foodR + 1, T.warn);
     }
     if (state === "count") {
         var n = Math.ceil((countUntil - now) / 500);
@@ -179,55 +193,32 @@ function drawBoard(x, y, w, h) {
 }
 
 // ---- sheets ----------------------------------------------------------------
-function openSheet(k) { sheetKind = k; sheetOpen = true; UI.invalidate(); }
-function closeSheet() {
-    sheetOpen = false;
-    sheetUntil = System.millis() + 260;
-    lastTick = System.millis();
-    UI.invalidate();
-}
+function openSheet(k) { sheetKind = k; UI.invalidate(); }
 
-function pauseSheet(c) {
-    // full so com o sheet aberto: o veu apaga a base (fill opaco) e na saida
-    // o cartao tem de deslizar sobre o tabuleiro, nao sobre a tela limpa
-    return A.widgets.sheet("snk-pause",
-        { open: sheetOpen, full: c.full && sheetOpen, h: 210, title: "Pausado", dim: 38 },
-        function (r) {
-            UI.text("Nível " + level() + "  ·  " + score + " pontos",
-                    r.x, r.y, { role: "body", color: T.text, bg: r.bg, w: r.w, id: "pinfo" });
-            UI.text("recorde: " + hi, r.x, r.y + 18,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: r.w, id: "phi" });
-            var go = A.style.button("Continuar", r.x, r.y + 48, r.w, 44);
-            if (sheetOpen && go) closeSheet();
-            var rs = A.style.button("Reiniciar", r.x, r.y + 100, r.w, 38, { variant: "ghost" });
-            if (sheetOpen && rs) {
-                reset();
-                closeSheet();
-            }
-        });
-}
-
-function overSheet(c) {
-    var win = snake.length >= COLS * ROWS;
-    return A.widgets.sheet("snk-over",
-        { open: sheetOpen, full: c.full && sheetOpen, h: 224, dim: 38,
-          title: win ? "Você venceu!" : "Fim de jogo" },
-        function (r) {
-            UI.text("Pontos: " + score, r.x, r.y,
-                    { role: "title", color: T.text, bg: r.bg, w: r.w, id: "oinfo" });
-            UI.text(newRecord ? "Novo recorde!" : "Recorde: " + hi, r.x, r.y + 20,
-                    { role: "caption", color: newRecord ? T.ok : T.textDim,
-                      bg: r.bg, w: r.w, id: "ohi" });
-            var ag = A.style.button("Jogar de novo", r.x, r.y + 54, r.w, 44);
-            if (sheetOpen && ag) {
-                reset();
-                closeSheet();
-            }
-            var ex = A.style.button("Sair", r.x, r.y + 106, r.w, 36, { variant: "ghost" });
-            if (sheetOpen && ex) {
-                System.exitApp();
-            }
-        });
+function menu(c) {
+    var paused = sheetKind === 1;
+    var title = paused ? "Pausado" : snake.length >= COLS * ROWS ? "Você venceu!" : "Fim de jogo";
+    var r = dialog, h = Math.min(214, r.h), y = r.y + Math.floor((r.h - h) / 2);
+    var t = UI.touch(), outside = t.tap && (t.x < r.x || t.x >= r.x + r.w || t.y < y || t.y >= y + h);
+    A.style.card(r.x, y, r.w, h, { full: c.full, draw: function (q) {
+        var cy = q.y;
+        UI.text(title, 120, cy, { role: "title", align: "center", bg: q.bg, w: q.w, lines: 1 });
+        cy += UI.lineHeight("title") + 8;
+        cy += UI.text("Nível " + level() + " · " + score + " pontos", 120, cy,
+                      { align: "center", bg: q.bg, w: q.w }) + 3;
+        UI.text(newRecord ? "Novo recorde!" : "Recorde " + hi, 120, cy,
+                { role: "caption", align: "center", color: newRecord ? T.ok : T.textDim, bg: q.bg });
+        var go = A.style.button(paused ? "Continuar" : "Jogar de novo", q.x, q.y + q.h - 88, q.w, 44);
+        var other = A.style.button(paused ? "Reiniciar" : "Sair", q.x, q.y + q.h - 38, q.w, 38,
+                                   { variant: "ghost" });
+        if (other && !paused) System.exitApp();
+        if (go || outside || other) {
+            if (!paused || other) reset();
+            sheetKind = 0;
+            lastTick = System.millis();
+            UI.invalidate();
+        }
+    }});
 }
 
 // ---- tela ------------------------------------------------------------------
@@ -235,47 +226,45 @@ reset();
 
 A.run({
     main: function (c) {
-        var now = System.millis(), busy = sheetKind !== 0;
-
-        // HUD: placar / recorde / nivel (o teste do harness procura estes textos)
-        A.style.card(A.L.x, 6, A.L.w, 38, { full: c.full, r: 12, draw: function (r) {
-            UI.text("Pontos " + score, r.x, r.y,
-                    { role: "title", color: T.text, bg: r.bg, id: "pts" });
-            UI.text("Rec " + hi, r.x + r.w, r.y + 2,
-                    { role: "caption", align: "right", w: 90,
+        if (sheetKind) return menu(c);
+        var now = System.millis();
+        A.style.card(hudX, area.y, hudW, side ? area.h : hudH, { full: c.full, pad: 5, draw: function (r) {
+            var y = r.y;
+            y += UI.text("Pontos " + score, r.x, y, { role: side ? "title" : "body",
+                         color: T.text, bg: r.bg, w: side ? r.w : r.w - 66, lines: 1, id: "pts" }) + 3;
+            UI.text("Rec " + hi, side ? r.x : r.x + r.w, side ? y + 8 : r.y + 2,
+                    { role: "caption", align: side ? "left" : "right", w: side ? r.w : 64,
                       color: newRecord ? T.ok : T.textDim, bg: r.bg, id: "hi" });
-            UI.text("Nv " + level() + "  ·  " +
-                    (state === "play" ? "jogando" : state === "count" ? "preparar" : "fim"),
-                    r.x, r.y + 14,
+            UI.text("Nv " + level() + " · " + (state === "play" ? "jogando" : "preparar"),
+                    r.x, side ? y + capH + 20 : y,
                     { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1, id: "lvl" });
+            if (side) UI.text("Deslize para virar. Toque para pausar.", r.x, r.y + r.h - 4 * capH,
+                              { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 4 });
         }});
 
-        // entrada (fora do sheet): swipe vira, toque pausa
-        if (!busy) {
-            var t = UI.touch();
-            if (t.released && state === "play") {
-                var dx = t.x - t.sx, dy = t.y - t.sy;
-                if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
-                    openSheet(1);            // toque seco: pausa
-                } else if (Math.abs(dx) > Math.abs(dy)) {
-                    nextDir = { dx: dx > 0 ? 1 : -1, dy: 0 };
-                } else {
-                    nextDir = { dx: 0, dy: dy > 0 ? 1 : -1 };
-                }
-            }
-            if (state === "count" && now >= countUntil) {
-                state = "play";
-                lastTick = now;
-            } else if (state === "play" && now - lastTick >= interval) {
-                lastTick = now;
-                step();
+        // Distancia do gesto em unidades fisicas iguais nos dois eixos.
+        var t = UI.touch();
+        if (t.released && state === "play") {
+            var dx = (t.x - t.sx) / aspect, dy = t.y - t.sy;
+            if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+                openSheet(1);            // toque seco: pausa
+            } else if (Math.abs(dx) > Math.abs(dy)) {
+                nextDir = { dx: dx > 0 ? 1 : -1, dy: 0 };
+            } else {
+                nextDir = { dx: 0, dy: dy > 0 ? 1 : -1 };
             }
         }
+        if (state === "count" && now >= countUntil) {
+            state = "play";
+            lastTick = now;
+        } else if (state === "play" && now - lastTick >= interval) {
+            lastTick = now;
+            step();
+        }
 
-        // tabuleiro (so repinta quando o passo/pisca muda; "p" congela no sheet)
-        var sig = busy ? "p" :
-            (state + "|" + tick + "|" + (gold ? Math.floor(now / 220) % 2 : 9) +
-             "|" + (state === "count" ? Math.ceil((countUntil - now) / 500) : 0));
+        // tabuleiro (so repinta quando o passo/pisca muda)
+        var sig = (state + "|" + tick + "|" + (gold ? Math.floor(now / 220) % 2 : 9) +
+                   "|" + (state === "count" ? Math.ceil((countUntil - now) / 500) : 0));
         if (CUSTOM) {
             A.custom("snake", BX, BY, BW, BH, sig, drawBoard,
                      { bg: T.card, clear: true });
@@ -283,22 +272,8 @@ A.run({
             drawBoard(BX, BY, BW, BH);
         }
 
-        UI.text("deslize vira · toque pausa", 120, A.L.bottom - 8,
-                { role: "caption", align: "center", color: T.textDim,
-                  w: A.L.w, lines: 1, id: "hint" });
-
-        if (busy) {
-            var r = sheetKind === 1 ? pauseSheet(c) : overSheet(c);
-            if (r === "close") {
-                if (sheetKind === 2) reset();     // fechar o fim de jogo comeca outro
-                closeSheet();
-            }
-            if (!sheetOpen && now > sheetUntil) {
-                sheetKind = 0;
-                UI.invalidate();
-            }
-        }
-        if (wasBusy && !busy) UI.invalidate();
-        wasBusy = busy;
+        if (!side) UI.text("deslize vira · toque pausa", 120, area.y + area.h - capH,
+                           { role: "caption", align: "center", color: T.textDim,
+                             w: area.w, lines: 1, id: "hint" });
     }
 }, "main", { fps: 30 });

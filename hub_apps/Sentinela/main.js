@@ -12,7 +12,7 @@
 // casa, nao cofre — a malha e aberta).
 //
 // CelerKit UI 2.0: header com ajustes, card-heroi de vigia (interruptor na
-// mesma area de sempre), anel de vigias armadas, lista rica de vigias com
+// mesma area de sempre), lista de vigias com
 // estado/sinal e botoes de panico/desarme; tela de alarme com fundo piscando.
 // Roda na CYD (sem BT): o portao explica e nada de malha e chamado.
 //
@@ -28,7 +28,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-require("celeros.app.caps");
+require("celeros.app.panels");
 require("celeros.app.mesh");
 
 A.init();
@@ -36,6 +36,8 @@ A.style.preset("soft");
 A.mesh.family("a");
 
 var T = A.style.T;
+var safe = A.layout.bounds({ top: 40 });
+var reader = A.layout.constrain(safe, 620);
 var hasImu = typeof Sensors !== "undefined" && Sensors.accel() !== null;
 var hasMic = System.micLevel() >= 0;
 // LED da placa: System.led so existe com a permissao "gpio" (o app nao pede
@@ -57,7 +59,6 @@ var offBeats = 0;            // sinais de "desarmada" ainda por mandar
 var lastPhase = -1;          // pisca do alarme
 var frameNow = 0;            // relogio do quadro corrente (os handlers usam)
 var caps = A.caps.probe();
-var lastSig = {};            // assinaturas do desenho base (sem UI.custom)
 
 var guards = {};             // id -> {name, armed, at, missing}
 var seen = {};               // "origem:n" de alarmes ja tratados
@@ -76,16 +77,9 @@ var meshWasActive = false;   // malha ligada no frame anterior
 var ringing = null;          // {zone, kind, at}
 var history = [];            // ["zona: tipo", ...]
 var resend = [];             // [{op, payload, at}] segunda via dos alarmes
+var panes = A.panels.split(safe, 96, A.layout.columns(safe, 320, 6) > 1 ? 110 : 64);
 var sheetOpen = false;
 var sheetGuard = "";         // id da vigia aberta no sheet
-var sheetJust = false;       // abriu neste quadro: o toque nao fecha
-
-// desenho animado: redesenho parcial nas S3, frame total + assinatura na CYD
-function custom(id, x, y, w, h, sig, full, draw) {
-    if (A.custom && A.style && A.style.custom) { A.style.custom(id, x, y, w, h, sig, draw); return; }
-    if (lastSig[id] !== sig) { lastSig[id] = sig; UI.invalidate(); }
-    if (full) draw(x, y, w, h);
-}
 
 function hashPin(p) {
     var h = 0x2F1B;
@@ -219,28 +213,18 @@ function disarmAll(now) {
 // ---- portao da malha (2.0) -------------------------------------------------
 function gate(full) {
     if (typeof CelerNet === "undefined" || typeof Pack === "undefined") {
-        // cartao com a altura DERIVADA do texto: no 4848 o corpo mede 20 px
-        // virtuais e a legenda em +30 fixo caia dentro do titulo (e as 4
-        // linhas dela passavam do cartao, por cima do espaco do botao)
-        var s1 = "Esta placa não tem Bluetooth no firmware.";
-        var s2 = "A Sentinela fala pela malha CelerNet (app Matilha). O alarme local ainda pode tocar se você armar.";
-        var gw = 220 - 20;                      // pad 10 explicito abaixo
-        var gh = UI.measureWrap(s1, gw, "body") + 6 +
-                 UI.measureWrap(s2, gw, "caption") + 20;
-        A.style.card(10, 56, 220, gh, { full: full, pad: 10, draw: function (r) {
-            var gy = r.y + UI.text(s1, r.x, r.y,
-                    { w: r.w, lines: 64, role: "body", color: T.text, bg: r.bg }) + 6;
-            UI.text(s2, r.x, gy,
-                    { w: r.w, lines: 64, role: "caption", color: T.textDim, bg: r.bg });
-        }});
+        A.panels.article("radio", reader, full, [
+            { s: "Esta placa não tem Bluetooth no firmware." },
+            { s: "A Sentinela fala pela malha CelerNet (app Matilha). O alarme local ainda pode tocar se você armar.", role: "caption", color: T.textDim }
+        ]);
         return false;
     }
     if (CelerNet.status().active) return true;
-    A.style.card(10, 56, 220, 96, { full: full, draw: function (r) {
-        UI.text("Ligue a malha (app Matilha): a Sentinela fala pela CelerNet.",
-                r.x, r.y, { w: r.w, lines: 4, role: "body", color: T.text, bg: r.bg });
-    }});
-    if (A.widgets.button("Ligar a malha", 10, 168, 220, 36,
+    var hint = "Ligue a malha (app Matilha): a Sentinela fala pela CelerNet.";
+    var height = Math.min(reader.h - 46, Math.max(112, UI.measureWrap(hint, reader.w - 16, "body") + 18));
+    A.panels.article("network", { x: reader.x, y: reader.y, w: reader.w, h: height },
+                     full, [{ s: hint }]);
+    if (A.widgets.button("Ligar a malha", reader.x, reader.y + height + 8, reader.w, 38,
                          { icon: "wifi", bg: T.accent, textColor: T.onAccent })) {
         if (!CelerNet.start({})) UI.toast("Sem RAM para o rádio agora");
     }
@@ -298,7 +282,8 @@ A.run({
         // cima (frame cheio; o pisca invalida no cambio de fase, la embaixo)
         if (c.full && ringing && flash) System.fillRect(0, 0, 240, 320, T.err);
         var h = A.widgets.header("Sentinela", { full: c.full,
-            actions: ringing ? [] : [{ icon: "gear", id: "cfg" }] });
+            actions: ringing || sheetOpen ? [] : [{ icon: "gear", id: "cfg" }] });
+        if (h.back && sheetOpen && !ringing) { sheetOpen = false; UI.invalidate(); return; }
         if (h.back) { led(0, 0, 0); return A.BACK; }
         if (h.action === "cfg") return "config";
         if (!gate(c.full)) {
@@ -341,130 +326,105 @@ A.run({
             // empilhado pela altura devolvida: o display no 4848 mede 37 px
             // e o titulo em +64 fixo caia dentro dele (o caption em +86 caia
             // dentro do titulo)
-            A.style.card(8, 48, 224, 152, { full: c.full, elev: 0, draw: function (rc) {
-                A.icons.draw("alert", 104, rc.y + 0, 30, { color: T.text });
+            var end = reader.y + reader.h;
+            A.style.card(reader.x, reader.y, reader.w, reader.h - 102, { full: c.full, pad: 6, elev: 0, draw: function (rc) {
+                A.icons.draw("alert", 105, rc.y, 30, { color: T.text });
                 var ay = rc.y + 36;
                 ay += UI.text("ALARME", 120, ay, { role: "display", align: "center",
                                                    color: T.text, bg: rc.bg, id: "al1" }) + 2;
                 ay += UI.text(ringing.zone, 120, ay, { role: "title", align: "center",
-                                                       w: 200, color: T.text, bg: rc.bg, id: "al2" }) + 2;
+                                                       w: rc.w, lines: 1, color: T.text, bg: rc.bg, id: "al2" }) + 2;
                 UI.text(KINDS[ringing.kind] || ringing.kind, 120, ay,
                         { align: "center", color: T.text, bg: rc.bg, id: "al3" });
             }});
-            if (A.style.button("Silenciar aqui", 8, 208, 224, 40, { variant: "secondary" })) {
+            if (A.style.button("Silenciar aqui", reader.x, end - 96, reader.w, 40, { variant: "secondary" })) {
                 ringing = null; led(0, 0, 0);
             }
-            if (A.style.button("Desarmar tudo (PIN)", 8, 252, 224, 46, { variant: "danger" })) {
+            if (A.style.button("Desarmar tudo (PIN)", reader.x, end - 50, reader.w, 46, { variant: "danger" })) {
                 disarmAll(now);
             }
             return;
         }
 
-        // card-heroi: estado da vigia + interruptor (mesma area de toque de
-        // sempre: o harness e a bancada tocam 198,68 para armar)
-        var gc = guardCount();
-        A.style.card(8, 44, 224, 96, { full: c.full, draw: function (rc) {
-            A.icons.draw(armed ? "alert" : "dot", rc.x, rc.y + 2, 22,
-                         { color: armed ? T.err : T.textDim });
-            // legenda EMPILHADA pela altura do titulo (no vidro grande o
-            // titulo mede 28 px e o +22 fixo encostava nele)
-            var hy = rc.y + UI.text(armed ? "Vigiando" : "Desarmada", rc.x + 30, rc.y,
-                    { role: "title", color: armed ? T.err : T.text, bg: rc.bg,
-                      w: 118, lines: 1, id: "armst" }) + 2;
-            UI.text(armed ? "vigia há " + Math.floor((now - armedAt) / 1000) + " s"
-                          : "toque no interruptor para armar",
-                    rc.x + 30, hy, { role: "caption", color: T.textDim, bg: rc.bg,
-                                     w: 118, lines: 1, id: "armsub" });
+        if (sheetOpen) {
+            var gg = guards[sheetGuard];
+            if (A.panels.detail("guard", reader, c.full, gg ? [
+                { s: gg.name, role: "title" },
+                { s: gg.missing ? "SUMIU do ar" : (gg.armed ? "Armada" : "Desarmada"),
+                  color: gg.missing ? T.err : (gg.armed ? T.ok : T.textDim) },
+                { s: "Sinal há " + Math.floor((now - gg.at) / 1000) + " s · ID " + sheetGuard, role: "caption" },
+                { s: gg.missing ? "A casa já recebeu o alerta." : "A vigia envia um sinal a cada 5 s.",
+                  role: "caption", color: T.textDim }
+            ] : [{ s: "Vigia sumiu da lista" }])) {
+                sheetOpen = false;
+                UI.invalidate();
+            }
+            return;
+        }
+
+        var p = panes.summary, l = panes.list, b = panes.action;
+        A.style.card(p.x, p.y, p.w, p.h, { full: c.full, pad: 7, draw: function (rc) {
+            var y = rc.y;
+            if (panes.wide) {
+                A.icons.draw(armed ? "alert" : "dot", rc.x, y, 24, { color: armed ? T.err : T.textDim });
+                y += 32;
+            }
+            y += UI.text(armed ? "Vigiando" : "Desarmada", rc.x, y,
+                         { role: panes.wide ? "body" : "title", color: armed ? T.err : T.text,
+                           bg: rc.bg, w: rc.w - (panes.wide ? 0 : 48), lines: 1, id: "armst" }) + 6;
+            y = Math.max(y, rc.y + 34);
+            UI.text(armed ? "Vigia há " + Math.floor((now - armedAt) / 1000) + " s"
+                          : "Use o interruptor para armar", rc.x, y,
+                    { role: "caption", color: T.textDim, bg: rc.bg, w: rc.w, lines: 1, id: "armsub" });
             var sens = [];
             if (useImu) sens.push("movimento");
             if (useMic) sens.push("barulho");
             sens.push("pânico");
-            UI.text("dispara: " + sens.join(", "), rc.x, rc.y + 56,
+            UI.text("Dispara: " + sens.join(", "), rc.x, rc.y + rc.h - UI.lineHeight("caption") - 3,
                     { role: "caption", color: armed ? T.ok : T.textDim, bg: rc.bg,
-                      w: rc.w - 40, lines: 1, id: "sens" });
-            custom("vig", rc.x + rc.w - 34, rc.y + 44, 30, 30, "g" + gc + (armed ? "A" : "D"),
-                   c.full, function (x, y, w2, h2) {
-                       A.widgets.ring(x + 15, y + 15, 14, gc ? Math.min(1, gc / 4) : 0,
-                                      { th: 4, bg: T.raised, color: armed ? T.ok : T.textDim });
-                   });
+                      w: rc.w, lines: 1, id: "sens" });
         }});
-        var want = UI.toggle(176, 56, armed);
+        var want = UI.toggle(p.x + p.w - 52, p.y + 9, armed);
         if (want !== armed) setArmed(want, now);
-
         var rows = guardList.rows();
-        var li = A.list.view("guards", 8, 146, 224, 106, rows,
-                             { row: 34, panel: true, rowR: 6 });
-        if (!sheetOpen && li >= 0 && rows[li] && !rows[li].disabled) {
+        var li = A.list.view("guards", l.x, l.y, l.w, l.h, rows,
+                             { row: Math.max(38, UI.lineHeight("body") + UI.lineHeight("caption") + 6),
+                               panel: true, rowR: 6 });
+        if (li >= 0 && rows[li] && !rows[li].disabled) {
+            UI.resetScroll("guard");
             sheetGuard = rows[li].gid;
             sheetOpen = true;
-            sheetJust = true;
             UI.invalidate();
         }
-        if (sheetJust) sheetJust = false;
-        else {
-            // full:false: o veu do sheet cobre os slots do header/lista e o
-            // titulo sumia; sem veu o card sobe e o fundo continua legivel.
-            // h 170: com o corpo empilhado pela altura devolvida (o titulo do
-            // vidro grande mede 28 px e o +22 fixo encostava nele), as quatro
-            // linhas nao cabem mais nos 150 de antes
-            var sh = A.widgets.sheet("guard", { open: sheetOpen, full: false, h: 170,
-                                                title: "Vigia" }, function (r) {
-                var gg = guards[sheetGuard];
-                if (!gg) {
-                    UI.text("Vigia sumiu da lista", r.x, r.y,
-                            { role: "caption", color: T.textDim, bg: r.bg, w: r.w });
-                    return;
-                }
-                var sy = r.y;
-                sy += UI.text(gg.name, r.x, sy, { role: "title", bg: r.bg, w: r.w, lines: 1 }) + 3;
-                sy += UI.text(gg.missing ? "SUMIU do ar" : (gg.armed ? "armada" : "desarmada"),
-                              r.x, sy, { role: "caption",
-                                         color: gg.missing ? T.err : (gg.armed ? T.ok : T.textDim),
-                                         bg: r.bg, w: r.w, lines: 1 }) + 3;
-                sy += UI.text("Sinal há " + Math.floor((now - gg.at) / 1000) + " s · ID " + sheetGuard,
-                              r.x, sy, { role: "caption", color: T.textDim, bg: r.bg,
-                                         w: r.w, lines: 1 }) + 3;
-                UI.text(gg.missing ? "O watchdog acusou esta vigia para a casa."
-                                   : "A vigia manda um sinal a cada 5 s.",
-                        r.x, sy, { role: "caption", color: T.textDim, bg: r.bg,
-                                   w: r.w, lines: 2 });
-            });
-            if (sh === "close") { sheetOpen = false; UI.invalidate(); }
-        }
-
-        if (history.length) UI.text("Último: " + history[0], 8, 256,
-                                    { role: "caption", w: 224, id: "hist" });
-        if (!sheetOpen) {
-            if (A.style.button("Pânico", 8, 270, 108, 40,
-                               { icon: "alert", bg: T.err, textColor: 0xFFFF })) raise("p", "", now);
-            if (A.style.button("Desarmar", 124, 270, 108, 40,
-                               { variant: "secondary" })) disarmAll(now);
-        }
+        UI.text(history.length ? "Último: " + history[0] : "Vigias na rede: " + guardCount(), b.x, b.y,
+                { role: "caption", w: b.w, lines: 1, id: "hist" });
+        var bw = panes.wide ? b.w : Math.floor((b.w - 6) / 2);
+        if (A.style.button("Pânico", b.x, b.y + 24, bw, 40,
+                           { variant: "danger" })) raise("p", "", now);
+        if (A.style.button("Desarmar", b.x + b.w - bw, b.y + b.h - 40, bw, 40,
+                           { variant: "secondary" })) disarmAll(now);
     },
     config: function (c) {
         var h = A.widgets.header("Ajustes", { full: c.full });
         if (h.back) return A.BACK;
-        // h 164: com a legenda empilhada pela altura do rotulo (o corpo do
-        // vidro grande mede 19 px), o divider+PIN nao cabem nos 150 de antes;
-        // o card de baixo desceu junto (206 -> 218)
-        A.style.card(8, 48, 224, 164, { full: c.full, draw: function (r) {
+        A.style.card(reader.x, reader.y, reader.w, 158, { full: c.full, pad: 6, draw: function (r) {
             UI.text("Sensores da vigia", r.x, r.y, { role: "caption", color: T.textDim, bg: r.bg, w: r.w });
             var my = r.y + 20;
             my += UI.text("Movimento", r.x, my,
-                          { w: 150, bg: r.bg, color: hasImu ? T.text : T.textDim, id: "imu" }) + 2;
+                          { w: r.w - 48, bg: r.bg, color: hasImu ? T.text : T.textDim, id: "imu" }) + 2;
             my += UI.text(hasImu ? "acelerômetro da placa" : "sem acelerômetro nesta placa",
-                          r.x, my, { role: "caption", color: T.textDim, bg: r.bg, w: 150 }) + 4;
+                          r.x, my, { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 48 }) + 4;
             if (hasImu) {
                 var ni = UI.toggle(r.x + r.w - 44, r.y + 20, useImu);
                 if (ni !== useImu) { useImu = ni; UI.invalidate(); }
             }
-            var ky = my + 6;
+            var ky = my + 6, micY = ky;
             ky += UI.text("Barulho", r.x, ky,
-                          { w: 150, bg: r.bg, color: hasMic ? T.text : T.textDim, id: "mic" }) + 2;
+                          { w: r.w - 48, bg: r.bg, color: hasMic ? T.text : T.textDim, id: "mic" }) + 2;
             ky += UI.text(hasMic ? "microfone da placa" : "sem microfone nesta placa",
-                          r.x, ky, { role: "caption", color: T.textDim, bg: r.bg, w: 150 }) + 4;
+                          r.x, ky, { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 48 }) + 4;
             if (hasMic) {
-                var nm = UI.toggle(r.x + r.w - 44, ky - 40, useMic);
+                var nm = UI.toggle(r.x + r.w - 44, micY, useMic);
                 if (nm !== useMic) { useMic = nm; UI.invalidate(); }
             }
             var dy = ky + 8;
@@ -472,11 +432,9 @@ A.run({
             UI.text("PIN: " + (pinHash ? "definido" : "nenhum"), r.x, dy + 10,
                     { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
         }});
-        A.style.card(8, 218, 224, 84, { full: c.full, draw: function (r) {
-            UI.text(caps.bt ? "A malha leva o alarme a até 8 saltos; o watchdog acusa a vigia que sumir."
-                            : "Sem Bluetooth nesta placa: a vigia e o alarme locais continuam valendo; o disparo entre aparelhos precisa da CelerNet.",
-                    r.x, r.y, { role: "caption", color: caps.bt ? T.textDim : T.warn,
-                                bg: r.bg, w: r.w, lines: 4 });
-        }});
+        A.panels.article("info", { x: reader.x, y: reader.y + 164, w: reader.w, h: reader.h - 164 },
+            c.full, [{ s: caps.bt ? "O alarme alcança até 8 saltos. A casa recebe um aviso se uma vigia sumir."
+                                 : "O alarme entre aparelhos precisa da CelerNet.",
+                       role: "caption", color: caps.bt ? T.textDim : T.warn }]);
     }
 }, "main");

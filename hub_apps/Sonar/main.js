@@ -26,7 +26,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-require("celeros.app.caps");
+require("celeros.app.panels");
 require("celeros.app.mesh");
 
 A.init();
@@ -34,6 +34,8 @@ A.style.preset("soft");
 A.mesh.family("s");
 
 var T = A.style.T;
+var safe = A.layout.bounds({ top: 40 });
+var reader = A.layout.constrain(safe, 620);
 var tab = 0;
 var nodes = [];
 var nodesRev = 0;          // muda quando a presenca muda (carimbo do cache)
@@ -179,26 +181,36 @@ function label(s, x, y, color) {
 
 // Radar desenhado SO com primitivas: o mesmo desenho vale dentro do
 // UI.custom (S3) e no frame total (CYD), sem slots de texto no caminho.
+var axes = A.panels.scale();
+var body = A.layout.bounds({ top: 76 });
+var panes = A.panels.split(body, 104, 34);
+
 function drawRadar(x, y, w, h, now) {
-    var cx = Math.round(x + w / 2), cy = Math.round(y + 100);
-    var R = [0, 24, 46, 68, 88];
+    var cx = Math.round(x + w / 2), cy = Math.round(y + h / 2);
+    var radius = Math.floor(Math.min(w / axes.x, h / axes.y) / 2) - 2;
+    var R = [0, radius / 4, radius / 2, radius * .75, radius];
     for (var i = 4; i >= 1; i--) System.fillSmoothCircle(cx, cy, R[i], i % 2 ? T.card : T.raised);
     for (var k = 1; k <= 4; k++) System.drawCircle(cx, cy, R[k], T.stroke);
     // varredura girando (o radio continua ouvindo)
     var a = (now / 25) % 360 * Math.PI / 180;
-    System.drawWideLine(cx, cy, Math.round(cx + Math.cos(a) * R[4]),
-                        Math.round(cy + Math.sin(a) * R[4]), 2, T.accentD);
+    System.drawWideLine(cx, cy, Math.round(cx + Math.cos(a) * R[4] * axes.x),
+                        Math.round(cy + Math.sin(a) * R[4] * axes.y), 2, T.accentD);
     System.fillSmoothCircle(cx, cy, 6, T.accent);
     for (var n = 0; n < nodes.length; n++) {
         var it = nodes[n];
         var hops = Math.max(1, Math.min(4, it.hops));
         // sinal forte puxa para dentro do anel (-40 dBm) e fraco para fora (-95)
         var f = Math.max(0, Math.min(1, (-40 - it.rssi) / 55));
-        var rr = R[hops - 1] + 8 + f * (R[hops] - R[hops - 1] - 12);
+        var rr = R[hops - 1] + (0.4 + f * 0.4) * radius / 4;
         var ang = (hash(it.id) % 360) * Math.PI / 180;
-        var px = Math.round(cx + Math.cos(ang) * rr), py = Math.round(cy + Math.sin(ang) * rr);
+        var px = Math.round(cx + Math.cos(ang) * rr * axes.x), py = Math.round(cy + Math.sin(ang) * rr * axes.y);
         System.fillSmoothCircle(px, py, 6, roleColor(it.caps));
-        label(it.name || it.id, px, py + 8, T.text);
+        if (!panes.wide) {
+            var name = String(it.name || it.id).slice(0, 12);
+            var half = Math.ceil(System.textWidth(name, 1) / 2);
+            label(name, Math.max(x + half, Math.min(x + w - half, px)),
+                  py + 8 + System.fontHeight(1) > y + h ? py - 8 - System.fontHeight(1) : py + 8, T.text);
+        }
     }
 }
 
@@ -239,20 +251,18 @@ var censusList = A.list.make(function () {
 // ---- portao da malha (2.0) -------------------------------------------------
 function gate(full) {
     if (typeof CelerNet === "undefined" || typeof Pack === "undefined") {
-        A.style.card(10, 56, 220, 108, { full: full, draw: function (r) {
-            UI.text("Esta placa não tem Bluetooth no firmware.", r.x, r.y,
-                    { w: r.w, lines: 2, role: "body", color: T.text, bg: r.bg });
-            UI.text("O Sonar mede a malha CelerNet (app Matilha): sem rádio não há vizinhos para ouvir.",
-                    r.x, r.y + 30, { w: r.w, lines: 3, role: "caption", color: T.textDim, bg: r.bg });
-        }});
+        A.panels.article("radio", reader, full, [
+            { s: "Esta placa não tem Bluetooth no firmware." },
+            { s: "O Sonar mede a malha CelerNet (app Matilha): sem rádio não há vizinhos para ouvir.", role: "caption", color: T.textDim }
+        ]);
         return false;
     }
     if (CelerNet.status().active) return true;
-    A.style.card(10, 56, 220, 96, { full: full, draw: function (r) {
-        UI.text("O Sonar mede a malha CelerNet: ligue para ouvir os vizinhos.",
-                r.x, r.y, { w: r.w, lines: 4, role: "body", color: T.text, bg: r.bg });
-    }});
-    if (A.widgets.button("Ligar a malha", 10, 168, 220, 36,
+    var hint = "O Sonar mede a malha CelerNet: ligue para ouvir os vizinhos.";
+    var height = Math.min(reader.h - 46, Math.max(112, UI.measureWrap(hint, reader.w - 16, "body") + 18));
+    A.panels.article("network", { x: reader.x, y: reader.y, w: reader.w, h: height },
+                     full, [{ s: hint }]);
+    if (A.widgets.button("Ligar a malha", reader.x, reader.y + height + 8, reader.w, 38,
                          { icon: "wifi", bg: T.accent, textColor: T.onAccent })) {
         if (!CelerNet.start({})) UI.toast("Sem RAM para o rádio agora");
     }
@@ -275,57 +285,59 @@ A.run({
             if (JSON.stringify(fresh) !== JSON.stringify(nodes)) { nodesRev++; UI.invalidate(); }
             nodes = fresh;
         }
-        var nt = A.widgets.segmented(8, 44, 224, 30, ["Radar", "Ping", "Censo"], tab);
+        var nt = A.widgets.segmented(reader.x, safe.y, reader.w, 30, ["Radar", "Ping", "Censo"], tab);
         if (nt !== tab) { tab = nt; UI.invalidate(); }
 
-        if (tab === 0) {
-            A.style.card(8, 80, 224, 196, { full: c.full, draw: function (r) {
-                // varredura a ~7 quadros/s: no S3 so a area do radar redesenha
-                // (UI.custom); na CYD o caminho base redesenha o mesmo retangulo
+        var p = panes.summary, b = panes.action;
+        var radar = tab === 0;
+        if (tab === 1 || (radar && panes.wide)) {
+            var list = panes.wide ? panes.list : p;
+            var hit = A.list.view("pingNodes", list.x, list.y, list.w, list.h, nodeList.rows(),
+                                  { row: Math.max(34, UI.lineHeight("body") + UI.lineHeight("caption") + 4),
+                                    panel: true, rowR: 6, selected: pingSel });
+            if (hit >= 0 && nodes[hit]) {
+                pingSel = hit;
+                pingTarget = { id: nodes[hit].id, name: nodes[hit].name || nodes[hit].id };
+                tab = 1;
+                UI.invalidate();
+            }
+        }
+        if (radar) {
+            var box = panes.wide ? p : body;
+            var rh = panes.wide ? box.h : box.h - 32;
+            A.style.card(box.x, box.y, box.w, rh, { full: c.full, pad: 5, draw: function (r) {
                 custom("radar", r.x, r.y, r.w, r.h, "r" + Math.floor(now / 150),
                        c.full, function (x, y, w2, h2) { drawRadar(x, y, w2, h2, now); });
             }});
             UI.text(nodes.length ? nodes.length + " nós · anel = saltos" : "Ouvindo o ar...",
-                    120, 282, { role: "caption", align: "center", color: T.textDim,
-                                w: 224, id: "radarcap" });
-            if (nodes.length) {
-                UI.text("ponto = papel · anel = saltos",
-                        120, 296, { role: "caption", align: "center", color: T.textDim,
-                                    w: 224, id: "radarleg" });
-            }
+                    box.x + Math.floor(box.w / 2), box.y + rh + 6,
+                    { role: "caption", align: "center", color: T.textDim, w: box.w, lines: 1, id: "radarcap" });
         } else if (tab === 1) {
-            var rows = nodeList.rows();
-            var hit = A.list.view("pingNodes", 8, 80, 224, 106, rows,
-                                  { row: 34, panel: true, rowR: 6, selected: pingSel });
-            if (hit >= 0 && nodes[hit]) {
-                pingSel = hit;
-                pingTarget = { id: nodes[hit].id, name: nodes[hit].name || nodes[hit].id };
-                UI.invalidate();
-            }
-            A.style.card(8, 192, 224, 86, { full: c.full, draw: function (r) {
+            var stats = panes.wide ? p : panes.list;
+            A.style.card(stats.x, stats.y, stats.w, stats.h, { full: c.full, pad: 5, draw: function (r) {
+                var ty = r.y + UI.lineHeight("body") + 3;
                 if (ping) {
                     var st = pingStats();
                     UI.text(ping.target.name + ": " + ping.got + "/" + ping.sent +
                             (ping.running ? " ..." : " · perda " + st.loss + "%"),
                             r.x, r.y, { w: r.w, bg: r.bg, lines: 1, id: "p1" });
                     UI.text(ping.rtts.length ? "RTT " + st.min + " / " + st.avg + " / " + st.max + " ms" : "RTT -",
-                            r.x, r.y + 22, { role: "caption", w: r.w - 40, color: T.textDim,
+                            r.x, ty, { role: "caption", w: r.w - (ping.dup ? 40 : 0), color: T.textDim,
                                              bg: r.bg, lines: 1, id: "p2" });
-                    UI.progress(r.x, r.y + 50, r.w, 8, Math.round(100 * ping.sent / PING_N));
-                    if (ping.dup) UI.text(ping.dup + " dup", r.x + r.w, r.y + 22,
+                    UI.progress(r.x, r.y + r.h - 8, r.w, 8, Math.round(100 * ping.sent / PING_N));
+                    if (ping.dup) UI.text(ping.dup + " dup", r.x + r.w, ty,
                                           { role: "caption", align: "right", w: 40,
                                             color: T.warn, bg: r.bg, lines: 1, id: "p3" });
                 } else {
-                    UI.text(pingTarget ? "Alvo: " + pingTarget.name : "Escolha um nó acima",
+                    UI.text(pingTarget ? "Alvo: " + pingTarget.name : "Escolha um nó",
                             r.x, r.y, { w: r.w, bg: r.bg, lines: 1, id: "p1" });
-                    UI.text("10 pings de 1 quadro, sem cópias", r.x, r.y + 22,
+                    UI.text("10 pings de 1 quadro, sem cópias", r.x, ty,
                             { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1, id: "p2" });
-                    A.widgets.ring(r.x + r.w - 28, r.y + 46, 16, 0,
-                                   { th: 4, bg: T.raised, color: T.accentD });
+                    UI.progress(r.x, r.y + r.h - 8, r.w, 8, 0);
                 }
             }});
             var busy = ping && ping.running;
-            if (A.style.button(busy ? "Parar" : "Pingar 10x", 8, 282, 224, 30,
+            if (A.style.button(busy ? "Parar" : "Pingar 10x", b.x, b.y, b.w, b.h,
                                { icon: busy ? "close" : "play",
                                  bg: busy ? T.err : T.accent,
                                  textColor: busy ? 0xFFFF : T.onAccent,
@@ -334,9 +346,9 @@ A.run({
                 else pingStart(pingTarget);
             }
         } else {
-            if (A.style.button("Chamar todos", 8, 86, 224, 32,
+            if (A.style.button("Chamar todos", reader.x, body.y, reader.w, 36,
                                { icon: "wifi", variant: "primary" })) censusStart();
-            A.list.view("census", 8, 124, 224, 188, censusList.rows(),
+            A.list.view("census", body.x, body.y + 42, body.w, body.h - 42, censusList.rows(),
                         { row: 40, panel: true, rowR: 7 });
         }
 
@@ -346,15 +358,11 @@ A.run({
     ajuda: function (c) {
         var h = A.widgets.header("Como medir", { full: c.full });
         if (h.back) return A.BACK;
-        A.style.card(8, 48, 224, 252, { full: c.full, draw: function (r) {
-            UI.text("Radar: cada anel é um salto até o vizinho. O ponto mais perto da borda é o sinal mais fraco.",
-                    r.x, r.y, { w: r.w, lines: 4, bg: r.bg });
-            UI.text("Ping: 10 quadros de 1 salto medem RTT e perda reais (sem cópias mascarando).",
-                    r.x, r.y + 64, { w: r.w, lines: 3, bg: r.bg });
-            UI.text("Censo: chama todos com o Sonar aberto e mostra saltos, RTT, bateria e tempo ligado.",
-                    r.x, r.y + 120, { w: r.w, lines: 3, role: "caption", color: T.textDim, bg: r.bg });
-            UI.text("Enquanto aberto, o Sonar responde aos outros aparelhos.",
-                    r.x, r.y + 186, { w: r.w, lines: 2, role: "caption", color: T.accent, bg: r.bg });
-        }});
+        A.panels.article("help", reader, c.full, [
+            { s: "Radar: cada anel é um salto até o vizinho. O ponto mais perto da borda é o sinal mais fraco." },
+            { s: "Ping: 10 quadros de 1 salto medem RTT e perda reais (sem cópias mascarando)." },
+            { s: "Censo: chama todos com o Sonar aberto e mostra saltos, RTT, bateria e tempo ligado.", role: "caption", color: T.textDim },
+            { s: "Enquanto aberto, o Sonar responde aos outros aparelhos.", role: "caption", color: T.accent }
+        ]);
     }
 }, "main");

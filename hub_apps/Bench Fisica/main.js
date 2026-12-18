@@ -10,8 +10,8 @@
 // grava a linha do resultado no espaco privado e tambem no logcat.
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 require("celeros.app.style");
-require("celeros.app.icons");
 
 A.init();
 var HAS_DISP = true;
@@ -19,7 +19,13 @@ try { HAS_DISP = System.getInfo().hasDisplay !== false; } catch (e) {}
 if (HAS_DISP) A.style.preset("soft");
 var T = A.style.T;
 
-var LX = A.L.x, LW = A.L.w, CX = A.L.cx, BOT = A.L.bottom;
+var safe = A.layout.bounds({ top: 40 });
+var wide = A.layout.columns(safe, 320, 6) >= 2;
+var panel = wide ? A.layout.cell(safe, 2, 1, 0, 6) : safe;
+var results = wide ? A.layout.cell(safe, 2, 1, 1, 6) : safe;
+var LX = panel.x, LW = panel.w;
+var glass = A.caps.probe();
+var aspect = glass.h * System.screenWidth() / (glass.w * System.screenHeight());
 var HAS_NAT = typeof System.verletNew === "function" &&
               typeof System.verletStep === "function" &&
               typeof System.verletAddPoint === "function" &&
@@ -229,7 +235,9 @@ function registrar() {
 function previa(x, y, w, h) {
     // miniatura da cena (3 cordas + pano), so no frame total
     var S = System, c, i, j;
-    var sc = w / 240, vh = h / 248;
+    var vh = Math.min(w / (240 * aspect), h / 248), sc = vh * aspect;
+    x += (w - 240 * sc) / 2;
+    y += (h - 248 * vh) / 2;
     for (c = 0; c < 3; c++) {
         var x0 = 36 + c * 80;
         for (i = 1; i < 14; i++) {
@@ -250,19 +258,24 @@ function previa(x, y, w, h) {
     }
 }
 
-function cardResultado(y, titulo, us, cor, nota, full) {
-    A.style.card(LX, y, LW, 50, { full: full, pad: 0, draw: function (q) {
-        UI.text(titulo, q.x, q.y + 2, { role: "caption", color: T.textDim, w: q.w - 96, lines: 1 });
-        UI.text(res ? fmtMs(us) : "-", q.x + q.w, q.y - 2,
-                { role: "title", align: "right", color: cor, w: 96, lines: 1 });
-        UI.text(res ? porStep(us) : (nota || ""), q.x, q.y + 22,
-                { role: "caption", color: T.textDim, w: q.w, lines: 1 });
+function cardResultado(r, titulo, us, cor, nota, full) {
+    A.style.card(r.x, r.y, r.w, r.h, { full: full, pad: 4, draw: function (q) {
+        var y = q.y;
+        y += UI.text(titulo, q.x, y, { role: "caption", color: T.textDim,
+                     w: wide ? q.w : Math.floor(q.w * .48), lines: 1 }) + 2;
         if (res) {
+            var right = q.x + q.w;
+            var ty = wide ? y + 6 : q.y;
+            var th = UI.text(fmtMs(us), right, ty, { role: wide ? "title" : "caption", align: "right",
+                             color: cor, w: wide ? q.w : Math.floor(q.w * .5), lines: 1 });
+            if (wide) y = ty + th + 4;
             var max = Math.max(res.jsUs, res.natUs, 1);
-            var wbar = Math.round((q.w - 2) * Math.min(1, us / max));
-            Sfill(q.x, q.y + q.h - 8, q.w, 5, T.raised);
-            if (wbar > 1) Sfill(q.x, q.y + q.h - 8, wbar, 5, cor);
+            var wbar = Math.round(q.w * Math.min(1, us / max));
+            Sfill(q.x, q.y + q.h - 5, q.w, 5, T.raised);
+            if (wbar > 1) Sfill(q.x, q.y + q.h - 5, wbar, 5, cor);
         }
+        UI.text(res ? porStep(us) : nota, q.x, y,
+                { role: "caption", color: T.textDim, w: q.w, lines: wide ? 2 : 1 });
     }});
 }
 function Sfill(x, y, w, h, c) {
@@ -276,17 +289,23 @@ function tela(c) {
 
     if (run) passo();
 
-    // cena
-    A.style.card(LX, 44, LW, 56, { full: c.full, pad: 10, draw: function (q) {
-        UI.text("Cena do verlet", q.x, q.y, { role: "caption", color: T.textDim, w: q.w - 64, lines: 1 });
-        UI.text(NOS + " nós", q.x, q.y + 14, { role: "body", w: q.w - 64, lines: 1, id: "b-nos" });
-        UI.text(HASTES + " hastes · " + passos + " steps", q.x, q.y + 32,
-                { role: "caption", color: T.textDim, w: q.w - 64, lines: 1, id: "b-cfg" });
-        if (c.full) previa(q.x + q.w - 56, q.y + 2, 54, 44);
+    var cap = UI.lineHeight("caption");
+    var foot = safe.y + safe.h - cap;
+    var top = wide ? results.y : foot - 6 - Math.max(92, 4 * cap + 38);
+    var buttonY = (wide ? panel.y + panel.h : top) - 44;
+    var tabY = buttonY - 36, sceneH = tabY - panel.y - 4;
+    A.style.card(LX, panel.y, LW, sceneH, { full: c.full, pad: 5, draw: function (q) {
+        var dw = wide ? q.w : Math.min(Math.floor(q.w / 3), A.layout.widthForHeight(q.h));
+        var textW = wide ? q.w : q.w - dw - 4;
+        var y = q.y;
+        y += UI.text(NOS + " nós · " + HASTES + " hastes", q.x, y,
+                     { role: wide ? "body" : "caption", w: textW, lines: 1, id: "b-nos" }) + 4;
+        y += UI.text(passos + " passos", q.x, y, { role: "caption", color: T.textDim,
+                     w: textW, lines: 1, id: "b-cfg" }) + 4;
+        if (c.full) previa(q.x + q.w - dw, wide ? y : q.y, dw, wide ? q.y + q.h - y : q.h);
     }});
 
-    // carga
-    var sel = UI.tabs(LX, 106, LW, 28, ROTULO, passosSel);
+    var sel = UI.tabs(LX, tabY, LW, 30, ROTULO, passosSel);
     if (!run && sel !== passosSel) {
         passosSel = sel;
         passos = PASSOS[sel] || 1200;
@@ -299,7 +318,7 @@ function tela(c) {
         var total = passos * (NAT ? 2 : 1);
         var feitos = (run.fase === 1 ? 0 : passos) + run.feitos;
         var pct = Math.round(feitos * 100 / total);
-        A.style.card(LX, 140, LW, 42, { full: c.full, pad: 8, draw: function (q) {
+        A.style.card(LX, buttonY, LW, 38, { full: c.full, pad: 4, draw: function (q) {
             UI.text(run.fase === 1 ? "Rodando JS · " + pct + "%" : "Rodando nativo · " + pct + "%",
                     q.x, q.y + 1, { role: "caption", color: T.text, w: q.w, lines: 1, id: "b-run" });
             Sfill(q.x, q.y + 18, q.w, 8, T.raised);
@@ -307,26 +326,27 @@ function tela(c) {
             if (wb > 1) Sfill(q.x, q.y + 18, wb, 8, T.accent);
         }});
     } else if (res && res.feito) {
-        var bw = LW - 92;
-        if (A.style.button("Rodar de novo", LX, 140, bw, 42)) inicia();
-        var b2 = A.style.button("Registrar", LX + bw + 8, 140, 84, 42, { variant: "ghost" });
+        var bw = Math.floor((LW - 4) / 2);
+        if (A.style.button("Repetir", LX, buttonY, bw, 38)) inicia();
+        var b2 = A.style.button("Registrar", LX + bw + 4, buttonY, bw, 38, { variant: "ghost" });
         if (b2) registrar();
     } else {
-        if (A.style.button(NAT ? "Rodar A/B" : "Rodar", LX, 140, LW, 42)) inicia();
+        if (A.style.button(NAT ? "Rodar A/B" : "Rodar", LX, buttonY, LW, 38)) inicia();
     }
 
     // resultados
-    cardResultado(190, "JS (Duktape)", res ? res.jsUs : 0, T.accent, "toque em Rodar para medir", c.full);
+    var box = { x: results.x, y: top, w: results.w, h: foot - top - 4 };
+    var second = A.layout.cell(box, 1, 2, 1, 4);
+    cardResultado(A.layout.cell(box, 1, 2, 0, 4), "JS (Duktape)", res ? res.jsUs : 0, T.accent, "toque em Rodar para medir", c.full);
     if (NAT) {
-        cardResultado(244, "Nativo (C++)", res ? res.natUs : 0, T.ok,
+        cardResultado(second, "Nativo (C++)", res ? res.natUs : 0, T.ok,
                       "System.verletStep (API 31)", c.full);
     } else {
-        A.style.card(LX, 244, LW, 50, { full: c.full, pad: 0, draw: function (q) {
-            A.icons.draw("alert", q.x, q.y + 2, 16, { color: T.warn });
-            UI.text("Sem acelerador nativo", q.x + 22, q.y,
-                    { role: "body", color: T.warn, w: q.w - 22, lines: 1, id: "b-nonat" });
-            UI.text("Firmware < API 31 ou CYD lite (sem física). O lado JS continua valendo.",
-                    q.x, q.y + 22, { role: "caption", color: T.textDim, w: q.w, lines: 3, id: "b-nonat2" });
+        A.style.card(second.x, second.y, second.w, second.h, { full: c.full, pad: 4, draw: function (q) {
+            var y = q.y + UI.text("Sem acelerador nativo", q.x, q.y,
+                    { role: "caption", color: T.warn, w: q.w, lines: 1, id: "b-nonat" }) + 2;
+            UI.text("Medição disponível em JS", q.x, y,
+                    { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "b-nonat2" });
         }});
     }
 
@@ -349,8 +369,8 @@ function tela(c) {
         rod = "a mesma cena nos dois caminhos";
     }
     if (ultimoReg && res && res.feito) rod = ultimoReg;
-    UI.text(rod, CX, BOT - 16,
-            { role: "caption", align: "center", color: cor, w: LW, lines: 1, id: "b-foot" });
+    UI.text(rod, results.x + Math.floor(results.w / 2), foot,
+            { role: "caption", align: "center", color: cor, w: results.w, lines: 1, id: "b-foot" });
 }
 tela.fps = 20;
 

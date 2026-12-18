@@ -7,7 +7,7 @@
 // em silencio quando todos concordam, rapido quando alguem chega atrasado.
 //
 // CelerKit UI 2.0: header com acoes, card de sincronia (recados + vizinhos em
-// dia), lista rica com autor/hora e sheet do recado completo. Roda na CYD
+// dia), lista rica com autor/hora e leitura rolavel do recado. Roda na CYD
 // (sem BT): o portao explica e o app nao chama nada de malha.
 //
 // O protocolo no ar NAO mudou (compativel com Mural 1.0..1.3.1 e com o
@@ -20,7 +20,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-require("celeros.app.caps");
+require("celeros.app.panels");
 require("celeros.app.mesh");
 
 A.init();
@@ -28,6 +28,8 @@ A.style.preset("soft");
 A.mesh.family("m");
 
 var T = A.style.T;
+var safe = A.layout.bounds({ top: 40 });
+var reader = A.layout.constrain(safe, 620);
 var MAX_POSTS = 24, MAX_TXT = 48, MAX_ID = 24, MAX_BY = 16;
 var IMIN = 4000, IMAX = 32000;
 
@@ -37,18 +39,9 @@ var postsRev = 0;          // muda quando o mural muda (carimbo dos caches)
 var me = null;
 var mySeq = parseInt(Storage.get("seq", "0"), 10) || 0;
 var frameNow = 0;          // relogio do quadro corrente (os handlers usam)
-var caps = A.caps.probe();
+var panes = A.panels.split(safe, 80, 40);
 var sheetOpen = false;
-var sheetPost = null;      // recado aberto no sheet
-var sheetJust = false;     // abriu neste quadro: nao deixa o proprio toque fechar
-var lastSig = {};          // assinaturas do desenho base (sem UI.custom)
-
-// desenho animado: redesenho parcial nas S3, frame total + assinatura na CYD
-function custom(id, x, y, w, h, sig, full, draw) {
-    if (A.custom && A.style && A.style.custom) { A.style.custom(id, x, y, w, h, sig, draw); return; }
-    if (lastSig[id] !== sig) { lastSig[id] = sig; UI.invalidate(); }
-    if (full) draw(x, y, w, h);
-}
+var sheetPost = null;
 
 function load() {
     try {
@@ -192,28 +185,18 @@ function ago(at, now) {
 // ---- portao da malha (2.0) -------------------------------------------------
 function gate(full) {
     if (typeof CelerNet === "undefined" || typeof Pack === "undefined") {
-        // cartao com a altura DERIVADA do texto (mesmo conserto do portao da
-        // Batata/Sentinela): no 4848 o corpo mede 19 px virtuais e a legenda
-        // em +30 fixo caia dentro do titulo
-        var s1 = "Esta placa não tem Bluetooth no firmware.";
-        var s2 = "O mural fala pela malha CelerNet (app Matilha).";
-        var gw = 220 - 20;                      // pad 10 explicito abaixo
-        var gh = UI.measureWrap(s1, gw, "body") + 6 +
-                 UI.measureWrap(s2, gw, "caption") + 20;
-        A.style.card(10, 56, 220, gh, { full: full, pad: 10, draw: function (r) {
-            var gy = r.y + UI.text(s1, r.x, r.y,
-                    { w: r.w, lines: 64, role: "body", color: T.text, bg: r.bg }) + 6;
-            UI.text(s2, r.x, gy,
-                    { w: r.w, lines: 64, role: "caption", color: T.textDim, bg: r.bg });
-        }});
+        A.panels.article("radio", reader, full, [
+            { s: "Esta placa não tem Bluetooth no firmware." },
+            { s: "O mural fala pela malha CelerNet (app Matilha).", role: "caption", color: T.textDim }
+        ]);
         return false;
     }
     if (CelerNet.status().active) return true;
-    A.style.card(10, 56, 220, 96, { full: full, draw: function (r) {
-        UI.text("Ligue a malha (app Matilha) para trocar recados com os aparelhos ao redor.",
-                r.x, r.y, { w: r.w, lines: 4, role: "body", color: T.text, bg: r.bg });
-    }});
-    if (A.widgets.button("Ligar a malha", 10, 168, 220, 36,
+    var hint = "Ligue a malha (app Matilha) para trocar recados com os aparelhos ao redor.";
+    var height = Math.min(reader.h - 46, Math.max(112, UI.measureWrap(hint, reader.w - 16, "body") + 18));
+    A.panels.article("network", { x: reader.x, y: reader.y, w: reader.w, h: height },
+                     full, [{ s: hint }]);
+    if (A.widgets.button("Ligar a malha", reader.x, reader.y + height + 8, reader.w, 38,
                          { icon: "wifi", bg: T.accent, textColor: T.onAccent })) {
         if (!CelerNet.start({})) UI.toast("Sem RAM para o rádio agora");
     }
@@ -248,7 +231,8 @@ newInterval(System.millis(), IMIN);
 // ---- app -----------------------------------------------------------------
 A.run({
     main: function (c) {
-        var h = A.widgets.header("Mural", { full: c.full, actions: [{ icon: "info", id: "sobre" }] });
+        var h = A.widgets.header("Mural", { full: c.full, actions: sheetOpen ? [] : [{ icon: "info", id: "sobre" }] });
+        if (h.back && sheetOpen) { sheetOpen = false; UI.invalidate(); return; }
         if (h.back) return A.BACK;
         if (h.action === "sobre") return "sobre";
         if (!gate(c.full)) return;
@@ -258,6 +242,19 @@ A.run({
         frameNow = now;
         A.mesh.each(onMesh);
         trickle(now);
+
+        if (sheetOpen) {
+            var post = findPost(sheetPost);
+            if (A.panels.detail("post", reader, c.full, post ? [
+                { s: post.by, role: "title" },
+                { s: ago(post.at, now), role: "caption", color: T.textDim },
+                { s: post.txt }
+            ] : [{ s: "Recado indisponível" }])) {
+                sheetOpen = false;
+                UI.invalidate();
+            }
+            return;
+        }
 
         // quantos vizinhos (ouvidos nos ultimos 70 s) concordam com o nosso resumo
         var d = digest(), agree = 0, nn = 0;
@@ -270,75 +267,31 @@ A.run({
                    (nn ? (agree === nn ? "em dia com " + nn + " vizinho" + (nn > 1 ? "s" : "")
                                        : "sincronizando " + (nn - agree) + " de " + nn)
                         : "sem vizinhos ainda");
-        A.style.card(8, 44, 224, 58, { full: c.full, draw: function (r) {
-            var okAll = nn > 0 && agree === nn;
-            // a linha de sincronia e uma so (o teste da malha compara o texto
-            // inteiro): fonte caption cabe nos 224 px sem cortar
-            UI.text(sync, r.x, r.y, { role: "caption", w: r.w, lines: 1,
-                                      color: okAll ? T.ok : T.text, bg: r.bg, id: "sync" });
-            A.icons.draw(nn ? "wifi" : "dot", r.x, r.y + 16, 16,
-                         { color: okAll ? T.ok : (nn ? T.warn : T.textDim) });
-            UI.text(nn ? "Trickle ativo" : "Os vizinhos aparecem quando abrem o Mural",
-                    r.x + 20, r.y + 20, { role: "caption", color: T.textDim, bg: r.bg,
-                                          w: r.w - 84, lines: 1, id: "sync2" });
-            // bolinhas dos vizinhos: verde = em dia, amarelo = sincronizando
-            var bx = r.x + r.w - 64;
-            for (var v = 0; v < nn && v < 6; v++) {
-                var on = false, at = 0;
-                for (var id in neigh) {
-                    if (!neigh.hasOwnProperty(id) || now - neigh[id].at > 70000) continue;
-                    if (at++ === v) on = neigh[id].d === d;
-                }
-                System.fillCircle(bx + v * 10, r.y + 24, 3, on ? T.ok : T.warn);
+        var p = panes.summary, l = panes.list, b = panes.action;
+        A.style.card(p.x, p.y, p.w, p.h, { full: c.full, pad: 6, draw: function (r) {
+            var y = r.y;
+            if (panes.wide) {
+                A.icons.draw("wifi", r.x, y, 26, { color: nn ? T.ok : T.textDim });
+                y += 36;
+                y += UI.text("Sincronização", r.x, y, { role: "body", bg: r.bg, w: r.w }) + 10;
             }
+            y += UI.text(sync, r.x, y, { role: "caption", w: r.w, lines: 2, id: "sync",
+                          color: nn && agree === nn ? T.ok : T.text, bg: r.bg }) + 5;
+            UI.text(nn ? "Vizinhos em dia: " + agree + "/" + nn : "Abra o Mural em outra tela",
+                    r.x, y, { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1, id: "sync2" });
+            UI.progress(r.x, r.y + r.h - 7, r.w, 6, nn ? Math.round(100 * agree / nn) : 0);
         }});
 
-        var rows = postList.rows();
-        var li = A.list.view("posts", 8, 108, 224, 154, rows,
-                             { row: 42, panel: true, rowR: 7, pad: 4 });
-        if (!sheetOpen && li >= 0 && posts[li]) {
+        var li = A.list.view("posts", l.x, l.y, l.w, l.h, postList.rows(),
+                             { row: Math.max(42, UI.lineHeight("body") + UI.lineHeight("caption") + 8),
+                               panel: true, rowR: 7, pad: 4 });
+        if (li >= 0 && posts[li]) {
+            UI.resetScroll("post");
             sheetPost = posts[li].id;
             sheetOpen = true;
-            sheetJust = true;    // o toque que abriu nao vale como "fora"
             UI.invalidate();
         }
-
-        // sheet do recado completo (autor, hora, texto)
-        if (sheetJust) sheetJust = false;
-        else {
-            // full:false: o veu do sheet cobre os slots do header/lista (que
-            // nao redesenham no parcial) e o titulo sumia; sem veu o card
-            // sobe e o fundo continua legivel
-            var sh = A.widgets.sheet("recado", { open: sheetOpen, full: false, h: 168,
-                                                 title: "Recado" }, function (r) {
-                var p = sheetPost ? findPost(sheetPost) : null;
-                if (!p) {
-                    UI.text("Recado indisponível", r.x, r.y,
-                            { role: "caption", color: T.textDim, bg: r.bg, w: r.w });
-                    return;
-                }
-                // empilhado pela altura devolvida (no vidro grande o titulo
-                // mede 28 px e a legenda em +22 fixo encostava nele)
-                var sy = r.y;
-                sy += UI.text(p.by, r.x, sy, { role: "title", bg: r.bg, w: r.w, lines: 1 }) + 3;
-                sy += UI.text(ago(p.at, System.millis()), r.x, sy,
-                              { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 }) + 3;
-                A.style.divider(r.x, sy, r.w);
-                UI.text(p.txt, r.x, sy + 6,
-                        { role: "body", color: T.text, bg: r.bg, w: r.w, lines: 5 });
-            });
-            if (sh === "close") { sheetOpen = false; UI.invalidate(); }
-        }
-
-        if (!sheetOpen) {
-            if (A.style.button("Escrever recado", 8, 272, 224, 40,
-                               { icon: "dot", variant: "primary" })) write();
-        } else {
-            A.style.card(8, 272, 224, 40, { full: c.full, draw: function (r) {
-                UI.text("Toque fora do recado para voltar", r.x, r.y + 2,
-                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            }});
-        }
+        if (A.style.button("Escrever recado", b.x, b.y, b.w, b.h)) write();
     },
     sobre: function (c) {
         var h = A.widgets.header("Como funciona", { full: c.full });
@@ -356,18 +309,6 @@ A.run({
             { s: "O recado chega até a quem estava desligado: o vizinho que ouviu guarda por você.",
               role: "caption", color: T.accent }
         ];
-        A.style.card(8, 48, 224, 252, { full: c.full, draw: function (r) {
-            var i, tot = 0;
-            for (i = 0; i < SOBRE.length; i++)
-                tot += UI.measureWrap(SOBRE[i].s, r.w, SOBRE[i].role) + 8;
-            var off = UI.scrollBegin("sobre", r.x, r.y, r.w, r.h, tot);
-            var y = r.y - off;
-            for (i = 0; i < SOBRE.length; i++) {
-                y += UI.text(SOBRE[i].s, r.x, y,
-                             { w: r.w, lines: 64, role: SOBRE[i].role,
-                               color: SOBRE[i].color, bg: r.bg }) + 8;
-            }
-            UI.scrollEnd();
-        }});
+        A.panels.article("help", reader, c.full, SOBRE);
     }
 }, "main");

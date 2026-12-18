@@ -31,6 +31,7 @@ A.run({ main: function (c) { /* ... */ } }, "main");
 | `celeros.app.icons` | 0.2 KB | shim fino sobre a tabela compartilhada abaixo (`A.icons`, os mesmos 12 + `dot`) |
 | `celeros.ui.icons` | 2.6 KB | **tabela de ícones vetoriais compartilhada** (dot + 12 comuns), usada pelos apps **e** pelo `celeros.game.ui`; depende só de `System.*` |
 | `celeros.app.layout` | ~2 KB | área útil, colunas por largura física e células de grade |
+| `celeros.app.panels` | ~2 KB | resumo, lista e ação responsivos, leitura com rolagem |
 | `celeros.app.widgets` | 4.7 KB | **header com ações**, botão com ícone, iconButton, anel/medidor, sheet inferior, segmented |
 | `celeros.app.rows` | 2.0 KB | pintor de linha rico do form no `A.list.view` (toggle/gauge/stepper/choice/picker/info) |
 | `celeros.app.launch` | 1.6 KB | scan dos apps instalados (1ª vista vence), linhas de estado contra o catálogo do hub, abrir app |
@@ -61,6 +62,8 @@ var cols = Math.min(2, A.layout.columns(body, 200, 6));
 var timer = A.layout.cell(body, cols, 2 / cols, 0, 6);
 var laps = A.layout.cell(body, cols, 2 / cols, 1, 6);
 ```
+
+Com `require("celeros.app.panels")`, use `A.panels.split(A.layout.bounds({top:40}), 96, 40)` ao montar a tela. O resultado contém `summary`, `list`, `action` e `wide`. Quando cabem duas colunas de 320 pixels físicos, a ação fica sob o resumo e a lista ocupa a direita. `A.panels.scale()` converte deslocamentos de círculos em x e y virtuais. `A.panels.article(id, rect, c.full, [{s: texto}])` mede e rola o conteúdo. `detail` aceita os mesmos argumentos e devolve verdadeiro ao fechar.
 
 ## Kit de UI 2.0 (`celeros.app.style`, `.icons`, `.widgets`, `.rows`)
 

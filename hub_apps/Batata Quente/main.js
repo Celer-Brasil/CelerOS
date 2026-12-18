@@ -29,7 +29,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-require("celeros.app.caps");
+require("celeros.app.panels");
 require("celeros.app.mesh");
 
 A.init();
@@ -37,6 +37,8 @@ A.style.preset("soft");
 A.mesh.family("b");
 
 var T = A.style.T;
+var safe = A.layout.bounds({ top: 40 });
+var reader = A.layout.constrain(safe, 620);
 // tela "Como jogar": paragrafos numa tabela so para a altura sair do
 // UI.measureWrap (nada de offset fixo por vidro)
 var AJUDA = [
@@ -307,28 +309,18 @@ var roundList = A.list.make(function () { return scoreStamp(); }, scoreItems);
 // ---- portao da malha (2.0) -------------------------------------------------
 function gate(full) {
     if (!caps.bt || !TEM_MALHA) {
-        // cartao com a altura DERIVADA do texto: no 4848 o corpo mede 20 px
-        // virtuais e a legenda em +30 fixo caia dentro do titulo (e o texto
-        // passava do cartao de 108 px)
-        var g1 = "Esta placa não tem Bluetooth no firmware.";
-        var g2 = "A batata voa pela malha CelerNet (app Matilha): abra em 2 ou mais aparelhos com rádio.";
-        var gw = 220 - 20;                      // pad 10 explicito abaixo
-        var gh = UI.measureWrap(g1, gw, "body") + 6 +
-                 UI.measureWrap(g2, gw, "caption") + 20;
-        A.style.card(10, 56, 220, gh, { full: full, pad: 10, draw: function (r) {
-            var gy = r.y + UI.text(g1, r.x, r.y,
-                    { w: r.w, lines: 64, role: "body", color: T.text, bg: r.bg }) + 6;
-            UI.text(g2, r.x, gy,
-                    { w: r.w, lines: 64, role: "caption", color: T.textDim, bg: r.bg });
-        }});
+        A.panels.article("radio", reader, full, [
+            { s: "Esta placa não tem Bluetooth no firmware." },
+            { s: "A batata voa pela malha CelerNet (app Matilha): abra em 2 ou mais aparelhos com rádio.", role: "caption", color: T.textDim }
+        ]);
         return false;
     }
     if (A.mesh.active()) return true;
-    A.style.card(10, 56, 220, 96, { full: full, draw: function (r) {
-        UI.text("Ligue a malha (app Matilha) para jogar com os aparelhos ao redor.",
-                r.x, r.y, { w: r.w, lines: 4, role: "body", color: T.text, bg: r.bg });
-    }});
-    if (A.widgets.button("Ligar a malha", 10, 168, 220, 36,
+    var hint = "Ligue a malha (app Matilha) para jogar com os aparelhos ao redor.";
+    var height = Math.min(reader.h - 46, Math.max(112, UI.measureWrap(hint, reader.w - 16, "body") + 18));
+    A.panels.article("network", { x: reader.x, y: reader.y, w: reader.w, h: height },
+                     full, [{ s: hint }]);
+    if (A.widgets.button("Ligar a malha", reader.x, reader.y + height + 8, reader.w, 38,
                          { icon: "wifi", bg: T.accent, textColor: T.onAccent })) {
         if (typeof CelerNet !== "undefined" && !CelerNet.start({})) UI.toast("Sem RAM para o rádio agora");
     }
@@ -336,20 +328,25 @@ function gate(full) {
 }
 
 // batata desenhada por primitivas (sem cor fixa: tudo do tema)
+var axes = A.panels.scale();
+var lobby = A.panels.split(safe, 114, 40);
+var roundPanes = A.panels.split(safe, 108);
+var turn = A.panels.split(safe, 0, 60);
+
 function drawPotato(cx, cy, r, queimada) {
     var base = queimada ? System.mixColor(T.warn, T.err, 70) : T.warn;
     System.fillSmoothCircle(cx, cy, r, base);
-    System.fillSmoothCircle(cx - Math.round(r * .34), cy - Math.round(r * .28), Math.round(r * .10),
+    System.fillSmoothCircle(cx - Math.round(r * .34 * axes.x), cy - Math.round(r * .28 * axes.y), Math.round(r * .10),
                             System.mixColor(base, T.card, 45));
-    System.fillSmoothCircle(cx + Math.round(r * .30), cy + Math.round(r * .22), Math.round(r * .08),
+    System.fillSmoothCircle(cx + Math.round(r * .30 * axes.x), cy + Math.round(r * .22 * axes.y), Math.round(r * .08),
                             System.mixColor(base, T.card, 55));
-    System.fillCircle(cx - Math.round(r * .22), cy - Math.round(r * .10), Math.max(2, Math.round(r * .07)), T.card);
-    System.fillCircle(cx + Math.round(r * .22), cy - Math.round(r * .10), Math.max(2, Math.round(r * .07)), T.card);
+    System.fillCircle(cx - Math.round(r * .22 * axes.x), cy - Math.round(r * .10 * axes.y), Math.max(2, Math.round(r * .07)), T.card);
+    System.fillCircle(cx + Math.round(r * .22 * axes.x), cy - Math.round(r * .10 * axes.y), Math.max(2, Math.round(r * .07)), T.card);
     if (queimada) {
-        System.drawWideLine(cx - Math.round(r * .3), cy - Math.round(r * .35),
-                            cx + Math.round(r * .2), cy + Math.round(r * .3), 3, T.card);
-        System.drawWideLine(cx + Math.round(r * .12), cy - Math.round(r * .4),
-                            cx - Math.round(r * .18), cy + Math.round(r * .35), 3, T.card);
+        System.drawWideLine(cx - Math.round(r * .3 * axes.x), cy - Math.round(r * .35 * axes.y),
+                            cx + Math.round(r * .2 * axes.x), cy + Math.round(r * .3 * axes.y), 3, T.card);
+        System.drawWideLine(cx + Math.round(r * .12 * axes.x), cy - Math.round(r * .4 * axes.y),
+                            cx - Math.round(r * .18 * axes.x), cy + Math.round(r * .35 * axes.y), 3, T.card);
     }
 }
 
@@ -372,26 +369,24 @@ A.run({
             var canStart = nOut >= 1;
             // o disabled do botao so repinta no quadro total: invalida na troca
             if (canStart !== startReady) { startReady = canStart; UI.invalidate(); }
-            // bloco de texto EMPILHADO pela altura que o UI.text devolve: os
-            // offsets fixos (r.y, +22, +44) eram do vidro pequeno e no 4848 —
-            // onde a fonte title tem 28 px virtuais — o paragrafo caia em cima
-            // do titulo e a segunda legenda em cima da primeira
-            A.style.card(8, 40, 224, 124, { full: c.full, draw: function (r) {
-                custom("pot", r.x, r.y - 2, 64, 70, "l" + (nOut + 1), c.full,
-                       function (x, y, w2, h2) { drawPotato(x + 30, y + 32, 26, false); });
-                var ty = r.y;
-                ty += UI.text("Roda de " + (nOut + 1), r.x + 66, ty,
-                              { role: "body", bg: r.bg, w: r.w - 66, lines: 1, id: "sala" }) + 3;
-                ty += UI.text("Abram o app nos aparelhos com rádio", r.x + 66, ty,
-                              { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 66,
-                                lines: 2, id: "sala2" }) + 3;
-                UI.text("O pavio é secreto: só quem segura sabe quanto falta.",
-                        r.x + 66, ty, { role: "caption", color: T.textDim,
-                                        bg: r.bg, w: r.w - 66, lines: 3, id: "sala3" });
+            var p = lobby.summary, b = lobby.action, l = lobby.list;
+            A.style.card(p.x, p.y, p.w, p.h, { full: c.full, pad: 6, draw: function (r) {
+                var side = lobby.wide;
+                var span = side ? 0 : A.layout.widthForHeight(54) + 4;
+                var cx = r.x + Math.round((side ? r.w : span) / 2);
+                drawPotato(cx, r.y + (side ? 40 : 44), side ? 36 : 24, false);
+                var ty = r.y + (side ? 88 : 0);
+                ty += UI.text("Roda de " + (nOut + 1), r.x + span, ty,
+                              { role: "body", bg: r.bg, w: r.w - span, lines: 1, id: "sala" }) + 5;
+                ty += UI.text("Abram o app nos aparelhos com rádio", r.x + span, ty,
+                              { role: "caption", color: T.textDim, bg: r.bg, w: r.w - span,
+                                lines: 2, id: "sala2" }) + 4;
+                UI.text("Só quem segura vê o tempo restante.", r.x + span, ty,
+                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w - span, lines: 2, id: "sala3" });
             }});
-            A.list.view("roda", 8, 170, 224, 96, roundList.rows(),
-                        { row: 38, panel: true, rowR: 7 });
-            if (A.style.button("Começar", 8, 272, 224, 40,
+            A.list.view("roda", l.x, l.y, l.w, l.h, roundList.rows(),
+                        { row: 44, panel: true, rowR: 7 });
+            if (A.style.button("Começar", b.x, b.y, b.w, b.h,
                                { icon: "play", disabled: !canStart })) startRound();
         } else if (state === GAME && holding) {
             var frac = fuse / 25000;
@@ -399,80 +394,57 @@ A.run({
             if (frac < 0) frac = 0;
             var ready = now - heldAt >= 800;
             if (ready !== passReady) { passReady = ready; UI.invalidate(); }
-            A.style.card(8, 44, 224, 190, { full: c.full, draw: function (r) {
-                custom("meupot", r.x, r.y + 4, r.w, 120, "h" + Math.floor(fuse / 200), c.full,
-                       function (x, y, w2, h2) {
-                           drawPotato(120, y + 56, 44, false);
-                           // o pavio: mecha saindo do topo com a faísca
-                           System.drawWideLine(120, y + 12, 132, y + 2, 2, T.textDim);
-                           System.fillSmoothCircle(136, y + 1, 3, T.warn);
-                           System.fillSmoothCircle(136, y + 1, 1, System.mixColor(T.warn, T.text, 60));
+            var action = turn.action;
+            var box = turn.wide ? turn.summary : { x: safe.x, y: safe.y, w: safe.w, h: safe.h - 66 };
+            A.style.card(box.x, box.y, box.w, box.h, { full: c.full, pad: 6, draw: function (r) {
+                var gh = r.h - UI.lineHeight("body") - UI.lineHeight("caption") - 10;
+                custom("meupot", r.x, r.y, r.w, gh, "h" + Math.floor(fuse / 200), c.full,
+                       function (x, y, w, h) {
+                           var cx = x + Math.round(w / 2), cy = y + Math.round(h / 2);
+                           var rad = Math.floor(Math.min(h / axes.y, w / axes.x) / 2) - 2;
+                           drawPotato(cx, cy, Math.floor(rad * 0.68), false);
+                           var spark = cx + Math.round(rad * .24 * axes.x);
+                           System.drawWideLine(cx, cy - rad * .67 * axes.y, spark, cy - rad * .8 * axes.y, 2, T.textDim);
+                           System.fillSmoothCircle(spark, cy - rad * .8 * axes.y, 3, T.warn);
+                           A.widgets.ring(cx, cy, rad, frac, { th: 5, bg: T.raised,
+                               color: frac < 0.25 ? T.err : T.accent });
                        });
-                A.widgets.ring(120, r.y + 64, 60, frac, { th: 6, bg: T.raised,
-                    color: frac < 0.25 ? T.err : T.accent });
-                UI.text("A BATATA ESTÁ COM VOCÊ!", 120, r.y + 138,
-                        { role: "title", align: "center", color: T.warn, w: r.w, lines: 1, id: "st" });
-                UI.text("pavio: " + Math.ceil(fuse / 1000) + " s · passe rápido",
-                        120, r.y + 160, { role: "caption", align: "center", color: T.textDim,
-                                          w: r.w, lines: 1, id: "fuse" });
+                var mid = r.x + Math.floor(r.w / 2);
+                var y = r.y + gh + 4;
+                y += UI.text("A batata é sua!", mid, y,
+                             { role: "body", align: "center", color: T.warn, w: r.w, lines: 1, id: "st" }) + 3;
+                UI.text("pavio: " + Math.ceil(fuse / 1000) + " s · passe rápido", mid, y,
+                        { role: "caption", align: "center", color: T.textDim, w: r.w, lines: 1, id: "fuse" });
             }});
-            if (A.style.button("Passar!", 8, 248, 224, 60,
-                               { icon: "play", bg: T.err, textColor: 0xFFFF,
-                                 disabled: !ready })) pass();
-        } else if (state === GAME) {
-            A.style.card(8, 44, 224, 60, { full: c.full, draw: function (r) {
-                A.icons.draw("heart", r.x, r.y + 2, 20, { color: T.err });
-                UI.text(transit ? "Voando para " + nameOf(transit.to) + "..."
-                                : holder ? "Batata com " + nameOf(holder) : "Batata no ar...",
-                        120, r.y + 4, { role: "title", align: "center", w: r.w, bg: r.bg, id: "st" });
-                UI.text("toque Passar quando ela chegar", 120, r.y + 26,
-                        { role: "caption", align: "center", color: T.textDim, bg: r.bg,
-                          w: r.w, lines: 1, id: "st2" });
-            }});
-            A.list.view("roda", 8, 112, 224, 152, roundList.rows(),
-                        { row: 38, panel: true, rowR: 7 });
+            if (turn.wide) A.list.view("roda", turn.list.x, turn.list.y, turn.list.w, turn.list.h,
+                                       roundList.rows(), { row: 44, panel: true, rowR: 7 });
+            if (A.style.button("Passar!", action.x, action.y, action.w, action.h,
+                               { variant: "danger", disabled: !ready })) pass();
         } else {
-            var eu = loser === me.id;
-            A.style.card(8, 44, 224, 96, { full: c.full, draw: function (r) {
-                drawPotato(r.x + 34, r.y + 34, 26, true);
-                // empilhado pela altura devolvida: no 4848 o titulo mede 30 px
-                // virtuais e a legenda em +30 fixo encostava nele
-                var fy = r.y + 8;
-                fy += UI.text(eu ? "BUM! Você queimou" : nameOf(loser) + " queimou!",
-                              120, fy, { role: "title", align: "center",
-                                         color: eu ? T.err : T.ok, w: r.w, bg: r.bg,
-                                         lines: 1, id: "st" }) + 3;
-                fy += UI.text(eu ? "O pavio acabou na sua mão" : "A batata estourou na mão de " + nameOf(loser),
-                              120, fy, { role: "caption", align: "center", color: T.textDim,
-                                         bg: r.bg, w: r.w, lines: 1, id: "st2" }) + 3;
-                UI.text("nova rodada em " + Math.max(0, 5 - Math.floor((now - overAt) / 1000)) + " s",
-                        120, fy, { role: "caption", align: "center", color: T.textDim,
-                                   bg: r.bg, w: r.w, lines: 1, id: "st3" });
+            var eu = loser === me.id, over = state !== GAME;
+            var pane = roundPanes.summary, list = roundPanes.list;
+            A.style.card(pane.x, pane.y, pane.w, pane.h, { full: c.full, pad: 6, draw: function (r) {
+                var mid = r.x + Math.floor(r.w / 2), y = r.y + 4;
+                if (roundPanes.wide) {
+                    drawPotato(mid, y + 52, 44, over);
+                    y += 112;
+                }
+                var status = over ? (eu ? "BUM! Você queimou" : nameOf(loser) + " queimou!")
+                             : transit ? "Voando para " + nameOf(transit.to) + "..."
+                             : holder ? "Batata com " + nameOf(holder) : "Batata no ar...";
+                y += UI.text(status, mid, y, { role: "body", align: "center", w: r.w, lines: 2,
+                             color: over ? (eu ? T.err : T.ok) : T.text, bg: r.bg, id: "st" }) + 6;
+                UI.text(over ? "Nova rodada em " + Math.max(0, 5 - Math.floor((now - overAt) / 1000)) + " s"
+                             : "Toque Passar quando ela chegar", mid, y,
+                        { role: "caption", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 2, id: "st2" });
             }});
-            A.list.view("roda", 8, 148, 224, 164, roundList.rows(),
-                        { row: 38, panel: true, rowR: 7 });
+            A.list.view("roda", list.x, list.y, list.w, list.h, roundList.rows(),
+                        { row: 44, panel: true, rowR: 7 });
         }
     },
     ajuda: function (c) {
         var h = A.widgets.header("Como jogar", { full: c.full });
         if (h.back) return A.BACK;
-        // paragrafos EMPILHADOS pela altura devolvida e ROLAVEIS: os offsets
-        // fixos (48/96/144/204) eram do vidro pequeno — no 4848 o corpo mede
-        // 20 px virtuais e cada bloco de 3 linhas passa de 60, entao os cinco
-        // paragrafos se sobrepunham e o ultimo saia do cartao
-        A.style.card(8, 44, 224, 268, { full: c.full, draw: function (r) {
-            var i, it = AJUDA, tot = 0;
-            for (i = 0; i < it.length; i++)
-                tot += UI.measureWrap(it[i].s, r.w, it[i].role) + 6;
-            var off = UI.scrollBegin("ajuda", r.x, r.y, r.w, r.h, tot);
-            var y = r.y - off;
-            for (i = 0; i < it.length; i++) {
-                y += UI.text(it[i].s, r.x, y,
-                             { w: r.w, lines: 64, role: it[i].role || "body",
-                               color: it[i].color === undefined ? T.text : it[i].color,
-                               bg: r.bg }) + 6;
-            }
-            UI.scrollEnd();
-        }});
+        A.panels.article("help", reader, c.full, AJUDA);
     }
 }, "main");

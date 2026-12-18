@@ -23,7 +23,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-require("celeros.app.caps");
+require("celeros.app.panels");
 require("celeros.app.mesh");
 
 A.init();
@@ -31,6 +31,8 @@ A.style.preset("soft");
 A.mesh.family("c");
 
 var T = A.style.T;
+var safe = A.layout.bounds({ top: 40 });
+var reader = A.layout.constrain(safe, 620);
 var LEAD = 3500;                 // contagem ate a entrada
 // latencia estimada por salto de 1 quadro (fila + jitter do relay); calibre
 // com o RTT/2 do app Sonar se a sua casa tiver muitos saltos
@@ -75,8 +77,8 @@ var frameNow = 0;                // relogio do quadro corrente (os handlers usam
 var caps = A.caps.probe();
 var lastSig = {};                // assinaturas do desenho base (sem UI.custom)
 var selM = null;                 // musico aberto no sheet de detalhe (id)
+var stage = A.panels.split(A.layout.bounds({ top: 76 }), 104, 34);
 var sheetOpen = false;
-var sheetJust = false;           // abriu neste quadro: o toque nao fecha
 
 // desenho animado: usa o redesenho parcial quando a placa tem (S3) e cai no
 // frame total + assinatura na CYD/hub antigo. draw pinta TUDO na area.
@@ -206,20 +208,18 @@ function onMesh(from, op, rest, m) {
 // mesma area (o harness e a bancada tocam ali) e o aviso de placa sem BT.
 function gate(full) {
     if (typeof CelerNet === "undefined" || typeof Pack === "undefined") {
-        A.style.card(10, 56, 220, 108, { full: full, draw: function (r) {
-            UI.text("Esta placa não tem Bluetooth no firmware.", r.x, r.y,
-                    { w: r.w, lines: 2, role: "body", color: T.text, bg: r.bg });
-            UI.text("A orquestra precisa da malha CelerNet (app Matilha).",
-                    r.x, r.y + 30, { w: r.w, lines: 3, role: "caption", color: T.textDim, bg: r.bg });
-        }});
+        A.panels.article("radio", reader, full, [
+            { s: "Esta placa não tem Bluetooth no firmware." },
+            { s: "A orquestra precisa da malha CelerNet (app Matilha).", role: "caption", color: T.textDim }
+        ]);
         return false;
     }
     if (CelerNet.status().active) return true;
-    A.style.card(10, 56, 220, 96, { full: full, draw: function (r) {
-        UI.text("Ligue a malha (app Matilha) para tocar junto com os aparelhos ao redor.",
-                r.x, r.y, { w: r.w, lines: 4, role: "body", color: T.text, bg: r.bg });
-    }});
-    if (A.widgets.button("Ligar a malha", 10, 168, 220, 36,
+    var hint = "Ligue a malha (app Matilha) para tocar junto com os aparelhos ao redor.";
+    var height = Math.min(reader.h - 46, Math.max(112, UI.measureWrap(hint, reader.w - 16, "body") + 18));
+    A.panels.article("network", { x: reader.x, y: reader.y, w: reader.w, h: height },
+                     full, [{ s: hint }]);
+    if (A.widgets.button("Ligar a malha", reader.x, reader.y + height + 8, reader.w, 38,
                          { icon: "wifi", bg: T.accent, textColor: T.onAccent })) {
         if (!CelerNet.start({})) UI.toast("Sem RAM para o rádio agora");
     }
@@ -285,7 +285,8 @@ var musoList = A.list.make(function () { return rowsStamp(System.millis()); },
 // ---- app -----------------------------------------------------------------
 A.run({
     main: function (c) {
-        var h = A.widgets.header("Coral", { full: c.full, actions: [{ icon: "info", id: "sobre" }] });
+        var h = A.widgets.header("Coral", { full: c.full, actions: sheetOpen ? [] : [{ icon: "info", id: "sobre" }] });
+        if (h.back && sheetOpen) { sheetOpen = false; UI.invalidate(); return; }
         if (h.back) {
             if (playing) System.musicStop();   // sai sem deixar a musica presa
             return A.BACK;
@@ -305,7 +306,21 @@ A.run({
         if (playing && !System.musicPlaying()) { playing = false; part = null; UI.invalidate(); }
 
         var busy = playing || startAt > 0;
-        var ns = A.widgets.segmented(8, 44, 224, 30, [SONGS[0].name, SONGS[1].name], songSel);
+        if (sheetOpen) {
+            var player = selM === me.id ? "Você" : (musos[selM] ? musos[selM].name : selM);
+            var bits = 0;
+            for (var i = 0; i < lineup.length; i++) if (lineup[i].id === selM) bits = lineup[i].bits;
+            if (A.panels.detail("muso", reader, c.full, [
+                { s: player || "Músico", role: "title" },
+                { s: bitsText(bits), color: T.accent },
+                { s: "ID " + selM, role: "caption", color: T.textDim }
+            ])) {
+                sheetOpen = false;
+                UI.invalidate();
+            }
+            return;
+        }
+        var ns = A.widgets.segmented(reader.x, safe.y, reader.w, 30, [SONGS[0].name, SONGS[1].name], songSel);
         if (ns !== songSel && !busy) { songSel = ns; UI.invalidate(); }
 
         // card da sessao: estado, maestro e o anel/equalizador
@@ -333,92 +348,65 @@ A.run({
             var nmus = presentCount(now) + (me.caps.speaker ? 1 : 0);
             sub = nmus + (nmus === 1 ? " músico na sala" : " músicos na sala");
         }
-        A.style.card(8, 80, 224, 104, { full: c.full, draw: function (r) {
-            UI.text(st, r.x, r.y, { role: "title", color: T.text, bg: r.bg, w: 138, lines: 2, id: "st" });
-            UI.text(sub, r.x, r.y + 40, { role: "caption", color: T.textDim, bg: r.bg,
-                                          w: 138, lines: 2, id: "sub" });
+        var p = stage.summary, l = stage.list, b = stage.action;
+        A.style.card(p.x, p.y, p.w, p.h, { full: c.full, pad: 6, draw: function (r) {
+            var radius = stage.wide ? 31 : 21;
+            var iconW = A.layout.widthForHeight(radius * 2) + 4;
+            var textW = stage.wide ? r.w : r.w - iconW - 4;
+            var ty = r.y + UI.text(st, r.x, r.y, { role: stage.wide ? "title" : "body",
+                color: T.text, bg: r.bg, w: textW, lines: stage.wide ? 2 : 1, id: "st" }) + 4;
+            UI.text(sub, r.x, ty, { role: "caption", color: T.textDim, bg: r.bg,
+                                   w: textW, lines: 2, id: "sub" });
             var sig = playing ? "p" + Math.floor(System.musicPos() / 120)
                               : startAt ? "e" + Math.floor((startAt - now) / 120) : "i" + (part ? 1 : 0);
-            custom("eq", r.x, r.y + 72, 132, 20, sig, c.full, function (x, y, w2, h2) {
-                var n = 9, bw = 6, gap = Math.floor((w2 - n * bw) / (n - 1));
+            var eqH = stage.wide ? 30 : 16;
+            custom("eq", r.x, r.y + r.h - eqH, r.w, eqH, sig, c.full, function (x, y, w2, h2) {
+                var n = 9, bw = Math.max(2, Math.floor(w2 / (n * 2)));
                 var ph = playing ? Math.floor(System.musicPos() / 90) : Math.floor((startAt ? startAt - now : now) / 180);
                 for (var i = 0; i < n; i++) {
                     var amp = playing ? (0.25 + 0.75 * Math.abs(Math.sin((ph + i) * 0.7)))
                                       : (part ? 0.35 : 0.15 + 0.1 * (i % 3));
                     var bh = Math.max(3, Math.round(h2 * amp));
-                    System.fillRect(x + i * (bw + gap), y + h2 - bh, bw, bh,
+                    System.fillRect(x + Math.round(i * (w2 - bw) / (n - 1)), y + h2 - bh, bw, bh,
                                     i % 2 ? T.accentD : T.accent);
                 }
             });
-            if (frac > 0.001) A.widgets.ring(194, r.y + 40, 26, frac, { th: 5,
-                bg: T.raised, color: T.accent, label: Math.round(frac * 100) + "%",
-                textColor: T.text });
-            else A.icons.draw("play", 182, r.y + 28, 24, { color: T.textDim });
+            var ix = r.x + (stage.wide ? Math.floor((r.w - iconW) / 2) : r.w - iconW);
+            var iy = r.y + (stage.wide ? r.h - eqH - 2 * radius - 8 : 8);
+            custom("beat", ix, iy, iconW, 2 * radius + 2, "f" + Math.round(frac * 100), c.full,
+                   function (x, y, w, h) {
+                       var cx = x + Math.floor(w / 2), cy = y + radius + 1;
+                       A.widgets.ring(cx, cy, radius, frac, { th: 4, bg: T.raised, color: T.accent });
+                       A.icons.draw("play", cx - 9, cy - 9, 18, { color: T.accent });
+                   });
         }});
-
         var rows = musoList.rows();
-        var li = A.list.view("musos", 8, 190, 224, 88, rows,
-                             { row: 28, panel: true, rowR: 6 });
-        if (!sheetOpen && li >= 0 && rows[li] && !rows[li].disabled) {
+        var li = A.list.view("musos", l.x, l.y, l.w, l.h, rows,
+                             { row: Math.max(34, UI.lineHeight("body") + UI.lineHeight("caption") + 6),
+                               panel: true, rowR: 6 });
+        if (li >= 0 && rows[li] && !rows[li].disabled) {
+            UI.resetScroll("muso");
             selM = rows[li].id || null;
             sheetOpen = true;
-            sheetJust = true;
             UI.invalidate();
         }
 
-        // sheet de detalhe do músico (2.0): instrumento, papel e sinal
-        if (sheetJust) sheetJust = false;
-        else {
-            // full:false de proposito: o veu do sheet cobre os slots do
-            // header/lista (eles nao redesenham no parcial) — o card sobe
-            // sem escurecer o resto, que continua legivel e clicavel
-            var sh = A.widgets.sheet("muso", { open: sheetOpen, full: false, h: 150,
-                                               title: "Músico" }, function (r) {
-                if (!selM) {
-                    UI.text("Músico", r.x, r.y, { role: "caption", bg: r.bg, w: r.w });
-                    return;
-                }
-                var nm2 = selM === me.id ? "Você" : (musos[selM] ? musos[selM].name : selM);
-                var bits = 0;
-                for (var i = 0; i < lineup.length; i++) if (lineup[i].id === selM) bits = lineup[i].bits;
-                UI.text(nm2, r.x, r.y, { role: "title", bg: r.bg, w: r.w });
-                UI.text(bitsText(bits), r.x, r.y + 24,
-                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w });
-                UI.text("ID " + selM, r.x, r.y + 46,
-                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w });
-            });
-            if (sh === "close") { sheetOpen = false; UI.invalidate(); }
-        }
-
         var label = busy ? "Parar" : "Reger " + SONGS[songSel].name;
-        if (!sheetOpen) {
-            if (A.style.button(label, 8, 280, 224, 32,
-                               busy ? { icon: "close", bg: T.err, textColor: 0xFFFF }
-                                    : { icon: "play", bg: T.accent, textColor: T.onAccent })) {
-                if (busy) stopAll();
-                else conduct(now);
-            }
-        } else {
-            A.style.card(8, 280, 224, 32, { full: c.full, draw: function (r) {
-                UI.text("Toque fora do músico para voltar", r.x, r.y + 2,
-                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            }});
+        if (A.style.button(label, b.x, b.y, b.w, b.h,
+                           busy ? { variant: "danger" } : { variant: "primary" })) {
+            if (busy) stopAll();
+            else conduct(now);
         }
     },
     ajuda: function (c) {
         var h = A.widgets.header("Como tocar", { full: c.full });
         if (h.back) return A.BACK;
-        A.style.card(8, 48, 224, 250, { full: c.full, draw: function (r) {
-            UI.text("1. Abra o Coral nos aparelhos com alto-falante.", r.x, r.y,
-                    { w: r.w, lines: 2, bg: r.bg });
-            UI.text("2. Escolha o arranjo e toque Reger em um deles.", r.x, r.y + 40,
-                    { w: r.w, lines: 2, bg: r.bg });
-            UI.text("3. As quatro vozes viram instrumentos divididos entre os músicos.",
-                    r.x, r.y + 80, { w: r.w, lines: 3, role: "caption", color: T.textDim, bg: r.bg });
-            UI.text("4. A contagem desconta a latência dos saltos: todos entram juntos.",
-                    r.x, r.y + 120, { w: r.w, lines: 3, role: "caption", color: T.textDim, bg: r.bg });
-            UI.text("Cada aparelho toca só a sua parte: a música inteira só existe na sala.",
-                    r.x, r.y + 170, { w: r.w, lines: 4, role: "caption", color: T.accent, bg: r.bg });
-        }});
+        A.panels.article("help", reader, c.full, [
+            { s: "1. Abra o Coral nos aparelhos com alto-falante." },
+            { s: "2. Escolha o arranjo e toque Reger em um deles." },
+            { s: "3. As quatro vozes viram instrumentos divididos entre os músicos.", role: "caption", color: T.textDim },
+            { s: "4. A contagem desconta a latência dos saltos: todos entram juntos.", role: "caption", color: T.textDim },
+            { s: "Cada aparelho toca só a sua parte: a música inteira só existe na sala.", role: "caption", color: T.accent }
+        ]);
     }
 }, "main");

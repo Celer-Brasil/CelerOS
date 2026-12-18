@@ -29,6 +29,66 @@ tools/native/
 └── runtime.c          # mem*/malloc de arena + CLRN_FAST (blobs)
 ```
 
+## Guition ESP32-S31 (RISC-V)
+
+O mesmo app leva `*_core.bin` para o S3 e `*_core_s31.bin` para o S31.
+`celeros.emu` 0.4.1 seleciona o arquivo. O firmware precisa expor
+`System.getInfo().hasNative` e video direto. A bancada usou ESP-IDF 6.1.
+No 6.1.1 com PMP e protecao previa da PSRAM, o heap nao permite execucao.
+Nesse perfil a API fica indisponivel. Mantenha a protecao ligada.
+
+O S31 usa CLRN v2, chip 2, ABI `ilp32f` e `medany`. O loader mantem a
+distancia entre instrucoes e globais na PSRAM, sincroniza os caches e
+executa `fence.i`. O builder recusa `.clrn_fast` movel e desliga o
+relaxamento do linker e os acessos via `gp`. O perfil otimizado habilita
+B, Zcb, Zcmp e XespLoop. Confira no ELF as instrucoes realmente emitidas
+(por exemplo, `sh2add`, `bexti` e `rev8`). O codigo nao exige SIMD.
+
+```sh
+p=tools/native/nes
+python3 tools/native/build_core.py --target esp32s31 --src "$p/NESBlob.cpp" \
+  --include tools/native/common --include "$p" --include "$p/core" \
+  --out /tmp/nes_core_s31.bin --keep-elf /tmp/nes.elf
+riscv32-esp-elf-objdump -d /tmp/nes.elf
+```
+
+No alvo de 1024x600 o compositor pula as laterais estaticas. No Atari
+ele reusa o buffer de quadro ocioso para comparar as linhas e copiar
+somente o intervalo entre o primeiro e o ultimo pixel alterado. Se um
+controle mudou, a linha inteira volta a ser desenhada. O bit 30 de
+STAMP_PLACE guarda o bit 10 de x+256. A posicao y continua em 20..29.
+
+### Comparacao na placa
+
+O script gera um app temporario em uma pasta nova. Usa g++ no host e
+o toolchain RISC-V do IDF. As ROMs sao a fixture de joystick do Atari,
+um NROM com fundo animado e a ROM 65816 de `test/cpp/snes_test.cpp`.
+
+```sh
+python3 tools/native/bench_s31/build.py /tmp/RV31Test
+python3 tools/celerctl.py -p /dev/ttyACM0 apps install /tmp/RV31Test
+python3 tools/celerctl.py -p /dev/ttyACM0 apps run RV31Test
+# Depois de o app voltar ao launcher
+python3 tools/celerctl.py -p /dev/ttyACM0 shell 'cat /local/rv31testrun.txt'
+```
+
+Guition a 320 MHz, 60 quadros de aquecimento e 180 medidos por variante.
+As duas geram PCM e renderizam todos os quadros. O total mede
+`nativeScreen` com sincronizacao do painel, sem o menu ou a espera de ritmo.
+Os tempos internos usam `rdcycle`. A referencia (`--baseline`) usa
+RV32IMAFC com o mesmo compositor largo e sem a copia parcial do Atari.
+
+| Console | Referencia (ms/quadro) | Otimizado (ms/quadro) | Reducao |
+| --- | ---: | ---: | ---: |
+| Atari 2600 | 13,383 | 7,261 | 45,7% |
+| NES | 9,028 | 8,022 | 11,1% |
+| SNES | 34,544 | 33,144 | 4,1% |
+
+No Atari o video caiu de 10,500 para 4,717 ms. No SNES a emulacao
+ainda consome 31,316 ms, dos quais 11,964 ms na PPU e 5,550 ms na APU.
+Os dois perfis geraram o mesmo numero de bytes PCM e passaram no
+save/load. Os ganhos dependem da ROM e de quanto muda na tela.
+
 ## ABI (`emu_core.h`)
 
 `uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)` — unica entrada do

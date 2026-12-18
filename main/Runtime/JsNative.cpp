@@ -1,23 +1,12 @@
 // Codigo nativo carregavel — SPIKE (API 57, CONFIG_CELEROS_JS_NATIVE).
 //
-// O app entrega um BLOB de codigo Xtensa como arquivo (asset do pacote); o
-// binding copia o blob do LittleFS para a PSRAM, sincroniza os caches e
-// chama as entradas por ponteiro. Prova de conceito do estudo
-// Documentation/Estudo_Native_Loader.pt-BR.md — NAO e o caminho de
-// producao (assinatura, permissao "native" e gates de catalogo vem depois;
-// hoje a superficie so existe com a flag de build ligada: smartdisplay).
+// O pacote inclui blobs CLRN por arquitetura (tools/native/build_core.py).
+// O loader confere chip e SHA256, reloca a imagem e aloca a scratch em
+// outro bloco. Xtensa usa aliases para instrucao/dados. RV32 usa a mesma
+// janela de PSRAM e precisa manter codigo e globais a distancia fixa.
 //
-// Formato do arquivo (tools/native/build_core.py):
-//   cabecalho de 96 B: magic "CLRN", tamanho, chip, api, entradas[8],
-//   sha256; seguido do codigo. Entrada tem assinatura UNICA
-//   uint32_t fn(void* scratch, int32_t a0, int32_t a1) — o scratch e a
-//   regiao apos o codigo no MESMO bloco (o dono e o loader; o blob nao
-//   toca em mais nada).
-//
-// Regras do blob: autocontido (sem libc, sem globais, sem l32r/callx —
-// gates no builder), chamadas internas PC-relative, blob < 256 KB. So
-// executa em placa com PSRAM: a rota instrucao->cache->PSRAM e a mesma
-// do SPIRAM_XIP_FROM_PSRAM (ligado no smartdisplay desta rodada).
+// v1: cabecalho de 96 B e imagem. v2: 128 B, imagem e tabela de relocacoes.
+// Entradas: uint32_t fn(void* scratch, int32_t a0, int32_t a1).
 //
 // Seguranca: codigo nativo e ring-0 — o sandbox Duktape acaba aqui. O
 // loader verifica o sha256 do cabecalho contra o conteudo ANTES de
@@ -70,12 +59,9 @@ constexpr uint32_t kMaxFast = 64 * 1024;
 constexpr size_t kFastReserve = 40 * 1024;    // folga no TOTAL interno livre
 constexpr size_t kFastBlockSlack = 8 * 1024;  // e no maior bloco apos a regiao
 constexpr int kMaxModules = 2;
-// Xtensa windowed ABI: os 2 bits baixos de um ponteiro de funcao codificam
-// a janela (1 = call8, o default do toolchain). O endereco nasce de
-// aritmetica (base + offset do cabecalho), nao de "&funcao" do C — a marca
-// e nossa, senao o callx saltaria com formato errado.
-constexpr uintptr_t kFnFormatCall8 = 1u;
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S31
+constexpr uint32_t kChip = 2;  // CLRN RV32, PSRAM com endereco unico
+#elif CONFIG_IDF_TARGET_ESP32S3
 constexpr uint32_t kChip = 1;  // esp32s3
 #else
 constexpr uint32_t kChip = 0;  // esp32 (nao deve existir: sem PSRAM nao ha rota)
@@ -213,7 +199,8 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     uint32_t fastSize = hsize == kHeaderSizeV2 ? rd32(hdr + 76) : 0;
     // valida TUDO antes de alocar; recusa e silenciosa (-1) — o app ve o
     // resultado e decide (o motivo real fica no log)
-    if (chip != kChip || api > (uint32_t)CELEROS_API_LEVEL ||
+    if (chip != kChip || (kChip == 2 && hsize != kHeaderSizeV2) ||
+        api > (uint32_t)CELEROS_API_LEVEL ||
         entryCount < 1 || entryCount > kMaxEntries ||
         blobSize < 4 || blobSize > kMaxBlob) {
         fclose(f);
@@ -222,7 +209,9 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         duk_push_int(ctx, -1);
         return 1;
     }
-    if (fastSize > bssSize || fastSize > kMaxFast) {
+    // No RV32 os acessos a globais sao relativos ao PC. Mover parte do
+    // .bss quebraria o acesso ao mesmo objeto por ponteiro e por simbolo.
+    if (fastSize > bssSize || fastSize > kMaxFast || (kChip == 2 && fastSize)) {
         fclose(f);
         celer_log_printf("[Native] load: regiao fast invalida (%u de bss %u)",
                          (unsigned)fastSize, (unsigned)bssSize);
@@ -301,11 +290,13 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         }
         imgSpan = (size_t)bssOff + bssSize;
     }
+    imgSpan = (imgSpan + 63u) & ~size_t(63u);
     uint8_t* baseData = (uint8_t*)heap_caps_aligned_alloc(
         64, imgSpan, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t* base = baseData;
     void* mmapRoot = nullptr;
     bool mapped = false;
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
     if (baseData != nullptr) {
         const size_t page = 0x10000;  // CONFIG_MMU_PAGE_SIZE (S3)
         uintptr_t pa = (uintptr_t)baseData & ~(uintptr_t)(page - 1);
@@ -334,16 +325,13 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         base = (uint8_t*)heap_caps_aligned_alloc(
             64, imgSpan, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         baseData = base;
-        if (base == nullptr) {
-            fclose(f);
-            celer_log_printf("[Native] load: sem mmap exec e sem RAM interna "
-                             "para imagem+bss (%u B; maior bloco %u B)",
-                             (unsigned)imgSpan,
-                             (unsigned)heap_caps_get_largest_free_block(
-                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-            duk_push_int(ctx, -1);
-            return 1;
-        }
+    }
+#endif
+    if (base == nullptr) {
+        fclose(f);
+        celer_log_printf("[Native] load: sem memoria para imagem+bss (%u B)", (unsigned)imgSpan);
+        duk_push_int(ctx, -1);
+        return 1;
     }
     uint8_t* scratch = (uint8_t*)heap_caps_aligned_alloc(
         64, scratchSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -459,9 +447,21 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         return 1;
     }
 
-    // Cache: writeback da imagem pelo ALIAS DE DADOS e invalidacao de
-    // I-cache pelo ALIAS EXECUTIVO (as duas linhas de cache sao fisicas: o
-    // mesmo endereco fisico muda pelos dois mapeamentos).
+#if CONFIG_IDF_TARGET_ARCH_RISCV
+    // Sincroniza a janela unica de PSRAM antes do primeiro salto.
+    size_t syncLen = (blobSize + 63u) & ~size_t(63u);
+    if (esp_cache_msync(base, syncLen, ESP_CACHE_MSYNC_FLAG_DIR_C2M) != ESP_OK ||
+        esp_cache_msync(base, syncLen, ESP_CACHE_MSYNC_FLAG_DIR_M2C |
+                                      ESP_CACHE_MSYNC_FLAG_TYPE_INST) != ESP_OK) {
+        heap_caps_free(baseData);
+        heap_caps_free(scratch);
+        celer_log_printf("[Native] load: falha ao sincronizar PSRAM");
+        duk_push_int(ctx, -1);
+        return 1;
+    }
+    asm volatile("fence.i" ::: "memory");
+#else
+    // Xtensa: writeback pelo alias de dados, invalida pelo executavel.
     if (mapped) {
         size_t syncLen = (blobSize + 31u) & ~((size_t)31u);
         if (esp_cache_msync(baseData, syncLen,
@@ -475,6 +475,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
                              "(primeira carga segue ok)");
         }
     }
+#endif
 
     // Crash record: guarda a base exec do blob para o panic relatar
     // (offset = pc - base -> addr2line no ELF do blob).

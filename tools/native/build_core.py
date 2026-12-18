@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """Constroi um blob nativo CLRN (v2, relocavel) para o carregador de apps.
 
-Fluxo: compila UM fonte (C ou C++ freestanding) com a toolchain Xtensa do
+Fluxo: compila UM fonte (C ou C++ freestanding) com a toolchain Xtensa ou RISC-V do
 IDF, liga em base 0 com linker script proprio, EXTRAI as relocacoes
-absolutas (R_XTENSA_32) e monta o arquivo: cabecalho + imagem plana
+absolutas (R_XTENSA_32 ou R_RISCV_32) e monta o arquivo: cabecalho + imagem plana
 [code][data] + tabela de relocacoes. O loader do firmware
 (main/Runtime/JsNative.cpp) copia a imagem para a PSRAM, zera o .bss,
 aplica +base em cada site da tabela e executa.
@@ -22,19 +22,19 @@ Formato v2 (cabecalho de 128 B, little-endian):
 imagem = code+data planos (VMA 0..); tabela = relocCount u32 de offsets
 RELATIVOS ao inicio da imagem onde aplicar +base (4 B alinhados).
 
-V1 (cabecalho 96 B, sem data/bss/reloc) continua aceito pelo loader; este
+V1 (cabecalho 96 B, sem data/bss/reloc) continua aceito no Xtensa. Este
 builder so emite v2.
 
 Gates (qualquer desvio barra o build):
-  1. sem -mlongcalls (call8 direto; o link falha se o blob passar de
+  1. Xtensa sem -mlongcalls (call8 direto; o link falha se o blob passar de
      ~256 KB de texto — reduza o core ou habilite longcalls com reloc);
-  2. -G0: sem .sdata/.sbss (acesso GP-relativo exigiria registrar o gp,
+  2. sem .sdata/.sbss (acesso GP-relativo exigiria registrar o gp,
      que o loader nao faz);
-  3. apenas R_XTENSA_32 na tabela de relocacoes (branches SLOT0_OP ja
-     sao PC-relative e sao ignorados; qualquer outro tipo barra);
+  3. apenas R_XTENSA_32 ou R_RISCV_32 na tabela de relocacoes. Saltos
+     PC-relativos e diferencas de enderecos ja resolvidas nao entram.
   4. entradas = funcoes core_* em ORDEM DE ENDERECO (nm -n), maximo 8.
 
-Uso: python3 tools/native/build_core.py --src ARQ [--out ARQ]
+Uso: python3 tools/native/build_core.py --src ARQ [--target esp32s3|esp32s31] --out ARQ
 """
 
 import argparse
@@ -52,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "core_hello.c")
 
 MAGIC = 0x4E524C43  # "CLRN" (little-endian)
-CHIP_ID = 1         # 0 = esp32, 1 = esp32s3
+CHIPS = {"esp32s3": 1, "esp32s31": 2}  # IDs do CLRN
 API_LEVEL = 58      # CELEROS_API_LEVEL que o loader exige no maximo
 HEADER_SIZE = 128
 ENTRY_COUNT_MAX = 8
@@ -73,30 +73,36 @@ CXX_FLAGS = ["-std=c++17", "-fno-exceptions", "-fno-rtti",
              "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
 COMMON_FLAGS = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-pic",
                 "-fno-pie", "-fno-stack-protector", "-fomit-frame-pointer",
-                "-fno-tree-loop-distribute-patterns",
-                "-mtext-section-literals", "-mno-longcalls"]
+                "-fno-tree-loop-distribute-patterns"]
+XTENSA_FLAGS = ["-mtext-section-literals", "-mno-longcalls"]
+# ABI do IDF. medany mantem os globais relativos ao PC. Sem relaxamento:
+# a base 0 do link nao pode virar uma carga absoluta via x0 nem usar gp.
+RV_FLAGS = ["-mabi=ilp32f", "-mtune=esp-base", "-mcmodel=medany",
+            "-msmall-data-limit=0", "-mno-relax", "-falign-functions=4"]
+RV_BASE = "rv32imafc_zicsr_zifencei"
+RV_S31 = "rv32imafcb_zicsr_zifencei_zcb_zcmp_xesploop"
+RV_RELATIVE = {"R_RISCV_" + k for k in (
+    "PCREL_HI20", "PCREL_LO12_I", "PCREL_LO12_S", "BRANCH", "JAL",
+    "CALL", "CALL_PLT", "RVC_BRANCH", "RVC_JUMP", "NONE")}
 
 
-def find_toolchain():
-    """xtensa-esp32s3-elf-{gcc,g++,readelf,objdump,nm}."""
+def find_toolchain(rv):
     names = ("gcc", "g++", "readelf", "objdump", "objcopy", "nm")
-    prefix = shutil.which("xtensa-esp32s3-elf-gcc")
-    if prefix:
-        base = os.path.dirname(prefix)
-        return {n: os.path.join(base, "xtensa-esp32s3-elf-" + n) for n in names}
-    candidates = glob.glob(os.path.expanduser(
-        "~/.espressif/tools/xtensa-esp-elf/*/*/bin/xtensa-esp32s3-elf-gcc"))
-    candidates += glob.glob(os.path.expanduser(
-        "~/.espressif/tools/xtensa-esp32s3-elf/*/*/bin/xtensa-esp32s3-elf-gcc"))
-    if not candidates:
-        sys.exit("ERRO: toolchain xtensa-esp32s3-elf nao encontrada "
-                 "(ative o IDF ou instale em ~/.espressif)")
-    base = os.path.dirname(sorted(candidates)[-1])
-    return {n: os.path.join(base, "xtensa-esp32s3-elf-" + n) for n in names}
+    prefix = "riscv32-esp-elf-" if rv else "xtensa-esp32s3-elf-"
+    gcc = shutil.which(prefix + "gcc")
+    if not gcc:
+        dirs = ["riscv32-esp-elf"] if rv else ["xtensa-esp-elf", "xtensa-esp32s3-elf"]
+        candidates = [f for d in dirs for f in glob.glob(os.path.expanduser(
+            "~/.espressif/tools/" + d + "/*/*/bin/" + prefix + "gcc"))]
+        if not candidates:
+            die("toolchain %sgcc nao encontrada (ative o IDF)" % prefix)
+        gcc = sorted(candidates)[-1]
+    return {n: os.path.join(os.path.dirname(gcc), prefix + n) for n in names}
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          env=dict(os.environ, LC_ALL="C"), **kw)
 
 
 def die(msg, detail=""):
@@ -110,7 +116,7 @@ def sections(rd, elf):
         die("readelf -S falhou", r.stderr)
     out = {}
     for line in r.stdout.splitlines():
-        p = line.split()
+        p = re.sub(r"^\s*\[\s*(\d+)\]", r"[ \1]", line).split()
         # [Nr] Name Type Address Off Size ES Flg Lk Inf Al
         if len(p) < 9 or not p[0].startswith("["):
             continue
@@ -126,11 +132,11 @@ def sections(rd, elf):
     return out
 
 
-def absolute_relocs(rd, elf, secs, nmbin):
-    """Sites de R_XTENSA_32 (endereco absoluto) nas secoes ALOCADAS do ELF
+def absolute_relocs(rd, elf, secs, nmbin, rv):
+    """Sites de R_XTENSA_32 ou R_RISCV_32 (endereco absoluto) nas secoes ALOCADAS do ELF
     linkado, como offset na IMAGEM (VMA da secao + offset da relocacao —
-    .rela.data offsets sao relativos a .data, nao a imagem!). SLOT0_OP
-    (branches PC-relative) ja resolvidos sao ignorados; QUALQUER outro tipo
+    .rela.data offsets sao relativos a .data, nao a imagem!). Saltos
+    PC-relativos e diferencas ADD32/SUB32 ja resolvidas sao ignorados. Tipo desconhecido
     nas secoes alocadas e erro. .rela.xt.prop/.rela.xt.lit sao metadado do
     linker (relaxador), NAO relocacoes de runtime — fora."""
     # Tipos de simbolo no nm: T/t = funcao; D/d/B/b = dados; R/r = rodata.
@@ -145,6 +151,7 @@ def absolute_relocs(rd, elf, secs, nmbin):
     if r.returncode != 0:
         die("readelf -r falhou", r.stderr)
     per_sec = {}  # secao-alvo -> [(off bruto, kind)]; resolve no fim
+    diffs = {}
     bad = []
     cur = None  # secao-alvo (nome sem o prefixo .rela)
     for line in r.stdout.splitlines():
@@ -154,17 +161,17 @@ def absolute_relocs(rd, elf, secs, nmbin):
             continue
         if cur is None or cur not in secs:
             continue  # xt.prop/xt.lit e afins: metadado, nao alocado
-        m = re.match(r"([0-9a-f]{8})\s+[0-9a-f]+\s+(R_XTENSA_\w+)"
+        m = re.match(r"([0-9a-f]{8})\s+[0-9a-f]+\s+(R_\w+)"
                      r"\s+[0-9a-f]+\s+(\S+)", line.strip())
         if not m:
-            m = re.match(r"([0-9a-f]{8})\s+[0-9a-f]+\s+(R_XTENSA_\w+)",
+            m = re.match(r"([0-9a-f]{8})\s+[0-9a-f]+\s+(R_\w+)",
                          line.strip())
             if not m:
                 continue
             off, typ, sym = int(m.group(1), 16), m.group(2), ""
         else:
             off, typ, sym = int(m.group(1), 16), m.group(2), m.group(3)
-        if typ == "R_XTENSA_32":
+        if typ == ("R_RISCV_32" if rv else "R_XTENSA_32"):
             # Funcao alvo vai para o ALIAS EXECUTAVEL; data/rodata para o
             # endereco de dados. Simbolo de secao ".text" e funcao (ponteiro
             # de codigo). Desconhecido => dados (acesso errado por alias exec
@@ -176,13 +183,20 @@ def absolute_relocs(rd, elf, secs, nmbin):
             if VERBOSE_RELOCS:
                 sys.stderr.write("[reloc] %s@%x kind=%d (%s)\n"
                                  % (cur, off, 0 if is_code else 1, sym))
-        elif typ in ("R_XTENSA_SLOT0_OP", "R_XTENSA_NONE"):
+        elif rv and typ in ("R_RISCV_ADD32", "R_RISCV_SUB32"):
+            # Tabela de salto: destino - tabela. A base so cancela se
+            # houver um ADD e um SUB no MESMO endereco.
+            diffs.setdefault((cur, off), []).append(typ)
+        elif typ in (RV_RELATIVE if rv else ("R_XTENSA_SLOT0_OP", "R_XTENSA_NONE")):
             continue  # branch PC-relative resolvido / relocacao no-op
         else:
             bad.append((off, typ))
+    for (_, off), pair in diffs.items():
+        if sorted(pair) != ["R_RISCV_ADD32", "R_RISCV_SUB32"]:
+            bad.append((off, "diferenca RV32 incompleta"))
     if bad:
         die("relocacoes inesperadas (%d): %s — o formato v2 so aplica "
-            "R_XTENSA_32" % (len(bad),
+            "enderecos absolutos de 32 bits" % (len(bad),
                              ", ".join("%s@%x" % (t, o) for o, t in bad[:8])))
     # r_offset vem como VMA (bancada: .rela.data com .data em 0x7d1c imprime
     # 0x7d1c) OU como offset-dentro-da-secao. Antes o discriminante era
@@ -210,7 +224,14 @@ def absolute_relocs(rd, elf, secs, nmbin):
 
 
 def build():
-    tc = find_toolchain()
+    rv = args.target == "esp32s31"
+    tc = find_toolchain(rv)
+    arch = XTENSA_FLAGS
+    if rv:
+        arch = RV_FLAGS + ["-march=" + (RV_BASE if args.baseline else RV_S31)]
+        arch += ["-DCLRN_BASELINE"] if args.baseline else ["-mno-cm-popret"]
+    elif args.baseline:
+        die("--baseline exige --target esp32s31")
     src = args.src
     is_cxx = src.lower().endswith((".cpp", ".cc", ".cxx"))
     cc = tc["g++"] if is_cxx else tc["gcc"]
@@ -222,7 +243,7 @@ def build():
 
         # 1. compilar o TU unico (freestanding; o blob nao chama libc —
         #    quem precisa de mem* usa tools/native/runtime.c incluido no TU).
-        cmd = [cc] + COMMON_FLAGS + (CXX_FLAGS if is_cxx else ["-std=c11"])
+        cmd = [cc] + arch + COMMON_FLAGS + (CXX_FLAGS if is_cxx else ["-std=c11"])
         for inc in args.include or []:
             cmd += ["-I", os.path.abspath(inc)]
         cmd += ["-c", src, "-o", obj]
@@ -249,7 +270,7 @@ def build():
                     # estado QUENTE do core (CLRN_FAST): fim do .bss, para o
                     # loader mover inteiro para a RAM interna
                     "  .clrn_fast : ALIGN(16) { *(.clrn_fast*) }\n}\n")
-        r = run([tc["gcc"], "-nostdlib", "-Wl,--emit-relocs",
+        r = run([tc["gcc"]] + arch + ["-nostdlib", "-Wl,--emit-relocs",
                  "-Wl,--build-id=none", "-Wl,-T," + lds, "-o", elf, obj])
         if r.returncode != 0:
             die("link falhou (simbolo externo = blob nao autocontido; "
@@ -264,18 +285,18 @@ def build():
                 die("blob tem %s (%d B): acesso GP-relativo nao suportado "
                     "(evite variaveis pequenas/const locais)" % (gp_sec, s[1]))
         text = secs.get(".text")
-        data = secs.get(".data")
         bss = secs.get(".bss")
         if text is None:
             die("ELF sem .text")
-        image_end = 0
-        if data is not None:
-            image_end = data[0] + data[1]
+        image_end = max(a + n for name, (a, n) in secs.items()
+                        if name in (".text", ".rodata", ".data"))
         bss_off, bss_size = (bss[0], bss[1]) if bss else (image_end, 0)
         if bss_size and bss_off < image_end:
             die("layout inesperado: .bss dentro da imagem")
         fast = secs.get(".clrn_fast")
         fast_size = fast[1] if fast else 0
+        if rv and fast_size:
+            die("RV32 nao admite .clrn_fast movel")
         if fast_size:
             # a regiao fast e o FIM do .bss: estende o .bss ate cobri-la (o
             # loader antigo zera e usa tudo junto, na PSRAM)
@@ -297,7 +318,7 @@ def build():
         # ALIGN entre secoes deixa buraco no meio da imagem: o loader copia
         # a imagem como memoria plana, entao o vao vira zeros.
         image += b"\x00" * (image_end - len(image))
-        sites = absolute_relocs(tc["readelf"], elf, secs, tc["nm"])
+        sites = absolute_relocs(tc["readelf"], elf, secs, tc["nm"], rv)
         if len(sites) > MAX_RELOCS:
             die("tabela de relocacoes com %d sites (max %d)"
                 % (len(sites), MAX_RELOCS))
@@ -319,6 +340,8 @@ def build():
                 entries.append(int(m.group(1), 16))
         if not entry_names:
             die("blob sem entrada: defina funcoes core_* (extern \"C\")")
+        if any(o % 4 or o >= text[0] + text[1] for o in entries):
+            die("entrada fora do codigo ou desalinhada")
         if len(entry_names) > ENTRY_COUNT_MAX:
             die("%d entradas core_* (max %d)"
                 % (len(entry_names), ENTRY_COUNT_MAX))
@@ -327,7 +350,7 @@ def build():
         digest = hashlib.sha256(image + b"".join(
             struct.pack("<I", o | (k << 31)) for o, k in sites)).digest()
         header = struct.pack(
-            HEADER_FMT, MAGIC, HEADER_SIZE, len(image), CHIP_ID, API_LEVEL,
+            HEADER_FMT, MAGIC, HEADER_SIZE, len(image), CHIPS[args.target], API_LEVEL,
             len(entries), *(entries + [0] * (ENTRY_COUNT_MAX - len(entries))),
             # relocOff e offset no ARQUIVO (header + imagem): a tabela vem
             # logo depois da imagem
@@ -347,8 +370,8 @@ def build():
         print("  imagem %d B (%s) + %d relocs + cabecalho %d B = %d B"
               % (len(image), "C++" if is_cxx else "C", len(sites),
                  HEADER_SIZE, HEADER_SIZE + len(image) + 4 * len(sites)))
-        print("  bss %d B @ 0x%x (fast %d B no fim) | chip=esp32s3(%d) api=%d "
-              "sha256=%s" % (bss_size, bss_off, fast_size, CHIP_ID, API_LEVEL,
+        print("  bss %d B @ 0x%x (fast %d B no fim) | chip=%s(%d) api=%d "
+              "sha256=%s" % (bss_size, bss_off, fast_size, args.target, CHIPS[args.target], API_LEVEL,
                              digest.hex()[:16]))
         for i, (name, off) in enumerate(zip(entry_names, entries)):
             print("  [%d] %-10s offset %5d" % (i, name, off))
@@ -359,15 +382,20 @@ def build():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--target", choices=CHIPS, default="esp32s3")
+    p.add_argument("--baseline", action="store_true", help="RV32 sem Zb/Zc e sem copia parcial do Atari")
     p.add_argument("--src", default=SRC,
                    help="fonte unico do blob (C ou C++; default hello de teste)")
-    p.add_argument("--out", default=os.path.join(
-        HERE, "..", "..", "hub_apps", "Bench Nativo", "core_native_test.bin"))
+    p.add_argument("--out")
     p.add_argument("--include", action="append",
                    help="diretorio de include extra (repetivel)")
     p.add_argument("--keep-elf", metavar="ARQ",
                    help="copia o ELF intermediario para ARQ (addr2line dos "
                         "offsets do crash.txt: pc - nexec)")
     args = p.parse_args()
+    if not args.out:
+        if args.target != "esp32s3":
+            p.error("informe --out para nao sobrescrever o blob Xtensa")
+        args.out = os.path.join(HERE, "..", "..", "hub_apps", "Bench Nativo", "core_native_test.bin")
     args.src = os.path.abspath(args.src)
     build()

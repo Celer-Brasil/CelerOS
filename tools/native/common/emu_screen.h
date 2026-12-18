@@ -40,8 +40,13 @@ struct NativeScreen {  // espelho do JsNative.cpp (API 60)
 class ScreenComposer
 {
 public:
+#if defined(__riscv) || defined(CELER_HOST_TEST)
+    static constexpr int kMaxW = 1024;
+    static constexpr int kMaxH = 600;
+#else
     static constexpr int kMaxW = 512;
     static constexpr int kMaxH = 512;
+#endif
     static constexpr int kMaxSrcW = 320;
     static constexpr int kMaxSrcH = 256;
     static constexpr int kMaxStamps = 32;
@@ -99,21 +104,36 @@ public:
     }
 
     // Linha de origem sy (srcW pixels, RGB565 swap) -> linhas do alvo.
-    void row(int sy, const uint16_t* src)
+    void row(int sy, const uint16_t* src, uint16_t* previousFrame = nullptr)
     {
         if (scr_ == nullptr || sy < 0 || sy >= srcH_) return;
-        const uint32_t hsh = rowHash(src);
-        const bool changed = force_ || hsh != rowHash_[sy];
-        rowHash_[sy] = hsh;
+        int left = 0, right = srcW_;
+        if (previousFrame) {
+            // Reusa o FB ocioso no caminho direto. No Atari, mover um
+            // sprite de 8 px pode mudar o hash de todas as 192 linhas.
+            uint16_t* prev = previousFrame + sy * srcW_;
+            if (!force_) {
+                while (left < right && prev[left] == src[left]) ++left;
+                while (right > left && prev[right - 1] == src[right - 1]) --right;
+            }
+            if (right > left) {
+                left &= ~1;
+                memcpy(prev + left, src + left, (size_t)(right - left) * 2);
+            }
+        } else {
+            const uint32_t hsh = rowHash(src);
+            if (!force_ && hsh == rowHash_[sy]) right = 0;
+            rowHash_[sy] = hsh;
+        }
         bool built = false;
         for (int y = gy_ + y0_[sy], ye = gy_ + y0_[sy + 1]; y < ye; y++) {
             const uint32_t sig = stampSig(y);
-            if (!changed && sig == rowSig_[y]) continue;
+            if (left == right && sig == rowSig_[y]) continue;
             if (!built) {
                 buildScaled(src);
                 built = true;
             }
-            emit(y, sig, lineBase_);
+            emit(y, sig, lineBase_, col_[left], col_[right]);
         }
     }
 
@@ -129,7 +149,7 @@ public:
             const uint32_t sig = stampSig(y);
             if (!force_ && sig == rowSig_[y]) continue;
             memset(lineBase_, 0, (size_t)tgtW_ * 2);
-            emit(y, sig, lineBase_);
+            emit(y, sig, lineBase_, 0, tgtW_);
         }
         force_ = false;
         scr_ = nullptr;
@@ -198,7 +218,7 @@ public:
     }
 
     // arg = slot | id << 4 | (x+256) << 10 | (y+256) << 20 (x/y no alvo);
-    // id fora da tabela esvazia o slot
+    // bit 30 leva o bit 10 de x+256 em telas largas. id invalido limpa.
     bool stampPlace(int32_t arg)
     {
         const int slot = arg & 15, id = (arg >> 4) & 63;
@@ -208,7 +228,8 @@ public:
             return true;
         }
         slots_[slot].id = (int8_t)id;
-        slots_[slot].x = (int16_t)(((arg >> 10) & 1023) - 256);
+        const int x = ((arg >> 10) & 1023) | ((arg >> 20) & 1024);
+        slots_[slot].x = (int16_t)(x - 256);
         slots_[slot].y = (int16_t)(((arg >> 20) & 1023) - 256);
         return true;
     }
@@ -309,7 +330,7 @@ private:
     }
 
     // linha y pronta (base) + carimbos -> alvo
-    void emit(int y, uint32_t sig, const uint16_t* base)
+    void emit(int y, uint32_t sig, const uint16_t* base, int left, int right)
     {
         const uint16_t* out = base;
         if (sig != 0) {
@@ -331,10 +352,18 @@ private:
             }
             out = lineMix_;
         }
+        // No painel largo as faixas laterais custam ate 384 px por linha.
+        // Se o overlay nao mudou, so a area do jogo precisa sair de novo.
+        if (force_ || rowSig_[y] != sig) { left = 0; right = tgtW_; }
         rowSig_[y] = sig;
         const NativeScreen* scr = scr_;
         if (scr->put != nullptr) scr->put(scr->putCtx, y, out);
-        else memcpy(scr->px + (size_t)y * scr->stride, out, (size_t)tgtW_ * 2);
+        else {
+            // Pares de pixels preservam o caminho de memcpy por palavra.
+            left &= ~1;
+            memcpy(scr->px + (size_t)y * scr->stride + left, out + left,
+                   (size_t)(right - left) * 2);
+        }
     }
 
     uint8_t* scratch_ = nullptr;

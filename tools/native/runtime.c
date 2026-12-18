@@ -26,7 +26,24 @@ extern "C" {
  * (API 60) move para a RAM INTERNA quando ha espaco. NOBITS: o truque do
  * '#' fecha a diretiva .section que o GCC emite, senao a secao sai PROGBITS
  * e os zeros entram na imagem. */
+#if defined(__riscv)
+/* .bss fixo no mesmo segmento do codigo (medany, sem GOT). */
+#define CLRN_FAST __attribute__((aligned(16)))
+#else
 #define CLRN_FAST __attribute__((section(".clrn_fast,\"aw\",@nobits#"), aligned(8)))
+#endif
+
+static inline uint32_t ccount(void) {
+    uint32_t c;
+#if defined(__riscv)
+    __asm__ volatile("rdcycle %0" : "=r"(c) :: "memory");
+#elif defined(__XTENSA__)
+    __asm__ volatile("rsr.ccount %0" : "=a"(c));
+#else
+    c = 0;
+#endif
+    return c;
+}
 
 #ifndef CORE_ARENA_BYTES
 // Fallback pequeno: cores de verdade chamam nes_arena_use() com um buffer da

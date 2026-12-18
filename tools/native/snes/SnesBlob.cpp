@@ -52,14 +52,8 @@
 #include "../common/emu_video.h"
 
 #define SNES_FAST CLRN_FAST
-#if defined(__XTENSA__)
-static inline uint32_t snes_ccount()
-{
-    uint32_t c;
-    __asm__ volatile("rsr.ccount %0" : "=a"(c));
-    return c;
-}
-#define SNES_PROF_NOW() snes_ccount()
+#if defined(__XTENSA__) || defined(__riscv)
+#define SNES_PROF_NOW() ccount()
 uint32_t snes_prof[4] CLRN_FAST;
 #endif
 #include "SnesCore.cpp"
@@ -83,17 +77,6 @@ extern "C" __attribute__((used)) const char snes_core_license[] =
 
 namespace {
 
-inline uint32_t ccount()
-{
-#if defined(__XTENSA__)
-    uint32_t c;
-    __asm__ volatile("rsr.ccount %0" : "=a"(c));
-    return c;
-#else
-    return 0;
-#endif
-}
-
 constexpr uint32_t kPcmOff = 0;
 constexpr uint32_t kPcmCap = 8 * 1024;
 constexpr uint32_t kUnionOff = kPcmOff + kPcmCap;
@@ -109,7 +92,11 @@ constexpr uint32_t kSnapCap = 44 * 1024;  // >= ppu_snapQueueBytes() (conferido 
 constexpr uint32_t kSnapOff = kUnionOff + kUnionCap - kSnapCap;
 constexpr uint32_t kScaledCap = kSnapOff - kScaledOff;
 constexpr uint32_t kStampOff = kUnionOff + kUnionCap;
+#if defined(__riscv)
+constexpr uint32_t kStampCap = 208 * 1024;  // controles maiores em 1024x600
+#else
 constexpr uint32_t kStampCap = 80 * 1024;
+#endif
 constexpr uint32_t kArenaOff = kStampOff + kStampCap;
 constexpr uint32_t kArenaCap = 304 * 1024;
 constexpr uint32_t kRomOff = kArenaOff + kArenaCap;
@@ -211,14 +198,14 @@ static void setButtons(int32_t arg)
     s_snes->input1->currentState = (uint16_t)bits;
 }
 
-#if defined(__XTENSA__)
+#if defined(__XTENSA__) || defined(__riscv)
 static uint32_t s_prof[4];
 #endif
 
 static uint32_t runFrame(int32_t arg, bool render)
 {
     setButtons(arg);
-#if defined(__XTENSA__)
+#if defined(__XTENSA__) || defined(__riscv)
     snes_prof[0] = snes_prof[1] = snes_prof[2] = snes_prof[3] = 0;
 #endif
     s_snes->ppu->renderOn = render;
@@ -227,7 +214,7 @@ static uint32_t runFrame(int32_t arg, bool render)
     snes_runFrame(s_snes);
     const uint32_t c1 = ccount();
     s_perfApu = s_snes->apu->cycles - a0;
-#if defined(__XTENSA__)
+#if defined(__XTENSA__) || defined(__riscv)
     for (int i = 0; i < 4; i++) s_prof[i] = snes_prof[i];
 #endif
     pullAudio();
@@ -465,7 +452,7 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         return ccount() - c0;
     }
     case 23:  // PERF_PART: 0 ppu, 1 apu, 2 dma (ciclos do ultimo quadro), 3 ciclos SPC
-#if defined(__XTENSA__)
+#if defined(__XTENSA__) || defined(__riscv)
         if (arg >= 0 && arg < 3) return s_prof[arg];
         if (arg == 4) return s_prof[3];
 #endif

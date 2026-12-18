@@ -148,13 +148,6 @@ void scaleFrame()
 }
 
 uint32_t s_perfEmu, s_perfScale;
-inline uint32_t ccount()
-{
-    uint32_t c;
-    __asm__ volatile("rsr.ccount %0" : "=a"(c));
-    return c;
-}
-
 // ---- FRAME_SCREEN: escala + overlay por linha ----------------------------
 // Compositor comum (common/emu_screen.h, o mesmo do Atari): o alvo pode ser
 // o VIDRO INTEIRO — o quadro escalado fica centrado, as faixas saem pretas
@@ -314,13 +307,14 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         uint32_t w = ((uint32_t)arg >> 16) & 0xFFFFu;
         uint32_t h = (uint32_t)arg & 0xFFFFu;
         if (w == 0 || h == 0) { s_scaleW = s_scaleH = 0; return 0; }
-        if (w > 512 || h > 512) return 0;
+        s_scaleW = s_scaleH = 0;
+        // O compositor por linha independe do buffer escalado do fallback.
+        if (!s_screen.setScale(nes::SCREEN_W, nes::SCREEN_H, (int)w, (int)h)) return 0;
         if ((size_t)w * h * 2 > kScaledCap) return 0;
         s_scaleW = (int)w;
         s_scaleH = (int)h;
         for (int sx = 0; sx <= nes::SCREEN_W; sx++)
             s_colStart[sx] = (uint16_t)(((uint32_t)sx * w) / nes::SCREEN_W);
-        s_screen.setScale(nes::SCREEN_W, nes::SCREEN_H, (int)w, (int)h);
         return kScaledOff;
     }
     case CORE_FRAME_SCREEN: {

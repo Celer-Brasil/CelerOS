@@ -84,8 +84,8 @@ public:
     }
 
 private:
-    uint16_t col_[kMaxSrcW + 1];
-    uint16_t row_[kMaxDstH];
+    uint16_t col_[kMaxSrcW + 1] = {};
+    uint16_t row_[kMaxDstH] = {};
     int srcW_ = 0, srcH_ = 0, dstW_ = 0, dstH_ = 0;
     uint16_t* dst_ = nullptr;
 };

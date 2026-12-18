@@ -854,7 +854,7 @@ static void testFrame()
 static void testScreen()
 {
     static uint8_t scratch[64 * 1024];
-    static uint16_t base[512], mix[512], col[321];
+    static uint16_t base[ScreenComposer::kMaxW], mix[ScreenComposer::kMaxW], col[321];
     static uint16_t tgt[40 * 30];
     static int puts[30];
     ScreenComposer sc;
@@ -908,6 +908,39 @@ static void testScreen()
     CHECK(tgt[0] == 0xFFFF && tgt[41] == 0xFFFF && tgt[2] == 0, "compositor: carimbo na faixa");
     CHECK(puts[0] == 1 && puts[1] == 1 && puts[2] == 0 && puts[5] == 0,
           "compositor: so as linhas do carimbo mudam");
+
+    // S31: carimbo a direita de x=767, copia parcial e troca de alvo.
+    static uint16_t wide[1026 * 600];
+    uint16_t prev[8] = {};
+    scr.px = wide;
+    scr.stride = 1026;
+    scr.w = 1024;
+    scr.h = 600;
+    scr.put = nullptr;
+    CHECK(sc.setScale(4, 2, 800, 600), "S31: escala 4:3");
+    CHECK(!sc.setScale(4, 2, 1025, 600), "S31: largura acima do buffer");
+    CHECK(sc.stampPlace((1 << 30) | ((950 + 256 - 1024) << 10) | (256 << 20)),
+          "S31: carimbo em x=950");
+    wide[1024] = 123;
+    auto frame = [&](const uint16_t* src) {
+        CHECK(sc.begin(&scr), "S31: begin");
+        sc.row(0, src, prev);
+        sc.row(1, src1, prev);
+        sc.end();
+    };
+    frame(src0);
+    CHECK(wide[950] == 0xFFFF && wide[0] == 0 && wide[1024] == 123, "S31: carimbo e stride");
+    const uint16_t moved[4] = {0x1111, 0x2222, 0x3333, 0xAAAA};
+    frame(moved);
+    CHECK(wide[711] == 0x3333 && wide[712] == 0xAAAA && wide[911] == 0xAAAA &&
+          wide[912] == 0 && wide[950] == 0xFFFF, "S31: mudou so o ultimo pixel da origem");
+    sc.stampPlace(63 << 4);
+    frame(moved);
+    CHECK(wide[950] == 0, "S31: apagar carimbo mesmo sem mudar o jogo");
+    wide[800] = 0;
+    scr.flags = 2;
+    frame(moved);
+    CHECK(wide[800] == 0xAAAA, "S31: repinta apos present");
 }
 
 int main()

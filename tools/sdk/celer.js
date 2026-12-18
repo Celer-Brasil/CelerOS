@@ -41,9 +41,9 @@ function usage() {
     console.log('           [--native] [--native-logic]                     (--game: jogo c/ deps celeros.game)');
     console.log('                                                           (--native: parte nativa, blob CLRN)');
     console.log('                                                           (--native-logic: core de LOGICA + casca JS)');
-    console.log('  native PASTA [--src ARQ] [--out ARQ] [--include DIR]... [--keep-elf ARQ]');
-    console.log('                                               build do blob nativo do app (xtensa;');
-    console.log('                                               gates do formato; default: PASTA/core.bin;');
+    console.log('  native PASTA [--target esp32s3|esp32s31] [--src ARQ] [--out ARQ] [--include DIR]... [--keep-elf ARQ]');
+    console.log('                                               build do blob nativo do app (Xtensa ou RISC-V;');
+    console.log('                                               default: core.bin no S3, core_s31.bin no S31;');
     console.log('                                               -I tools/native e automatico p/ o celeros_core.h)');
     console.log('  deps [PASTA] [--verify]                      deps do app.json + resolucao no hub (--verify: exit 1 se nao resolve)');
     console.log('  deps set NOME RANGE [PASTA]                  grava dep no app.json (\'-\' remove)');
@@ -771,14 +771,9 @@ function cmdDev(args) {
 
 // ---------------------------------------------------------------- native --
 
-// native PASTA [--src ARQ] [--out ARQ]: build do blob nativo do app (API 57,
-// formato "CLRN"). Delega ao tools/native/build_core.py (spawn, molde
-// publish/dev): resolve o toolchain xtensa (PATH ou ~/.espressif), aplica os
-// gates do formato (zero reloc/l32r/callx, sem .data/.bss) e grava o
-// cabecalho + codigo. Saida default: PASTA/core.bin na RAIZ — o pacote do
-// hub e flat (subpastas nao embarcam), entao o blob viaja como asset e os
-// fontes .c/.h em native/ ficam fora do zip. O app carrega com
-// System.nativeLoad(System.appDir() + "/core.bin").
+// build_core.py resolve o toolchain e valida as relocacoes para cada ISA.
+// O Hub empacota os blobs da raiz (core.bin do S3 e core_s31.bin do S31).
+// Os fontes em native/ ficam fora do zip. O app seleciona o blob ao carregar.
 function cmdNative(args) {
     const flags = parseFlags(args);
     const folder = flags._[0];
@@ -797,9 +792,10 @@ function cmdNative(args) {
     if (!src)
         die('native: nenhuma fonte em ' + dir + '/native (core.cpp/core.c) — '
             + 'passe --src ou rode celer.js new NOME --native-logic');
-    const out = path.resolve(flags.out || path.join(dir, 'core.bin'));
+    const target = flags.target || 'esp32s3';
+    const out = path.resolve(flags.out || path.join(dir, target === 'esp32s31' ? 'core_s31.bin' : 'core.bin'));
     const argv = [path.join(ROOT, 'tools', 'native', 'build_core.py'),
-                  '--src', src, '--out', out];
+                  '--src', src, '--out', out, '--target', target];
     // -I tools/native: o celeros_core.h da ABI do core de logica
     argv.push('--include', path.join(ROOT, 'tools', 'native'));
     const inc = flags.include;

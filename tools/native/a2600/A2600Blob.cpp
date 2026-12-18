@@ -37,17 +37,6 @@
 
 namespace {
 
-inline uint32_t ccount()
-{
-#if defined(__XTENSA__)
-    uint32_t c;
-    __asm__ volatile("rsr.ccount %0" : "=a"(c));
-    return c;
-#else
-    return 0;
-#endif
-}
-
 constexpr uint32_t kPcmOff = 0;
 constexpr uint32_t kPcmCap = 8 * 1024;
 constexpr uint32_t kFbOff = kPcmOff + kPcmCap;
@@ -92,7 +81,11 @@ static uint32_t s_sinkCycles = 0;
 static void screenSink(void*, int y, const uint16_t* line)
 {
     const uint32_t c0 = ccount();
+#if defined(__riscv) && !defined(CLRN_BASELINE)
+    s_screen.row(y, line, s_fb);
+#else
     s_screen.row(y, line);
+#endif
     s_sinkCycles += ccount() - c0;
 }
 
@@ -189,8 +182,12 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
             s_scaler = emu::Scaler();
             return 0;
         }
-        if (!s_scaler.configure(160, 192, (int)w, (int)h, s_scaled)) return 0;
-        s_screen.setScale(160, 192, (int)w, (int)h);
+        if (!s_screen.setScale(160, 192, (int)w, (int)h) ||
+            w * h * 2u > kScaledCap ||
+            !s_scaler.configure(160, 192, (int)w, (int)h, s_scaled)) {
+            s_scaler = emu::Scaler();
+            return 0;
+        }
         return kScaledOff;
     }
     case emu::kCtlSetAudio:

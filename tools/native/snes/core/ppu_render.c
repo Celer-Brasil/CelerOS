@@ -143,8 +143,14 @@ static void ppu_palEntry(Ppu* ppu, uint8_t idx) {
 static void ppu_buildWindow(Ppu* ppu, int layer) {
   uint8_t* w = s_win[layer];
   WindowLayer* wl = &ppu->windowLayer[layer];
-  if(!wl->window1enabled && !wl->window2enabled) {
-    memset(w, 0, 256);
+  if(!wl->window1enabled || !wl->window2enabled) {
+    bool first = wl->window1enabled;
+    bool on = first || wl->window2enabled;
+    bool inv = on && (first ? wl->window1inversed : wl->window2inversed);
+    int left = first ? ppu->window1left : ppu->window2left;
+    int right = first ? ppu->window1right : ppu->window2right;
+    memset(w, inv, 256);
+    if(on && left <= right) memset(w + left, !inv, right - left + 1);
     return;
   }
   for(int x = 0; x < 256; x++) w[x] = ppu_getWindowState(ppu, layer, x) ? 1 : 0;
@@ -180,6 +186,16 @@ static inline void ppu_decodeSliver(Ppu* ppu, uint16_t* out, uint16_t adr, int b
   }
   if((lo | hi) == 0) {
     for(int i = 0; i < 8; i++) out[i] = 0;
+    return;
+  }
+  if(bd <= 4) {
+    // Um sliver inteiro cabe nos oito nibbles de lo. Deslocamentos
+    // imediatos evitam o segundo plano e o controle de laco por pixel.
+    #pragma GCC unroll 8
+    for(int i = 0; i < 8; i++) {
+      uint32_t px = (lo >> (4 * i)) & 15;
+      out[i] = px ? (uint16_t)(base + px) : 0;
+    }
     return;
   }
   for(int i = 0; i < 8; i++) {
@@ -352,6 +368,7 @@ static inline void ppu_mergeOne(const uint16_t* __restrict lp, uint8_t rLo, uint
                                 const uint8_t* __restrict win, uint8_t* __restrict z,
                                 uint16_t* __restrict pix, uint8_t* __restrict lay) {
   if(win == NULL) {
+    #pragma GCC unroll 4
     for(int x = 0; x < 256; x++) {
       uint16_t v = lp[x];
       if(!v) continue;
@@ -447,10 +464,13 @@ void ppu_flushLines(Ppu* ppu) {
     ppu->oamAdr = d[1];
     ppu->timeOver = tOver;
     ppu->rangeOver = rOver;
+    // Lotes curtos ou trocas de tamanho/prioridade usam a varredura completa.
+    if(i == 0 && n >= 32) ppu_indexSprites(ppu);
     ppu_runLineImpl(ppu, d[0]);
     tOver = ppu->timeOver;
     rOver = ppu->rangeOver;
   }
+  s_objKey = -1;
   memcpy((uint8_t*) ppu + PPU_SNAP_OFF, live, PPU_SNAP_BYTES);
   ppu->oamAdr = liveOam;
   ppu->timeOver = tOver;
@@ -465,11 +485,12 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
     ppu_emitLine(ppu, line);
     return;
   }
-  // sprites da linha (mesmo avaliador do original)
+  // Avalia inclusive com OBJ desligado, para manter os flags de excesso.
+  bool hasSprites;
   {
     SNES_PROF_BEGIN();
     memset(ppu->objPixelBuffer, 0, sizeof(ppu->objPixelBuffer));
-    ppu_evaluateSprites(ppu, line - 1);
+    hasSprites = ppu_evaluateSprites(ppu, line - 1);
     SNES_PROF_END(2);
   }
   if(ppu->mode == 7) ppu_calculateMode7Starts(ppu, line);
@@ -508,6 +529,7 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
     uint16_t* lp = s_lp + 16;
     const uint16_t* lpSub = lp;
     if(L == 4) {
+      if(!hasSprites) continue;
       // sprites: prioridade 0-3 -> rank direto
       const uint8_t* __restrict rk4 = s_rank[am][4];
       const uint8_t* __restrict op = ppu->objPixelBuffer;
@@ -612,6 +634,7 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
     const uint32_t* __restrict spP = w->sp;
     uint16_t* __restrict out = w->line;
     if(!anyM) {
+      #pragma GCC unroll 8
       for(int x = 0; x < 256; x++) out[x] = palP[mpixP[x] & 0xff];
     } else {
       const uint32_t fixedSp = (uint32_t) fr | ((uint32_t) fg << 10) | ((uint32_t) fb << 20);

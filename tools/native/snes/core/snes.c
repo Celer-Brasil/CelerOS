@@ -165,16 +165,63 @@ void snes_handleState(Snes* snes, StateHandler* sh) {
   cart_handleState(snes->cart, sh);
 }
 
+// nextEv ja inclui IRQ, virada de linha e refresh. Nao cruza DMA nem
+// consome parte de uma instrucao. O depurador continua um opcode por vez.
+static inline bool snes_canBatch(Snes* snes) {
+  const Cpu* cpu = snes->cpu;
+  const Dma* dma = snes->dma;
+  return !cpu->resetWanted && !cpu->intWanted && !cpu->irqWanted && !cpu->nmiWanted &&
+         !dma->hdmaInitRequested && !dma->hdmaRunRequested && dma->dmaState == 0;
+}
+
+// LDA absoluto (8 bits) + BEQ/BNE de volta ao LDA. Entre eventos a WRAM
+// nao muda. So repete se a proxima volta deixar A, N, Z e open bus iguais
+// aos atuais. Exclui I/O, codigo RAM e instrucoes que cruzam a pagina.
+static void snes_batchPoll(Snes* snes) {
+  Cpu* cpu = snes->cpu;
+  uint32_t off = cpu->pc & 0x1fff;
+  if(snes->inVblank || snes->vPos == 0 || cpu->waiting || cpu->stopped) return;
+  if(!cpu->mf || off > 0x1ffb || snes->openBus != 0xfb || !snes_canBatch(snes)) return;
+  int page = (cpu->k << 3) | (cpu->pc >> 13);
+  if(!s_rdMap[page] || s_wrMap[page] || !s_accTime[page]) return;
+  const uint8_t* op = s_rdMap[page] + off;
+  if(op[0] != 0xad || op[3] != (cpu->z ? 0xf0 : 0xd0) || op[4] != 0xfb) return;
+  int addr = op[1] | (op[2] << 8);
+  int dataPage = (cpu->db << 3) | (addr >> 13);
+  const uint8_t* ram = s_wrMap[dataPage];
+  if(!ram || s_accTime[dataPage] == 0) return;
+  uint8_t value = ram[addr & 0x1fff];
+  if(value != (uint8_t)cpu->a || cpu->z != (value == 0) || cpu->n != (value >= 128)) return;
+  uint32_t cost = 5u * s_accTime[page] + s_accTime[dataPage] + 6u;
+  uint32_t n = (snes->nextEv - snes->hPos) / cost * cost;
+  snes->hPos += n;
+  snes->cycles += n;
+}
+
+static inline void snes_frameStep(Snes* snes) {
+  Cpu* cpu = snes->cpu;
+  // WAI/STP repetem um idle de 6 ciclos ate o proximo evento.
+  if((cpu->waiting || cpu->stopped) && snes->nextEv >= snes->hPos + 12u && snes_canBatch(snes)) {
+    uint32_t n = ((snes->nextEv - snes->hPos) / 6u) * 6u;
+    snes->hPos += n;
+    snes->cycles += n;
+    return;
+  }
+  uint16_t pc = cpu->pc;
+  cpu_runOpcode(cpu);
+  if(pc == cpu->pc + 3 && snes->nextEv >= snes->hPos + 42u) snes_batchPoll(snes);
+}
+
 void snes_runFrame(Snes* snes) {
   // TODO: improve handling of dma's that take up entire vblank / frame
   // run until we are starting a new frame (leaving vblank)
   while(snes->inVblank) {
-    cpu_runOpcode(snes->cpu);
+    snes_frameStep(snes);
   }
   // then run until we are at vblank, or we end up at next frame (DMA caused vblank to be skipped)
   uint32_t frame = snes->frames;
   while(!snes->inVblank && frame == snes->frames) {
-    cpu_runOpcode(snes->cpu);
+    snes_frameStep(snes);
   }
   snes_catchupApu(snes); // catch up the apu after running
   ppu_flushLines(snes->ppu);  // linhas adiadas (quadro sem vblank, etc.)

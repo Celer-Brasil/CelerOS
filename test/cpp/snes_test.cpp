@@ -264,10 +264,98 @@ static void testMirror()
     snes_free(s);
 }
 
+static void testIdle()
+{
+    // Mesmo laco com acesso lento e FastROM. O passo do depurador serve
+    // de referencia: o lote para antes de cruzar o proximo evento.
+    auto rom = buildTestRom();
+    uint8_t loop[] = {0xad, 0x34, 0x01, 0xf0, 0xfb}; // LDA $0134, BEQ -5
+    memcpy(rom.data(), loop, sizeof(loop));
+    for (int fast = 0; fast < 2; fast++) {
+        Snes* s = snes_init();
+        snes_loadRom(s, rom.data(), (int)rom.size());
+        s->fastMem = fast;
+        snes_buildMemMap(s);
+        Cpu* cpu = s->cpu;
+        cpu->resetWanted = false;
+        cpu->mf = true;
+        cpu->k = 0x80;
+        cpu->pc = 0x8000;
+        s->vPos = 10;
+        s->hPos = 30;
+        s->nextEv = 512;
+        s->ram[0x134] = 0;
+        snes_frameStep(s);
+        uint64_t start = s->cycles;
+        snes_frameStep(s);
+        uint64_t end = s->cycles;
+        uint16_t h = s->hPos;
+        CHECK(end > start + 100 && h <= 512 && cpu->pc == 0x8000, "espera em WRAM bate no limite");
+        s->hPos = 30;
+        s->cycles = 0;
+        while (s->hPos < h) cpu_runOpcode(cpu);
+        CHECK(s->cycles == end && s->hPos == h && cpu->pc == 0x8000 && cpu->z && s->openBus == 0xfb,
+              "lote de LDA/BEQ conserva ciclos, flags e barramento");
+        s->hPos = 30;
+        s->ram[0x134] = 1;
+        snes_batchPoll(s);
+        CHECK(s->hPos == 30, "mudanca da WRAM impede lote");
+        s->ram[0x134] = 0;
+        s->dma->hdmaRunRequested = true;
+        snes_batchPoll(s);
+        CHECK(s->hPos == 30, "HDMA pendente impede lote");
+        s->dma->hdmaRunRequested = false;
+        cpu->waiting = true;
+        snes_frameStep(s);
+        CHECK(s->hPos == 510 && cpu->waiting, "WAI avanca em multiplos de seis");
+        cpu_nmi(cpu);
+        snes_frameStep(s);
+        CHECK(!cpu->waiting && cpu->intWanted, "NMI desperta o WAI");
+        snes_free(s);
+    }
+}
+
+static void testSpriteBands()
+{
+    Snes* s = snes_init();
+    snes_reset(s, true);
+    Ppu* p = s->ppu;
+    for (int i = 0; i < 256; i++) p->oam[i] = (uint16_t)(i * 1447);
+    memset(p->highOam, 0x99, sizeof(p->highOam));
+    memset(p->vram, 0x35, sizeof(p->vram));
+    bool same = true;
+    for (int mode = 0; mode < 16; mode++) {
+        p->objSize = mode & 7;
+        p->objInterlace = mode >= 8;
+        p->objPriority = true;
+        p->oamAdr = (uint8_t)(mode * 23);
+        ppu_indexSprites(p);
+        int key = s_objKey;
+        for (int y = 0; y < 239; y++) {
+            auto draw = [&](int index) {
+                s_objKey = index;
+                p->timeOver = p->rangeOver = false;
+                memset(p->objPixelBuffer, 0, 256);
+                memset(p->objPriorityBuffer, 0, 256);
+                ppu_evaluateSprites(p, y);
+                return crc(p->objPixelBuffer, 256) ^ crc(p->objPriorityBuffer, 256) ^
+                       (p->timeOver ? 1u : 0u) ^ (p->rangeOver ? 2u : 0u);
+            };
+            uint32_t ref = draw(-1);
+            if (ref != draw(key)) same = false;
+        }
+    }
+    s_objKey = -1;
+    CHECK(same, "indice de sprites equivale a varredura da OAM, inclusive volta em Y e interlace");
+    snes_free(s);
+}
+
 int main()
 {
     testRom();
     testMirror();
+    testIdle();
+    testSpriteBands();
     printf("snes_test: %d checks, %d falhas\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

@@ -70,7 +70,7 @@ static uint16_t ppu_getOffsetValue(Ppu* ppu, int col, int row);
 static void ppu_handleOPT(Ppu* ppu, int layer, int* lx, int* ly);
 static void ppu_calculateMode7Starts(Ppu* ppu, int y);
 static bool ppu_getWindowState(Ppu* ppu, int layer, int x);
-static void ppu_evaluateSprites(Ppu* ppu, int line);
+static bool ppu_evaluateSprites(Ppu* ppu, int line);
 static void ppu_buildRankTable(void);
 static void ppu_palEntry(Ppu* ppu, uint8_t idx);
 static uint8_t s_flushWhy = 0;  // bancada: registrador que forcou a descarga
@@ -389,38 +389,66 @@ static bool ppu_getWindowState(Ppu* ppu, int layer, int x) {
   return false;
 }
 
-static void ppu_evaluateSprites(Ppu* ppu, int line) {
+// A fila e descarregada antes de qualquer escrita na OAM. Durante um
+// lote, indexa por faixas de 8 linhas na ordem de prioridade. Cada bit
+// representa um candidato. A altura exata e os limites de 32 sprites e
+// 34 slivers continuam sendo avaliados em cada linha.
+static uint32_t s_objBands[32][4];
+static int s_objKey = -1;
+
+static inline int ppu_objKey(const Ppu* ppu) {
+  return (ppu->objPriority ? ppu->oamAdr & 0xfe : 0) |
+         (ppu->objSize << 8) | (ppu->objInterlace << 11);
+}
+
+static void ppu_indexSprites(const Ppu* ppu) {
+  s_objKey = ppu_objKey(ppu);
+  memset(s_objBands, 0, sizeof(s_objBands));
+  for(int i = 0; i < 128; i++) {
+    uint8_t index = (uint8_t)(s_objKey + i * 2);
+    int y = ppu->oam[index] >> 8;
+    int big = (ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1;
+    int height = spriteSizes[ppu->objSize][big] >> ppu->objInterlace;
+    for(int band = y >> 3; band <= (y + height - 1) >> 3; band++)
+      s_objBands[band & 31][i >> 5] |= 1u << (i & 31);
+  }
+}
+
+static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   // TODO: rectangular sprites, wierdness with sprites at -256
   uint8_t index = ppu->objPriority ? (ppu->oamAdr & 0xfe) : 0;
   int spritesFound = 0;
   int tilesFound = 0;
-  uint8_t foundSprites[32] = {};
-  // iterate over oam to find sprites in range
-  for(int i = 0; i < 128; i++) {
-    uint8_t y = ppu->oam[index] >> 8;
-    // check if the sprite is on this line and get the sprite size
-    uint8_t row = line - y;
-    int spriteSize = spriteSizes[ppu->objSize][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
-    int spriteHeight = ppu->objInterlace ? spriteSize / 2 : spriteSize;
-    if(row < spriteHeight) {
-      // in y-range, get the x location, using the high bit as well
-      int x = ppu->oam[index] & 0xff;
-      x |= ((ppu->highOam[index >> 3] >> (index & 7)) & 1) << 8;
-      if(x > 255) x -= 512;
-      // if in x-range, record
-      if(x > -spriteSize) {
-        // break if we found 32 sprites already
+  uint8_t foundSprites[32];
+  const uint32_t* bands = s_objKey == ppu_objKey(ppu) ? s_objBands[(line & 255) >> 3] : NULL;
+  const int first = index;
+  for(int group = 0; group < 4 && spritesFound <= 32; group++) {
+    uint32_t bits = bands ? bands[group] : 0xffffffffu;
+    while(bits) {
+#if defined(__riscv) && !defined(__riscv_zbb)
+      // Build de referencia RV32IMAFC, sem ctz nem libgcc.
+      int firstBit = 0;
+      for(uint32_t t = bits; !(t & 1u); t >>= 1) firstBit++;
+      index = (uint8_t)(first + group * 64 + 2 * firstBit);
+#else
+      index = (uint8_t)(first + group * 64 + 2 * __builtin_ctz(bits));
+#endif
+      bits &= bits - 1;
+      uint8_t row = line - (ppu->oam[index] >> 8);
+      int flags = ppu->highOam[index >> 3] >> (index & 7);
+      int size = spriteSizes[ppu->objSize][(flags >> 1) & 1];
+      if(row >= (size >> ppu->objInterlace)) continue;
+      int x = (ppu->oam[index] & 255) - ((flags & 1) << 8);
+      if(x <= -size) continue;
+      if(spritesFound == 32) {
+        ppu->rangeOver = true;
         spritesFound++;
-        if(spritesFound > 32) {
-          ppu->rangeOver = true;
-          spritesFound = 32;
-          break;
-        }
-        foundSprites[spritesFound - 1] = index;
+        break;
       }
+      foundSprites[spritesFound++] = index;
     }
-    index += 2;
   }
+  if(spritesFound > 32) spritesFound = 32;
   // iterate over found sprites backwards to fetch max 34 tile slivers
   for(int i = spritesFound; i > 0; i--) {
     index = foundSprites[i - 1];
@@ -472,6 +500,7 @@ static void ppu_evaluateSprites(Ppu* ppu, int line) {
       if(tilesFound > 34) break; // break out of sprite-loop if max tiles found
     }
   }
+  return tilesFound != 0;
 }
 
 static uint16_t ppu_getVramRemap(Ppu* ppu) {

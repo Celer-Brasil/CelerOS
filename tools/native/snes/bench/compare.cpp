@@ -27,11 +27,13 @@ static void dump(const char* nm, const uint16_t* fb) {
   fclose(o);
 }
 int main(int c, char** v) {
+  if(c < 3 || atoi(v[2]) <= 0) return 2;
   FILE* f = fopen(v[1], "rb"); if(!f) return 2;
   fseek(f, 0, 2); long n = ftell(f); fseek(f, 0, 0);
   uint8_t* b = (uint8_t*) malloc(n); if(fread(b, 1, n, f) != (size_t) n) return 2; fclose(f);
   int frames = atoi(v[2]);
   FILE* g = c > 3 ? fopen(v[3], "r") : NULL;
+  if(c > 3 && !g) { perror(v[3]); return 2; }
   Snes* s = snes_init(); if(!snes_loadRom(s, b, n)) return 1;
   static uint8_t snapq[64 * 1024]; if(!getenv("SNES_NODEFER")) ppu_setSnapBuffer(s->ppu, snapq);
   static uint16_t fbs[256 * 239], fb[256 * 224]; static int16_t smp[2 * 800];
@@ -49,7 +51,10 @@ int main(int c, char** v) {
     uint32_t cv = crc32b(fb, sizeof(fb), 0), ca = crc32b(smp, 534 * 4, 0);
     if(g) {
       int gi; unsigned gv, ga;
-      if(fscanf(g, "%d %x %x", &gi, &gv, &ga) != 3) break;
+      if(fscanf(g, "%d %x %x", &gi, &gv, &ga) != 3 || gi != i) {
+        fprintf(stderr, "Referencia incompleta ou fora de ordem no quadro %d\n", i);
+        return 2;
+      }
       if(gv != cv) { if(first < 0) { first = i; if(c > 4) { char nm[600]; snprintf(nm, sizeof nm, "%s/bad%05d.ppm", v[4], i); dump(nm, fb); } } bad++; }
       if(ga != ca) badA++;
     }

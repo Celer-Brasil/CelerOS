@@ -294,12 +294,12 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
   }
   // get sample
   int sample = 0;
-  if(dsp->channel[ch].useNoise) {
-    sample = clip16(dsp->noiseSample * 2);
-  } else {
-    sample = dsp_getSample(dsp, ch);
+  // Interpolacao gaussiana sem efeito colateral. Com ganho zero a saida
+  // e zero, mas envelope, BRR, pitch e registradores continuam avancando.
+  if(dsp->channel[ch].gain != 0) {
+    sample = dsp->channel[ch].useNoise ? clip16(dsp->noiseSample * 2) : dsp_getSample(dsp, ch);
+    sample = ((sample * dsp->channel[ch].gain) >> 11) & ~1;
   }
-  sample = ((sample * dsp->channel[ch].gain) >> 11) & ~1;
   // handle reset and release
   if(dsp->reset || (dsp->channel[ch].brrHeader & 0x03) == 1) {
     dsp->channel[ch].adsrState = 3; // go to release
@@ -343,6 +343,7 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
   dsp->ram[(ch << 4) | 8] = dsp->channel[ch].gain >> 4;
   dsp->ram[(ch << 4) | 9] = sample >> 8;
   dsp->channel[ch].sampleOut = sample;
+  if(sample == 0) return;  // acumuladores ja saturados pelo canal anterior
   dsp->sampleOutL = clamp16(dsp->sampleOutL + ((sample * dsp->channel[ch].volumeL) >> 7));
   dsp->sampleOutR = clamp16(dsp->sampleOutR + ((sample * dsp->channel[ch].volumeR) >> 7));
   if(dsp->channel[ch].echoEnable) {

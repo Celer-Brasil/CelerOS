@@ -34,8 +34,18 @@ tools/native/
 O mesmo app leva `*_core.bin` para o S3 e `*_core_s31.bin` para o S31.
 `celeros.emu` 0.4.1 seleciona o arquivo. O firmware precisa expor
 `System.getInfo().hasNative` e video direto. A bancada usou ESP-IDF 6.1.
-No 6.1.1 com PMP e protecao previa da PSRAM, o heap nao permite execucao.
-Nesse perfil a API fica indisponivel. Mantenha a protecao ligada.
+No 6.1.1 e no 6.2-beta1, com PMP e protecao previa da PSRAM, o heap
+nao permite execucao. Nesse perfil a API fica indisponivel. Mantenha
+a protecao ligada.
+
+Na tag v6.2-beta1, [XIP no S31](https://github.com/espressif/esp-idf/blob/v6.2-beta1/components/esp_psram/esp32s31/Kconfig.spiram#L57-L66)
+move as instrucoes do firmware para a PSRAM durante o boot. Com o
+[perfil padrao](https://github.com/espressif/esp-idf/blob/v6.2-beta1/components/esp_psram/Kconfig.spiram.common#L24-L38),
+o [mapa PMP](https://github.com/espressif/esp-idf/blob/v6.2-beta1/components/esp_hw_support/port/esp32s31/cpu_region_protect.c#L225-L250)
+da permissao RX ao texto ate `_instruction_reserved_end`, R aos dados
+constantes e RW ao heap. O CLRN carregado por `nativeLoad` fica no heap.
+Essa verificacao foi feita no codigo e no preprocessador com as opcoes
+da Guition. A medicao de desempenho abaixo usa 6.1.0.
 
 O S31 usa CLRN v2, chip 2, ABI `ilp32f` e `medany`. O loader mantem a
 distancia entre instrucoes e globais na PSRAM, sincroniza os caches e
@@ -88,6 +98,35 @@ No Atari o video caiu de 10,500 para 4,717 ms. No SNES a emulacao
 ainda consome 31,316 ms, dos quais 11,964 ms na PPU e 5,550 ms na APU.
 Os dois perfis geraram o mesmo numero de bytes PCM e passaram no
 save/load. Os ganhos dependem da ROM e de quanto muda na tela.
+
+### SNES 1.0.2 na Guition
+
+O 65816 agrupa esperas WAI/STP e voltas completas de LDA absoluto
+de 8 bits seguido de BEQ/BNE para o mesmo LDA. O segundo atalho exige
+codigo em ROM, leitura de WRAM e estado estavel. Os dois param no
+proximo evento e respeitam DMA e interrupcoes. A PPU indexa os sprites
+por faixas de oito linhas e percorre os bits ativos com `ctz` (Zbb).
+O DSP pula a interpolacao com ganho zero e a mistura de amostras nulas.
+
+Guition, 320 MHz, ESP-IDF 6.1.0 sem Bluetooth, painel de 1024x600,
+PCM ligado, sem pular quadros. Media de 120 chamadas de `nativeScreen`
+apos 90 quadros de aquecimento. Ambos os blobs RV32 usam o builder de
+`ad7c39ac` com `-O2`. Os tempos incluem a sincronizacao do painel.
+
+| Caso | 1.0.1 (ms/quadro) | 1.0.2 (ms/quadro) | Reducao |
+| --- | ---: | ---: | ---: |
+| ROM sintetica | 33,542 | 15,050 | 55,1% |
+| Uwol Quest for Money | 40,575 | 26,917 | 33,7% |
+| Bucket | 49,525 | 43,417 | 12,3% |
+| Hilda | 50,350 | 37,633 | 25,3% |
+| Super Mario All-Stars + World, fase de SMB | 128,150 | 77,083 | 39,8% |
+
+A fase parte de um estado salvo apos o quadro 1650 de `snes/bench/compare.cpp`.
+Desenhando um quadro a cada dois, a media ficou em 61,992 ms por quadro
+emulado (16,1 emulados e 8,1 desenhados por segundo). O custo da PPU
+caiu de 30,625 para 15,903 ms. O jogo ainda roda abaixo da velocidade real.
+Todos os casos passaram em save/load. No host, 7.920 quadros de sete
+ROMs bateram com os CRCs de video e audio da versao anterior.
 
 ## ABI (`emu_core.h`)
 

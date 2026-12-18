@@ -21,7 +21,7 @@
 var A = require('celeros.app');
 
 A.input = {
-    version: '1.0.1',
+    version: '1.1.0',
     _kb: false,
     _top: 320,
     _last: null,     // opts da sessao corrente (o cancel reabre com elas)
@@ -41,9 +41,7 @@ A.input = {
                 var r = System.keypadRect();
                 if (r && r.y) A.input._top = r.y;
             } catch (e2) { /* fica 320 */ }
-            if (o.chips && typeof System.topbarButtons === 'function') {
-                System.topbarButtons(o.chips);
-            }
+            if (o.chips) A.input.chips(o.chips);
         }
         return ok;
     },
@@ -65,7 +63,7 @@ A.input = {
         try { ev = System.keypadPoll(); } catch (e) { return null; }
         if (!ev) return null;
         if (ev.type === 'cancel') {
-            A.input.open(A.input._last || {});   // mesma sessao (maxLen etc.)
+            A.input.open(A.input._last);   // mesma sessao (maxLen etc.)
             UI.invalidate();
         }
         return ev;
@@ -81,19 +79,22 @@ A.input = {
 
     // a linha de digitacao acima do teclado: card, caret piscando, cauda
     // visivel e placeholder quando vazio
-    line: function (placeholder) {
+    line: function (placeholder, area) {
         var T = A.T || System.theme();
+        var x = area ? area.x : 6, w = area ? area.w : 228;
         var y = A.input._top - 36;
-        UI.card(6, y, 228, 30, { radius: 15, stroke: true });
-        var s = System.keypadText() || '';
-        var cur = (Math.floor(System.millis() / 500) % 2) ? '_' : ' ';
-        var shown = s;
-        while (shown.length && UI.measure(shown + '_', 'body') > 200) shown = shown.substring(1);
-        if (s.length || cur === '_') {
-            UI.text(shown + cur, 18, y + 7, { color: s.length ? T.text : T.textDim, id: 1 });
-        } else {
-            UI.text(placeholder || 'Mensagem', 18, y + 7, { color: T.textDim, id: 1 });
+        UI.card(x, y, w, 30, { radius: 15, stroke: true });
+        var s = A.input.text(), cur = Math.floor(System.millis() / 500) % 2 ? '_' : ' ';
+        // Busca a maior cauda que cabe, reservando o cursor mesmo quando apagado.
+        var lo = 0, hi = s && UI.measure(s + '_') > w - 24 ? s.length : 0;
+        while (lo < hi) {
+            var mid = (lo + hi) >> 1;
+            if (UI.measure(s.slice(mid) + '_') > w - 24) lo = mid + 1;
+            else hi = mid;
         }
+        UI.text(s ? s.slice(lo) + cur : placeholder || 'Mensagem',
+                x + 12, y + (30 - UI.lineHeight('body')) / 2,
+                { color: s ? T.text : T.textDim, w: w - 24, id: 1 });
         UI.cardEnd();
     },
 

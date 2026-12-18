@@ -1,9 +1,7 @@
 /* Regras: reflexos da matilha (API 42). O servico (service.js) roda fora
  * do vidro; aqui o dono ve e edita as regras quando/entao sobre envelopes do
  * Pack. 2.0.0 no CelerKit: lista rica do A.list (linhas com a acao resumida)
- * e icones do A.icons, tudo em tokens do tema — o orcamento de 16 KB nao
- * cabe o celeros.app.style, entao os cartoes usam UI.card com as cores do
- * A.T (o mesmo token que o style usaria).
+ * e cartoes nativos com as cores do tema.
  *
  * rules.json fica em /local/data/celeros.regras/ (o install.sh semeia o
  * exemplo no formato do sh do CelerOS, if/else/end). O editor acrescenta e
@@ -15,11 +13,23 @@
  * notify-once. */
 var A = require("celeros.app");
 require("celeros.app.list");
+require("celeros.app.layout");
 A.init();
 
 var T = A.T;
-var L = A.L, LX = L.x, LW = L.w;
-var DATA = "/local/data/celeros.regras/rules.json";
+var L = A.layout.bounds({ top: 40 }), LX = L.x, LW = L.w;
+var capH = UI.lineHeight("caption"), bodyH = UI.lineHeight("body");
+var noteY = L.y + L.h - capH;
+var actionY = noteY - 40;
+var summaryH = bodyH + capH + 21;
+var listY = L.y + summaryH + 5;
+var fieldH = Math.floor((actionY - L.y - 16) / 3);
+var actionNames = ["Notificar", "Guardar", "Enviar"];
+var actionBoxes = [];
+var actionArea = { x: LX, y: L.y + fieldH + capH + 10, w: LW, h: fieldH - capH - 7 };
+for (var k = 0; k < actionNames.length; k++)
+    actionBoxes.push(A.layout.cell(actionArea, 3, 1, k, 3));
+var DATA = FS.appData() + "rules.json";
 
 var regras = [];      // regras do arquivo (max 16 na tela)
 var quebrado = false; // rules.json com JSON invalido
@@ -90,8 +100,9 @@ var lista = A.list.make(
         for (var i = 0; i < regras.length; i++) {
             var r = regras[i] || {};
             rows.push({ label: "Quando " + (r.quando || "?"),
-                        sub: acaoDe(r), right: "editar" });
+                        sub: acaoDe(r) });
         }
+        if (quebrado) return [];
         if (!rows.length) {
             rows.push({ label: "Nenhuma regra", sub: "toque em Nova regra",
                         disabled: true });
@@ -102,35 +113,33 @@ var lista = A.list.make(
 
 // ---- tela 1: lista ---------------------------------------------------------
 function telaMain(c) {
-    if (A.header("Regras", { sub: "reflexos da matilha" })) return A.BACK;
+    if (A.header("Regras", { sub: "Matilha" })) return A.BACK;
     if (c.entered || A.every(2000, "regras")) carregar();
 
-    var bad = quebrado;
-    UI.card(LX, 44, LW, 58, { color: T.card, radius: 10, stroke: true });
-    System.fillCircle(LX + 18, 60, 6,
-                      bad ? T.err : (regras.length ? T.ok : T.textDim));
-    UI.text(bad ? "rules.json quebrado" : (regras.length ? "Serviço ativo" : "Nenhuma regra ainda"),
-            LX + 36, 51, { role: "body", color: bad ? T.err : T.text, bg: T.card,
-                           w: LW - 46, lines: 1 });
-    UI.text(bad ? "conserte o JSON para o serviço voltar"
-                : "quando/então sobre envelopes do Pack · roda em segundo plano",
-            LX + 10, 72, { role: "caption", color: T.textDim, bg: T.card,
-                           w: LW - 20, lines: 2, id: "sub" });
+    var n = regras.length;
+    UI.card(LX, L.y, LW, summaryH, { color: T.card, radius: 10 });
+    UI.text(quebrado ? "Arquivo inválido" : n + (n === 1 ? " regra" : " regras"),
+            LX + 9, L.y + 8, { role: "body", color: quebrado ? T.err : T.text, w: LW - 18 });
+    UI.text(quebrado ? "Confira o rules.json" : "Até 16 regras por aparelho",
+            LX + 9, L.y + 12 + bodyH, { role: "caption", color: T.textDim, w: LW - 18 });
     UI.cardEnd();
 
     var rows = lista.rows();
-    var i = A.list.view("regras", LX, 108, LW, 144, rows, { row: 32, r: 10 });
+    var i = A.list.view("regras", LX, listY, LW, actionY - listY - 5, rows,
+                        { row: Math.max(36, bodyH + capH + 7), r: 10 });
     if (i >= 0 && i < regras.length) {
         selIdx = i;
+        sairAt = 0;
+        UI.resetScroll("regra");
         return "detalhe";
     }
 
-    if (UI.button("Nova regra", LX, 258, LW, 32, { style: "primary" })) {
+    if (UI.button("Nova regra", LX, actionY, LW, 35, { style: "primary", disabled: quebrado || n >= 16 })) {
         gatilho = ""; tipo = ""; valor = ""; chave = ""; destino = "";
         return "nova";
     }
-    UI.text("Regra nova vale no próximo boot.",
-            LX, L.bottom - 8, { role: "caption", color: T.textDim, w: LW, lines: 1 });
+    UI.text("Vale ao reiniciar o serviço.",
+            LX, noteY, { role: "caption", color: T.textDim, w: LW, lines: 1 });
 }
 
 // ---- tela 2: detalhe -------------------------------------------------------
@@ -151,26 +160,32 @@ function telaDetalhe(c) {
     var ma = UI.measureWrap(acaoDe(r), LW - 20, "body");
     var ch = 10 + UI.lineHeight("caption") + 4 + mq + 6 +
              UI.lineHeight("caption") + 4 + ma + 12;
-    UI.card(LX, 48, LW, ch, { color: T.card, radius: 10, stroke: true });
-    var dy = 58;
+    var viewH = actionY - L.y - 5;
+    UI.card(LX, L.y, LW, viewH, { color: T.card, radius: 10, stroke: true });
+    var off = UI.scrollBegin("regra", LX, L.y, LW, viewH, Math.max(ch, viewH));
+    var dy = L.y + 10 - off;
     UI.text("QUANDO", LX + 10, dy, { role: "caption", color: T.textDim, bg: T.card, w: LW - 20 });
     dy += UI.lineHeight("caption") + 4;
     dy += UI.text(String(r.quando || "?"), LX + 10, dy,
-                  { role: "title", color: T.accent, bg: T.card, w: LW - 20, lines: 2 }) + 6;
+                  { role: "title", color: T.accent, bg: T.card, w: LW - 20, lines: 64 }) + 6;
     UI.text("ENTÃO", LX + 10, dy, { role: "caption", color: T.textDim, bg: T.card, w: LW - 20 });
     dy += UI.lineHeight("caption") + 4;
     UI.text(acaoDe(r), LX + 10, dy,
-            { role: "body", color: T.text, bg: T.card, w: LW - 20, lines: 3 });
+            { role: "body", color: T.text, bg: T.card, w: LW - 20, lines: 64 });
+    UI.scrollEnd();
     UI.cardEnd();
 
     var confirma = sairAt > 0 && System.millis() - sairAt < 3000;
-    if (UI.button(confirma ? "Toque de novo para apagar" : "Apagar regra",
-                  LX, 48 + ch + 12, LW, 34, { style: confirma ? "danger" : "ghost" })) {
+    if (UI.button(confirma ? "Confirmar exclusão" : "Apagar regra",
+                  LX, actionY, LW, 35, { style: confirma ? "danger" : "ghost" })) {
         if (!confirma) sairAt = System.millis();
         else {
             sairAt = 0;
             if (mexerNoArquivo(function (list) {
-                if (selIdx < 0 || selIdx >= list.length) return false;
+                if (JSON.stringify(list[selIdx]) !== JSON.stringify(r)) {
+                    UI.toast("A lista mudou. Abra a regra novamente.");
+                    return false;
+                }
                 list.splice(selIdx, 1);
                 return true;
             })) {
@@ -180,7 +195,7 @@ function telaDetalhe(c) {
             }
         }
     }
-    UI.text("As outras chaves ficam intactas.", LX, L.bottom - 8,
+    UI.text("Só esta regra será apagada.", LX, noteY,
             { role: "caption", color: T.textDim, w: LW, lines: 1 });
 }
 
@@ -188,18 +203,18 @@ function telaDetalhe(c) {
 function escolherValor() {
     if (tipo === "notificar") {
         var m = System.prompt("Mensagem da notificação", "");
-        if (m !== "") valor = m;
+        if (m) valor = m;
     } else if (tipo === "guardar") {
         var k = System.prompt("Chave do Storage", "");
-        if (k === "") return;
+        if (!k) return;
         var v = System.prompt("Valor de " + k, "");
-        if (v === "") return;
+        if (!v) return;
         chave = k; valor = v;
     } else if (tipo === "enviar") {
         var d = System.prompt("Destino (pc ou nome na malha)", "");
-        if (d === "") return;
+        if (!d) return;
         var t = System.prompt("Texto para " + d, "");
-        if (t === "") return;
+        if (!t) return;
         destino = d; valor = t;
     }
 }
@@ -230,45 +245,47 @@ function salvarNova() {
 function telaNova(c) {
     if (A.header("Nova regra")) return A.BACK;
 
-    UI.card(LX, 46, LW, 184, { color: T.card, radius: 10, stroke: true });
-    UI.text("1. GATILHO", LX + 10, 54, { role: "caption", color: T.textDim, bg: T.card, w: 110 });
-    // rotulo EMPILHADO pela altura da legenda (no vidro grande ela mede 15 px
-    // e o +66 fixo encostava nela); o mesmo no resumo do valor
-    UI.text(gatilho ? gatilho : "(o campo rule)", LX + 10,
-            54 + UI.lineHeight("caption") + 2,
-            { role: "body", color: gatilho ? T.text : T.textDim, bg: T.card,
-              w: LW - 90, lines: 1, id: "gat" });
-    if (UI.button("Escolher", LX + LW - 82, 56, 70, 26, { style: "ghost", role: "caption" })) {
-        var s = System.prompt("Gatilho (ex.: porta)", "");
-        if (s !== "") gatilho = s;
+    var x = LX + 8, w = LW - 16;
+    var y = L.y;
+    UI.card(LX, y, LW, fieldH, { color: T.card, radius: 10 });
+    UI.text("Gatilho", x, y + 7, { role: "caption", color: T.accent });
+    UI.text(gatilho || "Escolha um evento", x, y + capH + 11,
+            { role: "body", color: gatilho ? T.text : T.textDim, w: w - 76, lines: 1, id: "gat" });
+    if (UI.button("Escolher", x + w - 70, y + (fieldH - 30) / 2, 70, 30, { style: "ghost", role: "caption" })) {
+        var s = System.prompt("Gatilho (ex.: porta)", gatilho);
+        if (s) gatilho = s;
     }
-
-    UI.text("2. AÇÃO", LX + 10, 98, { role: "caption", color: T.textDim, bg: T.card, w: 110 });
-    var bw = Math.floor((LW - 28) / 3);
-    if (UI.button("Notificar", LX + 10, 112, bw, 30, { role: "caption", style: tipo === "notificar" ? "primary" : "ghost" })) {
-        tipo = "notificar"; valor = ""; escolherValor();
-    }
-    if (UI.button("Guardar", LX + 14 + bw, 112, bw, 30, { role: "caption", style: tipo === "guardar" ? "primary" : "ghost" })) {
-        tipo = "guardar"; chave = ""; valor = ""; escolherValor();
-    }
-    if (UI.button("Enviar", LX + 18 + bw * 2, 112, bw, 30, { role: "caption", style: tipo === "enviar" ? "primary" : "ghost" })) {
-        tipo = "enviar"; destino = ""; valor = ""; escolherValor();
-    }
-
-    UI.text("3. VALOR", LX + 10, 156, { role: "caption", color: T.textDim, bg: T.card, w: 110 });
-    var resumo = tipo === "guardar" ? (chave ? chave + " = " + valor : "(chave e valor)")
-               : tipo === "enviar" ? (destino ? destino + ": " + valor : "(destino e texto)")
-               : tipo ? (valor || "(mensagem)") : "(escolha a ação)";
-    UI.text(resumo, LX + 10, 156 + UI.lineHeight("caption") + 2,
-            { role: "caption", color: T.text, bg: T.card, w: LW - 96, lines: 2, id: "val" });
-    if (tipo && UI.button("Definir", LX + LW - 82, 160, 70, 26, { style: "ghost", role: "caption" })) escolherValor();
     UI.cardEnd();
 
-    if (UI.button("Salvar regra", LX, 240, LW, 34,
-                  { style: "primary", disabled: !(gatilho && tipo) })) {
+    y += fieldH + 5;
+    UI.text("Ação", x, y + 2, { role: "caption", color: T.accent });
+    for (var i = 0; i < actionNames.length; i++) {
+        var b = actionBoxes[i];
+        var key = actionNames[i].toLowerCase();
+        if (UI.button(actionNames[i], b.x, b.y, b.w, b.h, { role: "caption", style: tipo === key ? "primary" : "ghost" })) {
+            if (tipo !== key) { chave = ""; destino = ""; valor = ""; }
+            tipo = key;
+            escolherValor();
+            UI.invalidate();
+        }
+    }
+    y += fieldH + 5;
+    UI.card(LX, y, LW, fieldH, { color: T.card, radius: 10 });
+    UI.text("Valor", x, y + 6, { role: "caption", color: T.accent });
+    var resumo = tipo === "guardar" ? (chave ? chave + " = " + valor : "Chave e valor")
+               : tipo === "enviar" ? (destino ? destino + ": " + valor : "Destino e texto")
+               : tipo ? (valor || "Mensagem") : "Escolha uma ação";
+    UI.text(resumo, x, y + capH + 9,
+            { role: "caption", color: T.text, w: tipo ? w - 76 : w, lines: 2, id: "val" });
+    if (tipo && UI.button("Definir", x + w - 70, y + (fieldH - 30) / 2, 70, 30,
+                          { style: "ghost", role: "caption" })) escolherValor();
+    UI.cardEnd();
+
+    if (UI.button("Salvar regra", LX, actionY, LW, 35,
+                  { style: "primary", disabled: !(gatilho && tipo && valor) })) {
         if (salvarNova()) return A.BACK;
     }
-    UI.text("Vale quando o serviço reiniciar.", LX, L.bottom - 8,
+    UI.text("Vale ao reiniciar o serviço.", LX, noteY,
             { role: "caption", color: T.textDim, w: LW, lines: 1 });
 }
 

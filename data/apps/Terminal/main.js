@@ -14,10 +14,13 @@ require("celeros.app.history");
 require("celeros.app.text");
 require("celeros.app.style");
 require("celeros.app.widgets");
+require("celeros.app.layout");
 A.init();
 var T = A.style.preset("soft");
-var CL = 38;                  // largura util do cartao da saida
-var LH = 9;
+var area = A.layout.bounds({ top: 32, pad: 3 });
+var outX = area.x + 4, outW = area.w - 8;
+var columns = Math.max(1, Math.floor(outW / Math.max(1, System.textWidth("M", 1))));
+var LH = System.fontHeight(1) + 1;
 var V = System.getOSVersion();
 var cw = "/local";
 var ln = [];                 // historico de saida: {s, c}
@@ -47,11 +50,16 @@ function pl(s, col) {
 function o(s, col) {
     if (s === undefined || s === null) s = "";
     s = A.text.fit(String(s));         // fora do Latin-1 some (a fonte nao tem)
-    while (s.length > CL) {          // quebra em linhas de CL colunas
-        pl(s.substring(0, CL), col);
-        s = s.substring(CL);
-    }
-    pl(s, col);
+    // A largura da fonte muda entre placas. Na fonte fixa o primeiro
+    // candidato ja cabe e a linha seguinte comeca na coluna exata.
+    var start = 0;
+    do {
+        var end = Math.min(start + columns, s.length);
+        while (end > start + 1 && System.textWidth(s.slice(start, end), 1) > outW) end--;
+        while (end < s.length && System.textWidth(s.slice(start, end + 1), 1) <= outW) end++;
+        pl(s.slice(start, end), col);
+        start = end;
+    } while (start < s.length);
 }
 // ------------------------------------------------------------- caminhos ----
 function rs(p) {
@@ -399,6 +407,29 @@ function x(line) {
 var P = ["help", "neofetch", "df", "free", "date", "uname -a", "apps",
            "wifi status", "wifi scan", "history", "clear", "ls", "pwd"];
 var HK = ["help", "neofetch", "df", "free", "date"];
+var shortcuts = [], totalWidth = 0;
+var chipH = Math.max(22, UI.lineHeight("caption") + 8);
+for (var k = 0; k < HK.length; k++) {
+    var width = UI.measure(HK[k], "caption") + 6;
+    shortcuts.push({ w: width });
+    totalWidth += width;
+}
+var twoRows = totalWidth + 12 > area.w;
+function placeShortcuts(start, end, row) {
+    var free = area.w - (end - start - 1) * 3, left = area.x;
+    var i;
+    for (i = start; i < end; i++) free -= shortcuts[i].w;
+    for (i = start; i < end; i++) {
+        var b = shortcuts[i], extra = Math.floor(free / (end - i));
+        b.x = left;
+        b.y = row * (chipH + 3);
+        b.w += extra;
+        free -= extra;
+        left += b.w + 3;
+    }
+}
+placeShortcuts(0, twoRows ? 3 : HK.length, 0);
+if (twoRows) placeShortcuts(3, HK.length, 1);
 var pb = false, tb = 0;
 var HR = null, HS = "";
 function okb() {
@@ -439,17 +470,18 @@ function paint(x, y, w, h, off) {
     var start = Math.ceil(off / LH);     // linha parcial em cima fica fora
     for (var i = start; i < ln.length; i++) {
         var ly = y + i * LH - off;
-        if (ly + 8 > y + h) break;        // e a de baixo nao vaza no cartao
+        if (ly + LH - 1 > y + h) break;        // e a de baixo nao vaza no cartao
         System.setTextColor(ln[i].c, T.card);
         System.drawString(ln[i].s, x, Math.floor(ly), 1);
     }
 }
 function draw(c) {
-    var kbTop = A.input.ativo() ? A.input.top() : 312;
-    var top = 34;
-    var chipY = kbTop - 58;
+    var bottom = area.y + area.h;
+    var top = area.y;
+    var chipY = (A.input.ativo() ? A.input.top() - 39 : bottom) - chipH;
+    if (twoRows) chipY -= chipH + 3;
     var outH = chipY - 4 - top;
-    if (outH < 40) outH = 40;
+    if (outH < 5) outH = 5;
     if (!pb) {
         var hd = A.widgets.header("Terminal", { h: 32, full: c.full,
             actions: [{ icon: "search", id: "pb" }] });
@@ -458,45 +490,46 @@ function draw(c) {
     }
 
     // saida: cartao + rolagem com auto-scroll no fim
-    A.style.card(2, top, 236, outH, { full: c.full, pad: 0, r: 8, bg: T.card });
+    A.style.card(area.x, top, area.w, outH, { full: c.full, pad: 0, r: 8, bg: T.card });
     var max = ln.length * LH;
     var viewH = outH - 4;
     if (sk) {
         var target = max - viewH;
         UI.scrollTo("o", target > 0 ? target : 0);
     }
-    var off = UI.scrollBegin("o", 6, top + 2, 228, viewH, max);
+    var off = UI.scrollBegin("o", outX, top + 2, outW, viewH, max);
     var t = UI.touch();
     if (t.down && t.moved && t.sy >= top && t.sy <= top + outH) sk = false;
     if (off >= max - viewH - 1) sk = true;
     var sig = ln.length + "|" + off + "|" + g;
     if (CU) {
-        A.style.custom("o", 6, top + 2, 228, viewH, sig,
+        A.style.custom("o", outX, top + 2, outW, viewH, sig,
             function (x, y, w, h) { paint(x, y, w, h, off); }, { bg: T.card });
     } else if (c.full || sig !== sg) {
         sg = sig;
-        paint(6, top + 2, 228, viewH, off);
+        paint(outX, top + 2, outW, viewH, off);
     }
     UI.scrollEnd();
     UI.cardEnd();
 
     if (!pb) {
         // chips de atalho
-        var cx = 4;
         for (var i = 0; i < HK.length; i++) {
-            var w2 = UI.measure(HK[i], "caption") + 12;
-            if (A.style.button(HK[i], cx, chipY, w2, 20,
+            var b = shortcuts[i];
+            if (A.style.button(HK[i], b.x, chipY + b.y, b.w, chipH,
                                { variant: "ghost", role: "caption" })) {
                 sub(HK[i]);
                 break;
             }
-            cx += w2 + 4;
         }
         A.input.redraw(c.full);         // frame total apaga o teclado por cima
-        if (A.input.ativo()) A.input.line(cw);
+        if (A.input.ativo()) A.input.line(cw, area);
     } else {
-        var sr = A.widgets.sheet("pb", { open: true, full: c.full, h: 236,
+        var sr = A.widgets.sheet("pb", { open: true, full: c.full, h: System.screenHeight() - top,
                                            title: "Comandos" }, function (q) {
+            q.x = Math.max(area.x, q.x);
+            q.w = System.screenWidth() - 2 * q.x;
+            q.h -= Math.max(0, System.screenHeight() - bottom - 12);
             tb = A.widgets.segmented(q.x, q.y, q.w, 26,
                                        ["Comandos", "Histórico"], tb);
             var ly = q.y + 32;
@@ -572,7 +605,7 @@ A.run({
         if (chip === "Paleta") opal();
         else if (chip === "Limpar") clr();
         else if (chip) UI.invalidate();
-        draw(c);
+        return draw(c);
     }
 }, "sh");
 })();

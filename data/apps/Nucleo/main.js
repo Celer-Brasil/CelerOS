@@ -1,35 +1,34 @@
 // Nucleo — painel dos servicos de fundo do OS (API 42): check de atualizacao
 // (24 h com Wi-Fi) e relogio (SNTP + epoch). A tela so mostra o que o
 // service.js faz FORA do vidro; o estado vivo vem de Storage + System.
-// UI 2.0: card do A.style com os tokens do tema, secoes com divisores, relogio
-// grande com segundos/data, botoes e pontos de estado; sem A.caps (o painel e
-// leve por natureza, so um card) para caber no budget de 12 KB da CYD.
 // O service.js e o policy.js seguem sem o kit: gates proprios no policy.js e
 // estado compartilhado por Storage (o svchost nao carrega deps).
 // ES5 puro (Duktape).
 (function () {
 var A = require("celeros.app");
 require("celeros.app.style");
+require("celeros.app.layout");
 A.init();
 var T = A.style.preset("soft");
-var X = A.L.x, W = A.L.w, Y = A.L.top, BOT = A.L.bottom;
-var cn = false, ok = true, tm = "", dt1 = "";
-var la = null;                     // resultado do check manual desta sessao
-var WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
+var area = A.layout.bounds({ top: 40 });
+var cap = UI.lineHeight("caption");
+var gap = 5, buttonY = area.y + area.h - 36;
+var clockH = Math.max(84, UI.lineHeight("display") + 2 * cap + 26);
+var statusY = area.y + clockH + gap;
+var statusH = buttonY - gap - statusY;
+var la = null;
+var WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 
-function dot(x, y, c) { System.fillCircle(x, y, 4, c); }
-// texto dentro do card: bg fixo (o draw do card so roda com o card na pilha)
-function tx(s, x, y, c, id, r, al) {
-    UI.text(s, x, y, { role: r || "body", color: c === undefined ? T.text : c,
-                       bg: T.card, id: id, align: al || "left",
-                       w: al === "right" ? 96 : 0, lines: 1 });
+function row(r, index, label, value, color) {
+    var h = r.h / 4, y = r.y + index * h;
+    var w = r.w - UI.measure(label, "caption") - 18;
+    var role = UI.measure(value, "body") <= w ? "body" : "caption";
+    System.fillCircle(r.x + 3, y + h / 2, 3, color);
+    UI.text(label, r.x + 12, y + (h - cap) / 2, { role: "caption", color: T.textDim });
+    UI.text(value, r.x + r.w, y + (h - UI.lineHeight(role)) / 2,
+            { role: role, align: "right", w: w, color: color, id: "value" + index });
 }
-// linha rotulo + valor: ponto de estado, rotulo a esquerda, valor a direita
-function row(q, y, label, val, c, id) {
-    dot(q.x + 3, q.y + y + 6, c);
-    tx(label, q.x + 13, q.y + y, T.text, id + "l");
-    tx(val, q.x + q.w, q.y + y, c, id + "v", "caption", "right");
-}
+
 function check() {                 // texto do ultimo check (Storage do servico)
     var v = la ? (la.fetchFailed ? "falha" : (la.available ? la.version : "-"))
                : Storage.get("last_check", "");
@@ -57,40 +56,34 @@ A.run({
         if (A.header("Núcleo", { sub: "serviços" })) return A.BACK;
         var inf = {};
         try { inf = System.getInfo() || {}; } catch (e) { inf = {}; }
-        cn = System.wifiStatus().connected === true;
-        ok = System.timeValid() !== false;
-        tm = System.getTime() + ":" + ("0" + System.getSeconds()).slice(-2);
-        dt1 = System.getDate();
+        var cn = System.wifiStatus().connected === true;
+        var ok = System.timeValid() !== false;
+        var seconds = ":" + ("0" + System.getSeconds()).slice(-2);
+        var tm = System.getTime().replace(/^(\d+:\d+)/, "$1" + seconds);
         var wd = System.getWeekday ? WD[System.getWeekday()] : "";
-        var tz = "";
-        try { if (System.getTimezone) tz = System.getTimezone(); } catch (e) { tz = ""; }
-
-        A.style.card(X, Y, W, BOT - Y, { full: c.full, elev: 1, grad: false,
-            draw: function (q) {
-                // ---- atualizacao --------------------------------------
-                tx("Atualização", q.x, q.y, T.textDim, "a", "caption");
-                row(q, 12, "Wi-Fi", cn ? "conectado" : "sem rede",
-                    cn ? T.ok : T.warn, "w");
-                row(q, 30, "Último check", check(), la && la.available ? T.accent : T.textDim, "chk");
-                if (A.style.button("Checar agora", q.x, q.y + 50, q.w, 28,
-                                   { disabled: !cn })) go();
-                A.style.divider(q.x, q.y + 86, q.w);
-
-                // ---- relogio ------------------------------------------
-                tx("Relógio", q.x, q.y + 94, T.textDim, "b", "caption");
-                tx(tm, q.x, q.y + 104, T.text, "clk", "display");
-                tx((wd ? wd + ", " : "") + dt1, q.x, q.y + 140, T.textDim, "dt", "caption");
-                row(q, 154, "SNTP", ok ? "ok" : "aguardando",
-                    ok ? T.ok : T.warn, "sn");
-                if (tz) tx("Fuso: " + tz, q.x, q.y + 172, T.textDim, "tz", "caption");
-                A.style.divider(q.x, q.y + 186, q.w);
-
-                // ---- servico ------------------------------------------
-                tx("Serviço", q.x, q.y + 194, T.textDim, "c", "caption");
-                row(q, 206, "Núcleo no ar", up(inf.uptimeMs || 0), T.ok, "up");
-                tx("Check auto: 24 h · SNTP: 30 s", q.x, q.y + 224,
-                   T.textDim, "hint", "caption");
+        var tz = System.getTimezone ? System.getTimezone() : "";
+        var clockRole = UI.measure(tm, "display") <= area.w - 16 ? "display" : "title";
+        var clockLine = UI.lineHeight(clockRole);
+        A.style.card(area.x, area.y, area.w, clockH, { full: c.full, pad: 8,
+            draw: function (r) {
+                var cx = r.x + r.w / 2, y = r.y + (r.h - clockLine - 2 * cap - 8) / 2;
+                UI.text((wd ? wd + ", " : "") + System.getDate(), cx, y,
+                        { align: "center", role: "caption", color: T.textDim, w: r.w });
+                UI.text(tm, cx, y + cap + 4,
+                        { align: "center", role: clockRole, color: T.accent, w: r.w, id: "clk" });
+                UI.text((tz ? tz + " · " : "") + (ok ? "Sincronizado" : "Aguardando SNTP"),
+                        cx, y + cap + clockLine + 8,
+                        { align: "center", role: "caption", color: ok ? T.ok : T.warn, w: r.w });
             } });
+        A.style.card(area.x, statusY, area.w, statusH, { full: c.full, pad: 7,
+            draw: function (r) {
+                row(r, 0, "Wi-Fi", cn ? "conectado" : "sem rede", cn ? T.ok : T.warn);
+                var result = check();
+                row(r, 1, "Último check", result, result === "falha no hub" ? T.err : T.text);
+                row(r, 2, "Núcleo no ar", up(inf.uptimeMs || 0), T.text);
+                row(r, 3, "Hub 24 h", "SNTP 30 s", T.textDim);
+            } });
+        if (A.style.button("Checar agora", area.x, buttonY, area.w, 36, { disabled: !cn })) go();
     }
 }, "main", { fps: 10 });
 })();

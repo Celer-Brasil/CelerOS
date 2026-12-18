@@ -9,9 +9,16 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 
+require("celeros.app.layout");
 A.init();
 var T = A.T;
-var L = A.L;
+var L = A.layout.bounds({ top: 40 });
+var cap = UI.lineHeight("caption"), body = UI.lineHeight("body");
+var statusH = Math.max(56, body + cap + 22);
+var diskH = Math.max(74, cap + 2 * (body + 10) + 16);
+var accessY = L.y + statusH + 5, diskY = L.y + L.h - diskH;
+var accessH = diskY - accessY - 5;
+var reveal = false;
 
 // recurso presente neste firmware? (webSetActive so existe com o servidor)
 var SUP = typeof System.wifiStatus === "function" &&
@@ -27,7 +34,8 @@ function kb(n) {
     if (!(n > 0)) return "0 B";
     if (n < 1024) return n + " B";
     if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-    return (n / 1048576).toFixed(1) + " MB";
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(1) + " GB";
 }
 function lerStatus() {
     var ns = st;
@@ -35,16 +43,20 @@ function lerStatus() {
     if (SUP) {
         try { ns.webServer = !!System.webActive(); } catch (e2) {}
     }
-    st = ns;
-    var ip = st.ip || "";
-    if (!ip && st.connected) {
+    var ip = ns.ip || "";
+    if (!ip && ns.connected) {
         try { ip = System.getIPAddress() || ""; } catch (e3) {}
     }
+    if (!ns.webServer || !ns.connected || ip !== st.ip) reveal = false;
+    st = ns;
     st.ip = ip;
     if (st.webServer) {
         try {
             var a = System.webAuthInfo();
-            if (a) auth = a;
+            if (a) {
+                if (a.pass !== auth.pass) reveal = false;
+                auth = a;
+            }
         } catch (e4) {}
     }
 }
@@ -65,75 +77,67 @@ function setServer(on) {
 
 // ---- cards ------------------------------------------------------------------
 function statusCard(c) {
-    A.style.card(L.x, 48, L.w, 64, {
-        full: c.full, elev: 2, grad: true,
+    A.style.card(L.x, L.y, L.w, statusH, { full: c.full, pad: 8,
         draw: function (r) {
-            UI.text("Servidor web", r.x, r.y, { color: T.text, bg: r.bg, w: r.w - 56, lines: 1 });
-            var txt, col;
-            if (!SUP) { txt = "indisponível nesta placa"; col = T.warn; }
-            else if (st.webServer && st.connected) { txt = "rodando na porta 80"; col = T.ok; }
-            else if (st.webServer) { txt = "ligado, sem Wi-Fi"; col = T.warn; }
-            else { txt = "desligado"; col = T.textDim; }
-            UI.text(txt, r.x, r.y + 22,
-                    { role: "caption", color: col, bg: r.bg, w: r.w - 56, lines: 1 });
-            if (SUP) {
-                var on = !!st.webServer;
-                if (UI.toggle(r.x + r.w - 46, r.y + 12, on) !== on) setServer(!on);
-            }
+            var active = SUP && st.webServer;
+            var label = !SUP ? "Indisponível" : !active ? "Desligado" :
+                        st.connected ? "Ativo na porta 80" : "Ativo sem Wi-Fi";
+            var y = r.y + (r.h - body - cap - 3) / 2;
+            UI.text("Servidor web", r.x, y, { w: r.w - 50 });
+            UI.text(label, r.x, y + body + 3,
+                    { role: "caption", color: active && st.connected ? T.ok : T.textDim, w: r.w - 50 });
+            if (SUP && UI.toggle(r.x + r.w - 46, r.y + (r.h - 24) / 2, !!active) !== !!active)
+                setServer(!active);
         }
     });
 }
 
 function acessoCard(c) {
-    A.style.card(L.x, 120, L.w, 104, {
-        full: c.full, elev: 1, grad: true,
+    A.style.card(L.x, accessY, L.w, accessH, { full: c.full, pad: 7,
         draw: function (r) {
-            UI.text("Abra no navegador", r.x, r.y,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            UI.text("http://" + (st.ip || "aguardando IP"), r.x, r.y + 18,
-                    { role: "title", color: T.accent, bg: r.bg, w: r.w, lines: 1 });
-            A.style.divider(r.x, r.y + 46, r.w);
-            UI.text("login", r.x, r.y + 54,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: 60, lines: 1 });
-            UI.text(String(auth.user || ""), r.x + r.w, r.y + 54,
-                    { role: "caption", align: "right", color: T.text, bg: r.bg, w: r.w - 60, lines: 1 });
-            UI.text("senha", r.x, r.y + 72,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: 60, lines: 1 });
-            UI.text(String(auth.pass || ""), r.x + r.w, r.y + 72,
-                    { role: "caption", align: "right", color: T.text, bg: r.bg, w: r.w - 60, lines: 1 });
+            var url = st.ip ? "http://" + st.ip : "Aguardando IP";
+            var role = UI.measure(url, "title") <= r.w ? "title" : "caption";
+            var y = r.y + (r.h - UI.lineHeight(role) - cap - 36) / 2;
+            y += UI.text(url, r.x, y, { role: role, color: T.accent, w: r.w }) + 4;
+            UI.text("Login", r.x, y, { role: "caption", color: T.textDim });
+            UI.text(String(auth.user || ""), r.x + r.w, y,
+                    { role: "caption", align: "right", w: r.w - 42 });
+            y += cap + 4;
+            if (UI.button(reveal ? String(auth.pass || "Sem senha") : "Mostrar senha",
+                          r.x, y, r.w, 28, { style: "ghost", role: "caption" })) {
+                reveal = !reveal;
+                UI.invalidate();
+            }
         }
     });
 }
 
 function avisoCard(c, titulo, msg, cor) {
-    A.style.card(L.x, 120, L.w, 88, {
-        full: c.full, elev: 1, grad: true,
+    A.style.card(L.x, accessY, L.w, accessH, { full: c.full, pad: 7,
         draw: function (r) {
-            UI.text(titulo, L.cx, r.y + 4,
-                    { role: "title", align: "center", color: cor, bg: r.bg, w: r.w, lines: 1 });
-            UI.text(msg, L.cx, r.y + 36,
-                    { role: "caption", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 3 });
+            var role = UI.measure(titulo, "title") <= r.w ? "title" : "body";
+            var h = UI.lineHeight(role) + 5 + UI.measureWrap(msg, r.w, "caption");
+            var y = r.y + Math.max(0, (r.h - h) / 2);
+            var cx = r.x + r.w / 2;
+            y += UI.text(titulo, cx, y, { role: role, align: "center", color: cor, w: r.w }) + 5;
+            UI.text(msg, cx, y, { role: "caption", align: "center", color: T.textDim, w: r.w, lines: 3 });
         }
     });
 }
 
-function storageCard(c, y, h) {
-    A.style.card(L.x, y, L.w, h, {
-        full: c.full, elev: 1, grad: true,
+function disk(r, y, label, free, total, empty) {
+    UI.text(label, r.x, y, { role: "caption", color: T.text });
+    UI.text(total ? kb(free) + " livres" : empty, r.x + r.w, y,
+            { role: "caption", align: "right", color: T.textDim, w: r.w - 62 });
+    UI.progress(r.x, y + cap + 3, r.w, 5, total ? Math.round((total - free) * 100 / total) : 0);
+}
+
+function storageCard(c) {
+    A.style.card(L.x, diskY, L.w, diskH, { full: c.full, pad: 7,
         draw: function (r) {
-            UI.text("Armazenamento", r.x, r.y,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            UI.text("Interno", r.x, r.y + 18, { color: T.text, bg: r.bg, w: 80, lines: 1 });
-            UI.text((locTot ? kb(loc) + " livres" : "sem dados"),
-                    r.x + r.w, r.y + 18,
-                    { role: "caption", align: "right", color: T.textDim, bg: r.bg,
-                      w: r.w - 70, lines: 1 });
-            UI.progress(r.x, r.y + 34, r.w, 5, locTot ? Math.round((locTot - loc) * 100 / locTot) : 0);
-            UI.text("Cartão SD", r.x, r.y + 44, { color: T.text, bg: r.bg, w: 90, lines: 1 });
-            UI.text(temSd ? kb(sd) + " livres" : "sem cartão",
-                    r.x + r.w, r.y + 44,
-                    { role: "caption", align: "right", color: T.textDim,
-                      bg: r.bg, w: r.w - 80, lines: 1 });
+            UI.text("Armazenamento", r.x, r.y, { role: "caption", color: T.accent });
+            disk(r, r.y + cap + 5, "Interno", loc, locTot, "sem dados");
+            disk(r, r.y + r.h - cap - 8, "Cartão SD", sd, temSd ? sdTot : 0, "sem cartão");
         }
     });
 }
@@ -152,22 +156,22 @@ A.run({
         }
         if (A.every(2000, "ds")) lerEspaco();
 
-        A.header("Servidor web");
+        if (A.header("Servidor web")) return A.BACK;
         statusCard(c);
 
-        var on = SUP && st.webServer && st.connected;
+
         if (!SUP) {
             avisoCard(c, "Recurso indisponível",
-                      "Firmware sem servidor web. Use o cartão SD ou o celerctl para transferir arquivos.", T.warn);
+                      "Transfira arquivos pelo cartão SD ou celerctl.", T.warn);
         } else if (!st.connected) {
             avisoCard(c, "Wi-Fi desconectado",
-                      "Conecte o aparelho a uma rede para abrir o gerenciador web no navegador.", T.warn);
+                      "Conecte o aparelho ao Wi-Fi para acessar os arquivos.", T.warn);
         } else if (!st.webServer) {
             avisoCard(c, "Servidor desligado",
-                      "Ligue para acessar arquivos e enviar uploads pelo navegador.", T.warn);
+                      "Ligue o servidor para acessar os arquivos no navegador.", T.warn);
         } else {
             acessoCard(c);
         }
-        storageCard(c, on ? 232 : 216, 76);
+        storageCard(c);
     }
 }, "main", { fps: 10 });

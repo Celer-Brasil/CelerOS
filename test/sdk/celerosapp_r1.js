@@ -290,6 +290,15 @@ module.exports = function (check) {
           abriu === true && linhaOk === true && c.A.input.poll() === null &&
           c.A.input.top() > 0 && typeof c.A.input.text() === 'string', '');
 
+    var entrada = fresh(['input']), digitado = '0123456789'.repeat(24);
+    var medicoes = 0, visivel = '', inicio = 0;
+    entrada.env.System.keypadText = function () { return digitado; };
+    entrada.env.UI.measure = function (str) { medicoes++; return str.length * 6; };
+    entrada.env.UI.text = function (str, x) { visivel = str; inicio = x; };
+    entrada.A.input.line('Comando', { x: 24, w: 192 });
+    check('input: cauda e cursor cabem na area segura com busca limitada',
+          inicio === 36 && visivel.slice(0, -1) === digitado.slice(-27) && medicoes <= 10);
+
     // ================================================================ form
     c = fresh(['form']);
     var gets = { on: false, opt: 0 };

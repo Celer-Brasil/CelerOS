@@ -4,8 +4,8 @@
 // custom da API 6. Card de informacoes do aparelho e faixa de sistema com
 // chips (+ e Limpar). Toque no X (canto sup. direito) para sair.
 //
-// 2.0.0 — visual do CelerKit: tokens do A.style (cards/divisores/icone),
-// areas estaticas no A.custom com assinatura (barras, rampa, card do
+// 2.0.0 — visual do CelerKit: tokens do A.style,
+// areas estaticas desenhadas na abertura e ao limpar (barras, rampa, card do
 // aparelho e instrucao) e o rastro dos dedos desenhado direto no vidro a
 // cada quadro. UMA leitura de toque por frame: System.getTouches (indice 0 =
 // primario) e, em firmware sem multitoque, System.getTouch. A cor de cada
@@ -18,21 +18,27 @@
 
 var A = require("celeros.app");
 require("celeros.app.style");
-require("celeros.app.icons");
+require("celeros.app.layout");
 A.init();
 
 var T = A.style.T;
-var L = A.style.content();          // margem segura do vidro (redondo encolhe)
+var L = A.layout.bounds({ top: 26 });
 var LX = L.x, LW = L.w;
 var W = System.screenWidth();
-var H = System.screenHeight();
+var line = System.fontHeight(1) + 2;
+var infoH = 5 * line + 12;
+var statsH = 4 * line + 12;
+var statsY = L.y + L.h - statsH;
+var barsH = Math.max(40, Math.floor((statsY - L.y - infoH) * 0.34));
+var infoY = L.y + barsH + 4;
+var drawY = infoY + infoH + 5;
+var drawH = statsY - drawY - 5;
 
 if (typeof System.keepAwake === "function") {
     try { System.keepAwake(300000); } catch (e0) {}
 }
 
 var multi = typeof System.getTouches === "function";   // API 43
-var CUSTOM = !!(A.custom && A.custom.call);            // kit antigo: desenha direto
 
 var touches = 0;
 var samples = 0;
@@ -71,73 +77,68 @@ function dist2(a, b) {
     return Math.sqrt(dx * dx + dy * dy);
 }
 
-// ---- areas estaticas (A.custom com assinatura; desenham 1x) ----------------
+// ---- areas estaticas ----------------
 function drawBars() {
-    // Barras verticais no topo: R | G | B | branco (confere ordem e niveis).
-    // Cor fixa e o alvo do teste de display — nao e tema.
-    System.fillRect(0, 26, W / 4, 54, System.color(255, 0, 0));
-    System.fillRect(W / 4, 26, W / 4, 54, System.color(0, 255, 0));
-    System.fillRect((2 * W) / 4, 26, W / 4, 54, System.color(0, 0, 255));
-    System.fillRect((3 * W) / 4, 26, W - (3 * W) / 4, 54, BLANCO);
-    // Rampa de cinza em 16 niveis (2 linhas de 8): confere banding/quantizacao
+    // As faixas de calibracao cobrem o vidro de ponta a ponta.
+    var colors = [System.color(255, 0, 0), System.color(0, 255, 0), System.color(0, 0, 255), BLANCO];
+    var grayH = Math.floor(barsH / 6), rgbH = barsH - 2 * grayH - 2;
+    for (var i = 0; i < colors.length; i++)
+        System.fillRect(i * W / 4, L.y, W / 4, rgbH, colors[i]);
     for (var g = 0; g < 16; g++) {
-        var v = Math.round((g * 255) / 15);
-        System.fillRect((g % 8) * (W / 8), 84 + Math.floor(g / 8) * 12,
-                        W / 8, 12, System.color(v, v, v));
+        var v = g * 17;
+        System.fillRect((g % 8) * W / 8, L.y + rgbH + 2 + Math.floor(g / 8) * grayH,
+                        W / 8, grayH, System.color(v, v, v));
     }
-    A.style.divider(0, 110, W, { color: T.stroke });
 }
 
 function drawInstr() {
-    System.setTextColor(T.text);
-    System.drawString("arraste na área abaixo", LX, 184, 2);
+    System.drawRoundRect(LX, drawY, LW, drawH, 9, T.stroke);
     System.setTextColor(T.textDim);
-    System.drawString(multi ? "cada dedo numa cor · pressão e dist." :
-                      "um dedo por vez (firmware antigo)", LX, 204, 1);
+    var hint = multi ? "Arraste com um ou mais dedos" : "Arraste um dedo";
+    if (System.textWidth(hint, 1) > LW - 12) hint = "Arraste aqui";
+    System.drawString(hint, LX + (LW - System.textWidth(hint, 1)) / 2,
+                      drawY + (drawH - line) / 2, 1);
 }
 
 function drawInfo() {
-    System.fillRoundRect(LX, 114, LW, 62, 10, T.card);
-    System.drawRoundRect(LX, 114, LW, 62, 10, T.stroke);
-    A.style.icon("info", LX + 8, 122, 16, { color: T.accent });
-    System.setTextColor(T.textDim);
-    System.drawString("dispositivo", LX + 30, 124, 1);
+    System.fillRoundRect(LX, infoY, LW, infoH, 10, T.card);
+    System.setTextColor(T.accent);
+    System.drawString("Dispositivo", LX + 8, infoY + 6, 1);
     var inf = info();
     System.setTextColor(T.text);
-    for (var i = 0; i < inf.length && i < 4; i++) {
-        System.drawString(inf[i], LX + 8, 138 + i * 10, 1);
+    for (var i = 0; i < inf.length; i++) {
+        var value = String(inf[i] || "");
+        if (System.textWidth(value, 1) > LW - 16 && value.indexOf("  PSRAM") > 0)
+            value = value.replace(/\/[^ ]+  PSRAM/, " · PSRAM");
+        if (System.textWidth(value, 1) > LW - 16) {
+            while (value && System.textWidth(value + "...", 1) > LW - 16) value = value.slice(0, -1);
+            value += "...";
+        }
+        System.drawString(value, LX + 8, infoY + 6 + (i + 1) * line, 1);
     }
 }
 
 var needStatic = true;
-var gen = 0;          // limpar incrementa: forca repintar as areas estaticas
 function paintStatic() {
-    if (CUSTOM) {
-        A.custom("bars", 0, 26, W, 86, "bars" + gen, drawBars, { bg: T.bg, clear: true });
-        A.custom("instr", 0, 180, W, 36, "instr" + gen, drawInstr, { bg: T.bg, clear: true });
-        A.custom("info", LX, 114, LW, 62, "dev" + gen, drawInfo, { bg: T.bg, clear: true });
-    } else {
-        drawBars(); drawInstr(); drawInfo();
-    }
+    drawBars();
+    drawInfo();
+    drawInstr();
 }
 
-// ---- painel de estatisticas vivas (redesenhado quando algo muda) ------------
+function statLine(index, label, value) {
+    var y = statsY + 7 + index * line;
+    if (System.textWidth(label + " " + value, 1) > LW - 14) value = value.replace(/ /g, "");
+    System.setTextColor(T.textDim);
+    System.drawString(label, LX + 7, y, 1);
+    System.setTextColor(index ? T.text : T.accent);
+    System.drawString(value, LX + LW - 7 - System.textWidth(value, 1), y, 1);
+}
 function drawStats() {
-    System.fillRect(0, H - 44, W, 44, T.bg);
-    System.setTextColor(T.accent);
-    System.drawString("x " + lastPt.x + "  y " + lastPt.y, LX, H - 42, 2);
-    if (pinchD > 0) {
-        System.setTextColor(T.text);
-        System.drawString("dist " + Math.round(pinchD) + "px", W - 88, H - 40, 1);
-    }
-    System.setTextColor(T.textDim);
-    var range = "x " + (minX === 9999 ? "-" : minX + "-" + maxX) +
-                "  y " + (minY === 9999 ? "-" : minY + "-" + maxY);
-    System.drawString(range, LX, H - 24, 1);
-    System.drawString("pressão " + (pressao > 0 ? pressao : "-"), W - 78, H - 24, 1);
-    System.setTextColor(T.textDim);
-    System.drawString("dedos " + dedos + " · rec " + maxDedos, LX, H - 12, 1);
-    System.drawString(rate + " amostras/s", W - 86, H - 12, 1);
+    System.fillRoundRect(LX, statsY, LW, statsH, 9, T.card);
+    statLine(0, "Posição", "x " + lastPt.x + "  y " + lastPt.y);
+    statLine(1, "Faixa", maxX < 0 ? "-" : "x " + minX + "-" + maxX + "  y " + minY + "-" + maxY);
+    statLine(2, "Pressão " + (pressao || "-"), pinchD ? Math.round(pinchD) + " px" : "Distância -");
+    statLine(3, "Dedos " + dedos + " / " + maxDedos, rate + " amostras/s");
 }
 
 function marcar(p) {
@@ -199,6 +200,7 @@ while (true) {
         pressao = 0;
     } else {
         delete ativo[0];
+        delete trail[0];
         pressao = 0;
     }
     if (prim) { lastPt.x = prim.x; lastPt.y = prim.y; redraw = true; }
@@ -233,7 +235,9 @@ while (true) {
         pinchD = 0;
         pressao = 0;
         System.fillScreen(T.bg);
-        gen++;
+        samples = rate = dedos = prevDedos = 0;
+        rateWin = now;
+        lastPt = { x: 0, y: 0 };
         needStatic = true;
         System.topbarText(fmtBar());
         redraw = true;

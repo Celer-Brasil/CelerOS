@@ -20,7 +20,7 @@ declare namespace A {
         /** frame total apaga o teclado: redesenha (chame apos UI.begin) */
         redraw(full: boolean): void;
         /** a linha de digitacao: card + caret + cauda + placeholder */
-        line(placeholder?: string): void;
+        line(placeholder?: string, area?: { x: number; w: number }): void;
         chips(labels: string[]): void;
         chip(): string | null;
         close(): void;

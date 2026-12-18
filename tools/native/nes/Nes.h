@@ -47,8 +47,8 @@ class Nes
 public:
     ~Nes();
 
-    // O objeto inteiro (~21 KB: RAM do 6502, VRAM/OAM/scanline da PPU, bloco
-    // de 8 linhas, APU) e o estado QUENTE do emulador: o Anemoia o tinha como
+    // O objeto inteiro (RAM do 6502, VRAM/OAM/scanline da PPU,
+    // bloco RGB565, APU) e o estado QUENTE do emulador: o Anemoia o tinha como
     // `static Nes nes` na DRAM. Um `new` comum cai na PSRAM (limiar de 1 KB
     // do malloc), onde cada acesso disputa o barramento com o DMA do painel
     // RGB — a emulacao ficava 2x mais lenta. Vai para a RAM interna; PSRAM
@@ -66,17 +66,16 @@ public:
     bool loaded() const { return cart != nullptr && cart->isValid() && cpu.bus.cart != nullptr; }
 
     // Framebuffer 256x240 RGB565 proprio, alocado aqui (PSRAM no device).
-    // Caminho do host/fallback: instala um sink interno que copia os blocos
-    // de 8 linhas do PPU para este buffer (o teste e o emulador local leem
+    // Caminho do host/fallback: instala um sink interno que copia as linhas
+    // da PPU para este buffer (o teste e o emulador local leem
     // framebuffer()).
     bool openScreen();
     void closeScreen();
     const uint16_t* framebuffer() const { return fb; }
 
-    // Sink dos blocos de 8 scanlines (o Anemoia empurrava por DMA no TFT; o
-    // binding entrega ao pushImage do LovyanGFX). Substitui o alvo de
-    // openScreen quando o app desenha no vidro.
+    // Saidas exclusivas: blocos RGB565 ou indices para o video direto.
     void setChunkSink(Ppu2C02::ChunkSink cb, void* ctx) { cpu.bus.ppu.setChunkSink(cb, ctx); }
+    void setIndexedSink(Ppu2C02::IndexedSink cb) { cpu.bus.ppu.setIndexedSink(cb); }
     // Byte order da paleta: true = tabelas _swap (o caminho pushImage do OS
     // copia os valores como vierem para o framebuffer swapped do painel).
     void setByteSwap(bool on) { cpu.bus.ppu.setPaletteByteSwap(on); }

@@ -31,7 +31,12 @@ IRAM_ATTR void Cpu6502::OAM_DMA(uint8_t page)
 {
     PROFILE_SCOPE(PROF_CPU_OAM_DMA);
     OAM_DMA_page = page << 8;
-    for (int i = 0; i < 256; i++) bus.ppu.ptr_sprite[i] = read((OAM_DMA_page) | i);
+    // Pagina direta: a tabela ja resolve os espelhos de RAM. Preserva
+    // leituras individuais de registradores e paginas com handler.
+    if (const uint8_t* src = bus.read_pages[page])
+        memcpy(bus.ppu.ptr_sprite, src, 256);
+    else
+        for (int i = 0; i < 256; i++) bus.ppu.ptr_sprite[i] = read(OAM_DMA_page | i);
 
     cycles += 512;
 }
@@ -39,18 +44,21 @@ IRAM_ATTR void Cpu6502::OAM_DMA(uint8_t page)
 IRAM_ATTR void Cpu6502::clock(int i)
 {
     PROFILE_SCOPE(PROF_CPU_CLOCK);
+    // So o mapper 69 gera IRQ por ciclo de CPU. Nos demais, a cauda
+    // de uma instrucao ou DMA pode consumir a fatia em uma passada.
+    while (cycles > 0 && i > 0)
+    {
+        const int step = bus.cart->getMapperId() == 69 ? 1 : (cycles < i ? cycles : i);
+        cycles -= step;
+        i -= step;
+        bus.cart->cpuCycle(step);
+        apuCycles(step);
+    }
+
     uint8_t opcode = 0x00;
     uint8_t additional_cycle1, additional_cycle2;
     for (int remaining_cycles = i; remaining_cycles > 0; remaining_cycles--)
     {
-        if (cycles > 0)
-        {
-            cycles--;
-            bus.cart->cpuCycle(1);
-            apuCycles(1);
-            continue;
-        }
-
         opcode = read(PC++);
         cycles = instr_cycles[opcode];
         switch (opcode)
@@ -135,7 +143,21 @@ IRAM_ATTR void Cpu6502::clock(int i)
         case 0x49: EXECUTE(IMM, Instr_EOR); break;
         case 0x4A: EXECUTE(IMP, Instr_LSR); break;
         case 0x4B: EXECUTE(IMP, Instr_XXX); break;
-        case 0x4C: EXECUTE(ABS, Instr_JMP); break;
+        case 0x4C: {
+            const uint16_t origin = PC - 1;
+            EXECUTE(ABS, Instr_JMP);
+            // JMP para si na ROM aguarda interrupcao. Sem IRQ por ciclo
+            // so ha evento na proxima fatia. Preserva a fase do JMP de
+            // tres ciclos mesmo se a fatia terminar no meio da instrucao.
+            if (PC == origin && PC >= 0x8000 && PC <= 0xFFFD && bus.cart->getMapperId() != 69)
+            {
+                addrmode_implied = false;
+                cycles = (3 - remaining_cycles % 3) % 3;
+                apuCycles(remaining_cycles);
+                return;
+            }
+            break;
+        }
         case 0x4D: EXECUTE(ABS, Instr_EOR); break;
         case 0x4E: EXECUTE(ABS, Instr_LSR); break;
         case 0x4F: EXECUTE(IMP, Instr_XXX); break;
@@ -352,7 +374,7 @@ IRAM_ATTR void Cpu6502::clock(int i)
 IRAM_ATTR void Cpu6502::clockFrame(bool render)
 {
     PROFILE_SCOPE(PROF_BUS_CLOCK);
-    // 1 frame == 341 dots * 261 scanlines
+    // NTSC: 341 dots x 262 linhas / 3 = 29780,67 ciclos por quadro.
     // Visible scanlines 0-239
 
     // Rendering 3 scanlines at a time because 1 CPU clock == 3 PPU clocks
@@ -384,14 +406,20 @@ IRAM_ATTR void Cpu6502::clockFrame(bool render)
     clock(113);
     apuSync();
 
-    // Scanline 241-261
+    // VBlank nas linhas 241..260. Com a linha 261 abaixo, o quadro
+    // arredonda para 29781 ciclos. Os 2501 antigos contavam 22 linhas.
     bus.ppu.setVBlank();
-    clock(2501);
+    clock(2274);
     apuSync();
 
     bus.ppu.clearVBlank();
     clock(114);
     apuSync();
+#if defined(CELER_HOST_TEST) || defined(NES_BLOB)
+    // O app usa a duracao do PCM como relogio. Entrega tambem o fim do
+    // bloco para nunca alternar esperas de 640 e 768 amostras.
+    apu.flushAudio();
+#endif
 }
 
 void Cpu6502::reset()

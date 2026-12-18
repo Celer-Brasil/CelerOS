@@ -2530,6 +2530,38 @@ function runInline(src, env) {
           [drawn, maxGap]);
 })();
 
+// O limite de altura do Anemoia so existe no painel grande do S31.
+(function() {
+    var source = fs.readFileSync(path.join(ROOT, 'hub_apps/Anemoia/main.js'), 'utf8');
+    var cfg, saved = {}, calls = [];
+    var api = { ctl: function(cmd, arg) { calls.push([cmd, arg]); } };
+    function boot(s31, height) {
+        require('vm').runInNewContext(source, {
+            Storage: {
+                get: function(k) { return saved[k]; },
+                set: function(k, v) { saved[k] = v; }
+            },
+            System: { screenHeight: function() { return height; } },
+            require: function() { return { run: function(c) { cfg = c; } }; }
+        });
+        cfg.scratchKB(40976, s31);
+        cfg.coreReady(api);
+    }
+    boot(false, 600);
+    check('S3 mantem a escala original', !calls.length && !cfg.menuExtra(api).length);
+    boot(true, 480);
+    check('painel menor mantem a escala original', !calls.length && !cfg.menuExtra(api).length);
+    boot(true, 600);
+    function change() { cfg.menuExtra(api)[0].action(api); }
+    change();
+    change();
+    boot(true, 600);
+    change();
+    change();
+    check('S31 alterna alturas e restaura a opcao maxima ao reabrir',
+          JSON.stringify(calls) === '[[20,360],[20,480],[20,0],[20,0],[20,240],[20,360]]', calls);
+})();
+
 // --- Physics Drop (hub_apps): verlet nativo (API 31) no stub ---------------
 // A bateria vive no proprio app (hub_apps/Physics Drop/test.js, a mesma do
 // `celer.js test`): o caminho NATIVO do P.verletFast (feature-detect acha o

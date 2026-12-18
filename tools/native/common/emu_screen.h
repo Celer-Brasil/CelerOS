@@ -99,6 +99,12 @@ public:
         // fora desde o ultimo quadro (flags bit1, do firmware): tudo de novo
         if ((scr->flags & 2) || (scr->flags & 1) != lastTarget_) force_ = true;
         lastTarget_ = scr->flags & 1;
+        // As linhas do jogo so escrevem o centro. Zera as laterais uma
+        // vez por quadro, inclusive depois de uma troca de geometria.
+        if (scaleW_ < tgtW_) {
+            memset(lineBase_, 0, gx_ * 2);
+            memset(lineBase_ + gx_ + scaleW_, 0, (tgtW_ - gx_ - scaleW_) * 2);
+        }
         scr_ = scr;
         return true;
     }
@@ -125,16 +131,28 @@ public:
             if (!force_ && hsh == rowHash_[sy]) right = 0;
             rowHash_[sy] = hsh;
         }
-        bool built = false;
-        for (int y = gy_ + y0_[sy], ye = gy_ + y0_[sy + 1]; y < ye; y++) {
-            const uint32_t sig = stampSig(y);
-            if (left == right && sig == rowSig_[y]) continue;
-            if (!built) {
-                buildScaled(src);
-                built = true;
-            }
-            emit(y, sig, lineBase_, col_[left], col_[right]);
+        composeRow(sy, left, right, [&] { buildScaled(src); });
+    }
+
+    // NES: indices de 6 bits, paleta determinada pela enfase da linha.
+    // Testa a mudanca ANTES da conversao e do aumento. O scroll fino
+    // pode deixar a origem desalinhada para loads de 32 bits no Xtensa.
+    void rowIndexed(int sy, const uint8_t* src, const uint16_t* pal, int emphasis)
+    {
+        if (scr_ == nullptr || sy < 0 || sy >= srcH_) return;
+        using Word [[gnu::may_alias]] = uint32_t;
+        uint32_t hash = (2166136261u ^ (uint32_t)emphasis) * 16777619u;
+        const uint8_t* p = src;
+        const uint8_t* end = src + srcW_;
+        while (p < end && ((uintptr_t)p & 3u)) hash = (hash ^ *p++) * 16777619u;
+        while (end - p >= 4) {
+            hash = (hash ^ *(const Word*)p) * 16777619u;
+            p += 4;
         }
+        while (p < end) hash = (hash ^ *p++) * 16777619u;
+        const bool same = !force_ && rowHash_[sy] == hash;
+        rowHash_[sy] = hash;
+        composeRow(sy, 0, same ? 0 : srcW_, [&] { buildIndexed(src, pal); });
     }
 
     // Fim do quadro: faixas fora do quadro escalado (preto + carimbos).
@@ -151,6 +169,7 @@ public:
             memset(lineBase_, 0, (size_t)tgtW_ * 2);
             emit(y, sig, lineBase_, 0, tgtW_);
         }
+        stampsChanged_ = false;
         force_ = false;
         scr_ = nullptr;
     }
@@ -210,6 +229,7 @@ public:
         }
         idx[h] = nr;
         Stamp& st = stamps_[id];
+        if (st.w) force_ = true;
         st.off = base;
         st.w = (uint16_t)w;
         st.h = (uint16_t)h;
@@ -224,13 +244,17 @@ public:
         const int slot = arg & 15, id = (arg >> 4) & 63;
         if (slot >= kMaxSlots) return false;
         if (id >= kMaxStamps || stamps_[id].w == 0) {
+            if (slots_[slot].id >= 0) stampsChanged_ = true;
             slots_[slot].id = -1;
             return true;
         }
-        slots_[slot].id = (int8_t)id;
         const int x = ((arg >> 10) & 1023) | ((arg >> 20) & 1024);
-        slots_[slot].x = (int16_t)(x - 256);
-        slots_[slot].y = (int16_t)(((arg >> 20) & 1023) - 256);
+        const int y = (arg >> 20) & 1023;
+        Slot& sl = slots_[slot];
+        if (sl.id != id || sl.x != x - 256 || sl.y != y - 256) stampsChanged_ = true;
+        sl.id = (int8_t)id;
+        sl.x = (int16_t)(x - 256);
+        sl.y = (int16_t)(y - 256);
         return true;
     }
 
@@ -238,6 +262,7 @@ public:
     {
         for (int k = 0; k < kMaxSlots; k++) slots_[k].id = -1;
         for (int i = 0; i < kMaxStamps; i++) stamps_[i].w = stamps_[i].h = 0;
+        force_ = true;
         stampTop_ = 0;
     }
 
@@ -305,6 +330,7 @@ private:
     // assinatura dos carimbos que cobrem a linha y do alvo (0 = nenhum)
     uint32_t stampSig(int y) const
     {
+        if (!force_ && !stampsChanged_) return rowSig_[y];
         uint32_t sig = 0;
         for (int k = 0; k < kMaxSlots; k++) {
             const Slot& sl = slots_[k];
@@ -314,6 +340,60 @@ private:
             sig |= 1u;  // linha com carimbo nunca tem assinatura 0
         }
         return sig;
+    }
+
+    template<class Build>
+    void composeRow(int sy, int left, int right, Build build)
+    {
+        if (left == right && !stampsChanged_) return;
+        bool built = false;
+        for (int y = gy_ + y0_[sy], ye = gy_ + y0_[sy + 1]; y < ye; y++) {
+            const uint32_t sig = stampSig(y);
+            if (left == right && sig == rowSig_[y]) continue;
+            if (!built) {
+                build();
+                built = true;
+            }
+            emit(y, sig, lineBase_, col_[left], col_[right]);
+        }
+    }
+
+    // Mesmos limites floor(sx * largura / 256) de col_, por grupos
+    // inteiros nas escalas comuns. Uma leitura de paleta por pixel NES.
+    void buildIndexed(const uint8_t* src, const uint16_t* pal)
+    {
+        uint16_t* d = lineBase_ + gx_;
+        if (scaleW_ == srcW_) {
+            for (int i = 0; i < srcW_; i++) d[i] = pal[src[i] & 63];
+        } else if (srcW_ == 256 && scaleW_ == 384) {
+            for (int i = 0; i < 256; i += 2, d += 3) {
+                d[0] = pal[src[i] & 63];
+                d[1] = d[2] = pal[src[i + 1] & 63];
+            }
+        } else if (scaleW_ == srcW_ * 2) {
+            for (int i = 0; i < srcW_; i++, d += 2)
+                d[0] = d[1] = pal[src[i] & 63];
+        } else if (srcW_ == 256 && scaleW_ == 480) {
+            for (int i = 0; i < 256; i += 8, d += 15) {
+                d[0] = pal[src[i] & 63];
+                for (int j = 1; j < 8; j++)
+                    d[2*j - 1] = d[2*j] = pal[src[i+j] & 63];
+            }
+        } else if (srcW_ == 256 && scaleW_ == 640) {
+            for (int i = 0; i < 256; i += 2, d += 5) {
+                d[0] = d[1] = pal[src[i] & 63];
+                d[2] = d[3] = d[4] = pal[src[i+1] & 63];
+            }
+        } else if (scaleW_ == srcW_ * 4) {
+            for (int i = 0; i < srcW_; i++, d += 4)
+                d[0] = d[1] = d[2] = d[3] = pal[src[i] & 63];
+        } else {
+            int x = gx_;
+            for (int i = 0; i < srcW_; i++) {
+                const uint16_t px = pal[src[i] & 63];
+                while (x < col_[i+1]) lineBase_[x++] = px;
+            }
+        }
     }
 
     void buildScaled(const uint16_t* src)
@@ -332,35 +412,34 @@ private:
     // linha y pronta (base) + carimbos -> alvo
     void emit(int y, uint32_t sig, const uint16_t* base, int left, int right)
     {
+        // GDMA recebe a linha inteira. Na copia parcial inclui as faixas
+        // apenas ao trocar de alvo, mudar o carimbo ou invalidar o painel.
+        const NativeScreen* scr = scr_;
+        if (scr->put || force_ || rowSig_[y] != sig) { left = 0; right = tgtW_; }
+        left &= ~1;
+        rowSig_[y] = sig;
         const uint16_t* out = base;
         if (sig != 0) {
-            memcpy(lineMix_, base, (size_t)tgtW_ * 2);
+            memcpy(lineMix_ + left, base + left, (size_t)(right - left) * 2);
             for (int k = 0; k < kMaxSlots; k++) {
                 const Slot& sl = slots_[k];
                 if (sl.id < 0) continue;
                 const Stamp& st = stamps_[sl.id];
                 const int ry = y - sl.y;
-                if (ry < 0 || ry >= st.h) continue;
+                if (ry < 0 || ry >= st.h || sl.x >= right || sl.x + st.w <= left) continue;
                 const uint32_t* idx = (const uint32_t*)(scratch_ + st.off);
                 const Run* runs = (const Run*)(scratch_ + st.off + 4u * (st.h + 1u));
                 for (uint32_t r = idx[ry], re = idx[ry + 1]; r < re; r++) {
                     int x0 = sl.x + runs[r].x, x1 = x0 + runs[r].len;
-                    if (x0 < 0) x0 = 0;
-                    if (x1 > tgtW_) x1 = tgtW_;
+                    if (x0 < left) x0 = left;
+                    if (x1 > right) x1 = right;
                     if (x0 < x1) blendRun(lineMix_ + x0, runs[r].v, x1 - x0);
                 }
             }
             out = lineMix_;
         }
-        // No painel largo as faixas laterais custam ate 384 px por linha.
-        // Se o overlay nao mudou, so a area do jogo precisa sair de novo.
-        if (force_ || rowSig_[y] != sig) { left = 0; right = tgtW_; }
-        rowSig_[y] = sig;
-        const NativeScreen* scr = scr_;
         if (scr->put != nullptr) scr->put(scr->putCtx, y, out);
         else {
-            // Pares de pixels preservam o caminho de memcpy por palavra.
-            left &= ~1;
             memcpy(scr->px + (size_t)y * scr->stride + left, out + left,
                    (size_t)(right - left) * 2);
         }
@@ -377,7 +456,7 @@ private:
     // init(), chamado no INIT antes de qualquer uso.
     int tgtW_ = 0, tgtH_ = 0, gx_ = 0, gy_ = 0;
     int lastTarget_ = 0;
-    bool force_ = false;
+    bool force_ = false, stampsChanged_ = false;
     const NativeScreen* scr_ = nullptr;
     uint16_t y0_[kMaxSrcH + 1] = {0};
     uint32_t rowHash_[kMaxSrcH] = {0};

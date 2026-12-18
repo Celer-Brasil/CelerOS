@@ -9,16 +9,27 @@
 // Este arquivo e so o adapter do console: bits do controle, geometria e
 // layout da scratch.
 //
-// O quadro 256x240 escala para a largura do vidro (480x450 no 4848) e fica
-// centrado na vertical. Os slots continuam em <appData>/<rom>.s0..s2 (mesmo
+// O quadro 256x240 fica centralizado (480x450 no 4848, 384x360 no S31
+// por padrao). Os slots continuam em <appData>/<rom>.s0..s2 (mesmo
 // nome da casca propria de antes: saves antigos seguem valendo).
 //
 // O app nao vem com jogos.
 
+// No painel largo, a copia de 640x600 para a PSRAM concorre com o LCD.
+// Limite apenas no video direto. O overlay continua no vidro inteiro.
+var largePanel = false;
+var heightLimit = 360;
+if (typeof Storage !== "undefined") {
+    var savedLimit = Storage.get("nesHeight");
+    if (savedLimit === "0" || savedLimit === "240" || savedLimit === "480")
+        heightLimit = Number(savedLimit);
+}
+
 require("celeros.emu").run({
     title: "Anemoia",
     coreFile: "nes_core.bin",
-    scratchKB: function (romBytes) {
+    scratchKB: function (romBytes, s31) {
+        largePanel = s31 && System.screenHeight() >= 600;
         // ~1,3 MB fixos do core (PCM/FB/escalado/estado/arena/carimbos) + a
         // ROM no fim; o INIT diz quanto de ROM cabe
         return 1340 + Math.ceil((romBytes || 1048576) / 1024);
@@ -35,5 +46,20 @@ require("celeros.emu").run({
     stateExt: ".s",
     audioDefault: true,
     syncPcm: true,
+    coreReady: function (api) {
+        if (largePanel) api.ctl(20, heightLimit);
+    },
+    menuExtra: function (api) {
+        if (!largePanel) return [];
+        return [{
+            label: "Altura do jogo: " + (heightLimit ? heightLimit + " px" : "máxima"),
+            action: function () {
+                heightLimit = heightLimit === 360 ? 480 : heightLimit === 480 ? 0 :
+                              heightLimit === 0 ? 240 : 360;
+                api.ctl(20, heightLimit);
+                if (typeof Storage !== "undefined") Storage.set("nesHeight", String(heightLimit));
+            },
+        }];
+    },
     errorHint: "nao e iNES, grande demais ou mapper fora da lista: 0/1/2/3/4/69",
 });

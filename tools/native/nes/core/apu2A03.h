@@ -33,12 +33,13 @@ public:
     // clock(), com os timers dos canais saltando ate o proximo evento
     void clockN(int n);
 
-    // Sink das amostras (chamado a cada buffer de 128): PCM16 mono LE.
+    // PCM16 mono LE em blocos de ate 128 amostras.
     // No Anemoia era i2s_write bloqueante numa task livre; no CelerOS o
     // binding liga no PcmFeed do AudioPlayer (fila PSRAM -> I2S), no host
     // o teste acumula para conferir. So a saida final duplica para estereo.
     typedef void (*AudioSink)(const uint8_t* mono16le, uint32_t bytes);
     void setAudioSink(AudioSink sink) { audio_sink = sink; }
+    void flushAudio();
     AudioSink audio_sink = nullptr;
 
     void reset();
@@ -208,8 +209,8 @@ private:
     DMCChannel DMC;
     bool DMC_enable = false;
 
+    void sampleClock(uint32_t ticks);
     void generateSample();
-    void writeBuffer();
 
     void pulseChannelClock(sequencerUnit& seq, bool enable);
     void advance(uint32_t m);

@@ -10,7 +10,7 @@
 // SCRATCH, com os offsets devolvidos por core_ctl — o app nunca hardcoda.
 //
 // Vidro (API 60): FRAME_SCREEN compoe o quadro escalado + overlay DIRETO no
-// framebuffer do painel, linha a linha a partir do bloco de scanlines da
+// framebuffer do painel, linha a linha a partir dos indices da
 // PPU, e so reescreve as linhas que mudaram (hash por linha NES + assinatura
 // dos carimbos). Compositor comum em common/emu_screen.h: o alvo pode ser o
 // vidro inteiro (quadro centrado, faixas pretas, carimbos fora do quadro). Bancada 4848 (SMB, 480x450, audio ligado): 16 fps com o
@@ -54,6 +54,8 @@
 //                  x/y relativos ao retangulo do FRAME_SCREEN; id 63 = slot
 //                  vazio. Ate 8 slots, compostos em ordem de slot.
 //  19 STAMP_RESET  esvazia slots e carimbos
+//  20 MAX_HEIGHT   limita a altura do jogo no video direto (0 = sem limite).
+//                  Mantem a proporcao, a area de toque e a escala do fallback.
 //
 // A APU roda INLINE no frame (o blob nao tem task), em lote (Apu2A03::clockN):
 // o sink grava no buffer de PCM da scratch e o app drena por nativeAudio.
@@ -160,13 +162,23 @@ uint16_t s_lineBase[emu::ScreenComposer::kMaxW] CLRN_FAST;  // linha escalada
 uint16_t s_lineMix[emu::ScreenComposer::kMaxW] CLRN_FAST;   // + carimbos
 uint16_t s_scrCol[emu::ScreenComposer::kMaxSrcW + 1] CLRN_FAST;
 uint32_t s_sinkCycles;
+int s_requestedW, s_requestedH, s_maxHeight;
 
-// Sink da PPU no FRAME_SCREEN: o bloco de scanlines (RAM do objeto Nes)
-// vai direto ao alvo — sem o framebuffer 256x240 intermediario na PSRAM.
-void screenSink(void*, const uint16_t* rows, int y, int nrows)
+bool setDirectScale()
+{
+    int w = s_requestedW, h = s_requestedH;
+    if (s_maxHeight && h > s_maxHeight) {
+        w = (w * s_maxHeight + h / 2) / h;
+        h = s_maxHeight;
+    }
+    return s_screen.setScale(nes::SCREEN_W, nes::SCREEN_H, w, h);
+}
+
+// A paleta RGB565 do blob e fixa. A enfase seleciona uma das 8 tabelas.
+void screenSink(int y, const uint8_t* src, const uint16_t* pal, int emphasis)
 {
     const uint32_t c0 = ccount();
-    for (int i = 0; i < nrows; i++) s_screen.row(y + i, rows + (size_t)i * nes::SCREEN_W);
+    s_screen.rowIndexed(y, src, pal, emphasis);
     s_sinkCycles += ccount() - c0;
 }
 
@@ -215,6 +227,7 @@ enum {
     CORE_STAMP_MAKE,
     CORE_STAMP_PLACE,
     CORE_STAMP_RESET,
+    CORE_MAX_HEIGHT,
 };
 }  // namespace
 
@@ -234,6 +247,7 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         s_state = sc + kStateOff;
         s_scaled = (uint16_t*)(sc + kScaledOff);
         s_scaleW = s_scaleH = 0;
+        s_requestedW = s_requestedH = s_maxHeight = 0;
         s_screen.init(sc, kScaledOff, kGrabCap, kStampOff, kStampCap, s_lineBase, s_lineMix,
                       s_scrCol);
         nes_arena_use(sc + kArenaOff, kArenaCap);  // cart/mappers na PSRAM (carga)
@@ -303,13 +317,20 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
     case CORE_SET_AUDIO:
         g_blob_apu_on = arg != 0;
         return 1;
+    case CORE_MAX_HEIGHT:
+        if (arg != 0 && arg != 240 && arg != 360 && arg != 480) return 0;
+        s_maxHeight = arg;
+        return setDirectScale() ? 1u : 0u;
     case CORE_SET_SCALE: {
         uint32_t w = ((uint32_t)arg >> 16) & 0xFFFFu;
         uint32_t h = (uint32_t)arg & 0xFFFFu;
         if (w == 0 || h == 0) { s_scaleW = s_scaleH = 0; return 0; }
         s_scaleW = s_scaleH = 0;
         // O compositor por linha independe do buffer escalado do fallback.
-        if (!s_screen.setScale(nes::SCREEN_W, nes::SCREEN_H, (int)w, (int)h)) return 0;
+        if (w > emu::ScreenComposer::kMaxW || h > emu::ScreenComposer::kMaxH) return 0;
+        s_requestedW = (int)w;
+        s_requestedH = (int)h;
+        if (!setDirectScale()) return 0;
         if ((size_t)w * h * 2 > kScaledCap) return 0;
         s_scaleW = (int)w;
         s_scaleH = (int)h;
@@ -332,7 +353,7 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         if (render && !s_screen.begin(scr)) return emu::kNoTarget;
         s_pcm_len = 0;
         s_sinkCycles = 0;
-        s_nes->setChunkSink(&screenSink, nullptr);
+        s_nes->setIndexedSink(&screenSink);
         const uint32_t c0 = ccount();
         s_nes->frame(buttons, render);
         const uint32_t c1 = ccount();

@@ -304,7 +304,7 @@ inline void Ppu2C02::renderSprites()
     uint8_t* buffer_offset;
     uint8_t* metadata_offset;
     uint8_t* ptr_tile;
-    uint8_t sprite_x, sprite_y;
+    uint8_t sprite_x;
     uint8_t sprite_size;
     uint8_t sprite_count = 0;
     uint8_t tile_index, bg_color, attribute_byte, attribute, palette_offset;
@@ -327,11 +327,10 @@ inline void Ppu2C02::renderSprites()
     const int j_left = mask.render_sprite_left ? 0 : 8;
     for (int i = 0; i < 64; i++, ptr_sprite_OAM++)
     {
-        sprite_y = ptr_sprite_OAM->y + 1;
-        // Check if sprite is in scanline
-        if ((sprite_y > scanline) || (sprite_y <= (scanline - sprite_size)) || (sprite_y == 0) ||
-            (sprite_y >= 240))
-            continue;
+        // Diferenca sem sinal cobre os dois limites. OAM Y=255 fica
+        // abaixo da tela, sem dar a volta para a linha zero.
+        const unsigned row = (unsigned)scanline - ptr_sprite_OAM->y - 1u;
+        if (row >= sprite_size) continue;
 
         sprite_x = ptr_sprite_OAM->x;
         tile_index = ptr_sprite_OAM->index;
@@ -351,7 +350,7 @@ inline void Ppu2C02::renderSprites()
                                           : offset + (tile_index << 4);
         ptr_tile = ppuReadPtr(tile_addr);
 
-        y_offset = (int16_t)(scanline - sprite_y);
+        y_offset = (int16_t)row;
         if (y_offset > 7) y_offset += 8;
         if (attribute_byte & 0x80) // If flip sprite vertically
         {
@@ -537,12 +536,14 @@ inline void Ppu2C02::finishScanline()
     PROFILE_SCOPE(PROF_PPU_FINISH_SCANLINE);
     if (mask.render_background || mask.render_sprite) cart->ppuScanline();
 
-    // Uma linha do frame inteiro do dono (o Anemoia empurrava blocos de 8
-    // linhas por DMA no TFT; aqui o facade blit o frame inteiro no sprite)
-    // Converte a scanline para o bloco rolante de 8 linhas (RAM interna) e,
-    // a cada bloco fechado, copia em blocos para o alvo (o streaming do
-    // Anemoia original: 8 linhas por pushPixelsDMA; aqui um memcpy de 512 B
-    // por linha, sem escrever pixel a pixel no framebuffer em PSRAM).
+    // Contador mantido so para o formato do save state do Anemoia.
+    if (++scanline_counter >= SCANLINES_PER_BUFFER) scanline_counter = 0;
+    if (indexed_sink) {
+        indexed_sink(fb_y0 + scanline, ptr_buffer, nes_palette[mask.emphasize], mask.emphasize);
+        return;
+    }
+
+    // Caminho RGB565: junta kChunkRows linhas antes da copia para o alvo.
     uint16_t* row = chunk_buffer + (size_t)chunk_rows * SCANLINE_SIZE;
     const uint8_t* buffer = ptr_buffer;
     // paleta em local: sem isso o mask/nes_palette eram relidos por pixel
@@ -553,10 +554,6 @@ inline void Ppu2C02::finishScanline()
         *(uint32_t __attribute__((may_alias))*)(row + i) = a | (b << 16);
     }
     if (++chunk_rows >= kChunkRows) flushChunk();
-
-    // contador mantido so para o formato do save state do Anemoia
-    scanline_counter++;
-    if (scanline_counter >= SCANLINES_PER_BUFFER) scanline_counter = 0;
 }
 
 // Entrega as linhas prontas do bloco ao sink (pushImage do binding): a

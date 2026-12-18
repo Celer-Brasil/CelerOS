@@ -62,7 +62,7 @@ public:
         PAL222,
         PaletteCount
     };
-    // Sink dos blocos de 8 scanlines (RGB565, 256 px por linha): o desenho
+    // Sink dos blocos de scanlines (RGB565, 256 px por linha): o desenho
     // no vidro e responsabilidade do dono — no Anemoia era o pushPixelsDMA no
     // TFT; aqui o binding usa o pushImage do LovyanGFX (o caminho suportado
     // do painel RGB: copia crua no framebuffer viola a regra da cache line de
@@ -70,9 +70,14 @@ public:
     typedef void (*ChunkSink)(void* ctx, const uint16_t* rows, int y, int nrows);
     void setChunkSink(ChunkSink cb, void* ctx)
     {
+        indexed_sink = nullptr;
         chunk_sink = cb;
         chunk_ctx = ctx;
     }
+    // Video direto: indices validos so durante a chamada. A enfase pode
+    // mudar de uma linha para outra sem mudar os indices.
+    using IndexedSink = void (*)(int y, const uint8_t* src, const uint16_t* pal, int emphasis);
+    void setIndexedSink(IndexedSink cb) { indexed_sink = cb; }
     void setPalette(uint8_t palette);
     // Byte order do alvo: o painel/FrameSprite do CelerOS usa a convencao
     // setSwapBytes(true) — quem escreve RAW (o PPU) precisa das tabelas
@@ -109,16 +114,19 @@ private:
     // alinhadas a 4: o fundo grava 4 pixels por store (renderBackground)
     alignas(4) uint8_t scanline_buffer[BUFFER_SIZE];
     alignas(4) uint8_t scanline_metadata[BUFFER_SIZE];
-    // Bloco rolante de 8 scanlines (4 KB, RAM interna) + sink do bloco: o
-    // modelo do Anemoia original. O render NUNCA escreve no framebuffer do
-    // vidro (na PSRAM do painel cada escrita e um cache miss e a copia crua
-    // viola a regra da cache line); a cada 8 linhas o bloco sai pelo sink
-    // (pushImage do LovyanGFX no binding, incremental como o pushPixelsDMA).
+    // No blob o video direto usa indices. Uma linha RGB565 basta para
+    // o fallback por memcpy e poupa 3584 B de CLRN_FAST. So o caminho
+    // de DMA do firmware antigo precisa juntar 8 linhas antes de enviar.
+#if defined(NES_BLOB) || defined(CELER_HOST_TEST)
+    static constexpr int kChunkRows = 1;
+#else
     static constexpr int kChunkRows = SCANLINES_PER_BUFFER;
+#endif
     alignas(4) uint16_t chunk_buffer[kChunkRows * SCANLINE_SIZE];
     int chunk_rows = 0;  // linhas prontas no bloco atual
     void flushChunk();
     ChunkSink chunk_sink = nullptr;
+    IndexedSink indexed_sink = nullptr;
     void* chunk_ctx = nullptr;
 
     // Paleta ativa copiada para dentro do objeto (RAM interna, 1 KB): a

@@ -17,6 +17,7 @@
 //     -o nes_core_test test/cpp/nes_core_test.cpp tools/native/nes/NesCore.cpp
 //     tools/native/nes/Nes.cpp && ./nes_core_test
 #include "Nes.h"
+#include "../../tools/native/common/emu_screen.h"
 
 #include <cstdio>
 #include <cstring>
@@ -280,17 +281,139 @@ static void testFrameAudioClock()
         n.setAudioSink([](const uint8_t*, uint32_t bytes) { samples += bytes / 2; });
         n.reset();
         samples = 0;
-        for (int i = 0; i < 600; i++) n.frame(0, i % period == 0);
+        bool regular = true;
+        for (int i = 0; i < 600; i++) {
+            const size_t before = samples;
+            n.frame(0, i % period == 0);
+            regular &= samples - before == 733 || samples - before == 734;
+        }
+        CHECK(regular, "PCM sem oscilacao de um bloco entre quadros");
+        CHECK(n.cpu.PC == 0x8000 && n.cpu.cycles == 2, "fase do JMP apos 8 ciclos de reset");
         if (period == 1) full = samples;
         printf("  (desenha 1/%d) %zu amostras em 600 quadros\n", period, samples);
         CHECK(samples == full, "pular o desenho preserva a duracao do audio");
-        CHECK(samples >= 441000 - 4410 && samples <= 441000 + 4410, "600 quadros em 10 s +/- 1%");
+        CHECK(samples == 440282, "600 quadros NTSC a 44,1 kHz (~60,10 fps)");
+
+        // NMI troca o PC na fronteira da linha 241 e retorna ao JMP.
+        prg[0x10] = 0xE6; prg[0x11] = 0; prg[0x12] = 0x40;  // INC $00, RTI
+        prg[32762] = 0x10;
+        regWrite(n.cpu.bus.ppu, 0x2000, 0x80);
+        n.frame(0, true);
+        CHECK(n.cpu.bus.RAM[0] == 1 && n.cpu.PC == 0x8000, "NMI interrompe a espera e retorna");
+        prg[32762] = 0;
+    }
+}
+
+// Compara a saida direta com os blocos RGB565 reescalados do zero.
+// Exercita a PPU real, inclusive scroll fino, enfase e DMA de sprites.
+static void testDirectVideo()
+{
+    auto rom = makeRom(2, 1, 0, 0, 32768, 8192);
+    for (int i = 0; i < 8192; i++) rom[16 + 32768 + i] = (i * 57) ^ (i >> 5);
+    nes::Nes n;
+    if (!n.load(rom.data(), rom.size()) || !n.openScreen()) {
+        CHECK(false, "iniciar ROM de video");
+        return;
+    }
+    n.reset();
+    n.setByteSwap(true);
+    auto& ppu = n.cpu.bus.ppu;
+    for (int i = 0; i < 32; i++) ppuAddrWrite(ppu, 0x3F00 + i, i * 11);
+    for (int i = 0; i < 256; i++) n.cpu.bus.RAM[512 + i] = i * 43;
+    n.cpu.OAM_DMA(0x0A);
+    CHECK(!memcmp(ppu.ptr_sprite, n.cpu.bus.RAM + 512, 256), "DMA respeita o espelho da RAM");
+    regWrite(ppu, 0x2006, 0x20);
+    regWrite(ppu, 0x2006, 0);
+    static emu::ScreenComposer direct;
+    emu::ScreenComposer ref;
+    alignas(4) uint16_t base[2][1024], mix[2][1024], col[2][321];
+    alignas(4) uint8_t scratch[4096] = {};
+    memset(scratch + 512, 0x7F, 512);
+    direct.init(scratch, 0, 512, 1024, 3072, base[0], mix[0], col[0]);
+    ref.init(scratch, 0, 512, 1024, 3072, base[1], mix[1], col[1]);
+    CHECK(direct.stampMake(0, 16, 16) && ref.stampMake(0, 16, 16), "overlay translucido");
+    for (int width : {240, 256, 384, 410, 480, 512, 640, 800, 1024}) {
+        const int w = width >= 512 || width == 384 ? 1024 : width, stride = w + 2;
+        std::vector<uint16_t> a(stride * 20, 0xABCD), b = a;
+        emu::NativeScreen target{a.data(), stride, w, 20, 0, 1, nullptr, nullptr};
+        direct.setScale(256, 8, width, 18);
+        ref.setScale(256, 8, width, 18);
+        bool equal = true;
+        for (int f = 0; f < 12; f++) {
+            const int x = (w - width) / 2 - 5 + (f == 10 ? 13 : 0);
+            const int slot = f == 11 ? 63 << 4 : ((x + 256) << 10) | (258 << 20);
+            direct.stampPlace(slot);
+            ref.stampPlace(slot);
+            auto render = [&] {
+                regWrite(ppu, 0x2005, f < 8 ? f : 7);
+                regWrite(ppu, 0x2005, 0);
+                regWrite(ppu, 0x2001, f < 8 ? 0x1E : 0xBE);
+                for (int y = 0; y < 8; y++) ppu.renderScanline(y);
+            };
+            target.px = a.data();
+            direct.begin(&target);
+            n.setIndexedSink([](int y, const uint8_t* src, const uint16_t* pal, int emphasis) {
+                direct.rowIndexed(y, src, pal, emphasis);
+            });
+            render();
+            direct.end();
+
+            target.px = b.data();
+            ref.invalidate();
+            ref.begin(&target);
+            n.setChunkSink([](void* ctx, const uint16_t* rows, int y, int count) {
+                auto& sc = *static_cast<emu::ScreenComposer*>(ctx);
+                for (int i = 0; i < count; i++) sc.row(y + i, rows + i * 256);
+            }, &ref);
+            render();
+            ref.end();
+            equal &= a == b;
+        }
+        printf("  (largura %d) ", width);
+        CHECK(equal, "video direto == referencia RGB565 com controles");
+    }
+}
+
+// O canal DMC le o cartucho e ocupa ciclos da CPU. Compara o lote com
+// clock() individual, inclusive o bloco parcial entregue no fim.
+static void testDmc()
+{
+    auto rom = makeRom(2, 1, 0, 0, 32768, 8192);
+    static std::vector<uint8_t> pcm;
+    std::vector<uint8_t> ref;
+    int cycles = 0;
+    for (bool batch : {false, true}) {
+        nes::Nes n;
+        if (!n.load(rom.data(), rom.size())) {
+            CHECK(false, "iniciar ROM para DMC");
+            return;
+        }
+        n.reset();
+        pcm.clear();
+        n.setAudioSink([](const uint8_t* p, uint32_t len) { pcm.insert(pcm.end(), p, p + len); });
+        auto& apu = n.cpu.apu;
+        apu.cpuWrite(0x4010, 0x4F);
+        apu.cpuWrite(0x4012, 0);
+        apu.cpuWrite(0x4013, 2);
+        apu.cpuWrite(0x4015, 0x10);
+        if (batch) apu.clockN(60000);
+        else for (int i = 0; i < 60000; i++) apu.clock();
+        apu.flushAudio();
+        if (!batch) {
+            ref = pcm;
+            cycles = n.cpu.cycles;
+        } else {
+            CHECK(cycles > 8 && n.cpu.cycles == cycles, "DMC em lote preserva ciclos de DMA");
+            CHECK(!pcm.empty() && pcm == ref, "DMC em lote preserva o PCM");
+        }
     }
 }
 
 int main()
 {
     testFrameAudioClock();
+    testDirectVideo();
+    testDmc();
     testMapperDecode();
     testTruncatedRom();
     testBatteryReset();

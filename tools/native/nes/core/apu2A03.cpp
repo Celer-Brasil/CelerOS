@@ -320,10 +320,14 @@ IRAM_ATTR void Apu2A03::clock()
     default: break;
     }
 
-    // Put sound channels output into audio buffers
-    // Generate sample every 20.29221088 clocks
-    // (1.789773 MHz / 2) / 44100 Hz
-    pulse_hz += SAMPLE_RATE;
+    sampleClock(1);
+    clock_counter++;
+}
+
+inline void Apu2A03::sampleClock(uint32_t ticks)
+{
+    // O lote termina no maximo na proxima amostra.
+    pulse_hz += ticks * SAMPLE_RATE;
     if (pulse_hz > 894886)
     {
         // Mute sound channels if muted
@@ -337,48 +341,36 @@ IRAM_ATTR void Apu2A03::clock()
             pulse2.seq.output = 0;
             pulse2.env.output = 0;
         }
-        // Silencing the triangle channel when triangle.seq.reload < 2 is considered less accurate
-        // emulation, but eliminates high frequencies and popping if (!triangle_enable ||
-        // triangle.len_counter.timer == 0 || triangle.seq.reload < 2)
-        // {
-        // 	triangle.seq.output = 0;
-        // 	triangle.env.output = 0;
-        // }
         generateSample();
         pulse_hz -= 894886;
     }
-    clock_counter++;
 }
 
-// Lote: entre dois eventos (amostra a cada ~20 ticks, passos do frame
-// counter) os canais so contam timers — avancar m ticks e saltar cada timer
-// direto ate o proximo estouro. O tick que tem evento roda pelo clock()
-// normal, entao a ordem (canais -> frame counter -> amostra) e a mesma.
-// Bancada 4848: 15 mil clock() por quadro custavam ~5 ms; casos raros (DMC
-// ligado, triangulo mudo ou com periodo < 2) seguem tick a tick.
+// So o tick do sequenciador precisa de clock() completo (canais,
+// envelopes e por ultimo amostra). Entre esses eventos, salta os
+// timers ate a amostra inclusive, sem repetir o trabalho canal a canal.
 void Apu2A03::clockN(int n)
 {
     while (n > 0)
     {
-        // ticks "lisos" antes do proximo tick com evento
-        uint32_t m = (uint32_t)n;
-        const uint32_t d = pulse_hz <= 894886 ? 894886 - pulse_hz : 0;
-        const uint32_t toSample = d / SAMPLE_RATE;  // o tick toSample gera amostra
-        if (toSample < m) m = toSample;
+        uint32_t span = (uint32_t)n;
         static constexpr uint32_t kEvents[5] = {3728, 7456, 11185, 14914, 18640};
         for (int e = 0; e < 5; e++)
         {
             if (kEvents[e] < clock_counter) continue;
             if (e == 3 && !four_step_sequence_mode) continue;
-            if (kEvents[e] - clock_counter < m) m = kEvents[e] - clock_counter;
+            if (kEvents[e] - clock_counter < span) span = kEvents[e] - clock_counter;
             break;
         }
-        if (m > 0)
+        n -= (int)span;
+        clock_counter += span;
+        while (span > 0)
         {
+            const uint32_t next = (894886 - pulse_hz) / SAMPLE_RATE + 1;
+            const uint32_t m = next < span ? next : span;
             advance(m);
-            pulse_hz += m * SAMPLE_RATE;
-            clock_counter += m;
-            n -= (int)m;
+            sampleClock(m);
+            span -= m;
         }
         if (n > 0)
         {
@@ -422,12 +414,22 @@ void Apu2A03::advance(uint32_t m)
     }
     if (DMC_enable)
     {
-        for (uint32_t i = 0; i < m; i++) DMCChannelClock(DMC, true);
+        // So no estouro pode haver leitura do cartucho e roubo de ciclos.
+        uint32_t k = m;
+        while (k > DMC.timer)
+        {
+            k -= DMC.timer + 1;
+            DMC.timer = 0;
+            DMCChannelClock(DMC, true);
+        }
+        DMC.timer -= k;
     }
     if (triangle_enable)
     {
         const bool running = triangle.len_counter.timer > 0 && triangle.lin_counter.counter > 0;
-        if (running && triangle.seq.reload >= 2 && triangle.seq.timer > 0)
+        if (triangle.seq.timer > 2 * m)
+            triangle.seq.timer -= 2 * m;
+        else if (running && triangle.seq.reload >= 2 && triangle.seq.timer > 0)
         {
             // 2 decrementos por tick; estoura em 0 e recarrega (periodo = reload)
             uint32_t t = triangle.seq.timer;
@@ -464,18 +466,14 @@ inline void Apu2A03::generateSample()
     bias += ac;
     audio_buffer[buffer_index] = int16_t(ac * (volume > 100 ? 100 : volume) / 100);
 
-    // Reset audio buffer index once filled
-    buffer_index++;
-    if (buffer_index >= AUDIO_BUFFER_SIZE)
-    {
-        buffer_index = 0;
-        writeBuffer();
-    }
+    if (++buffer_index >= AUDIO_BUFFER_SIZE) flushAudio();
 }
 
-inline void Apu2A03::writeBuffer()
+void Apu2A03::flushAudio()
 {
-    if (audio_sink) audio_sink((const uint8_t*)audio_buffer, sizeof(audio_buffer));
+    if (!buffer_index) return;
+    if (audio_sink) audio_sink((const uint8_t*)audio_buffer, buffer_index * sizeof(audio_buffer[0]));
+    buffer_index = 0;
 }
 
 inline void Apu2A03::pulseChannelClock(sequencerUnit& seq, bool enable)

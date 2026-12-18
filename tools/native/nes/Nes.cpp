@@ -22,7 +22,7 @@ void crcHex(char out[9], uint32_t v)
     out[8] = '\0';
 }
 
-// Sink interno do openScreen: copia os blocos de 8 linhas para o fb proprio
+// Sink interno do openScreen: copia as linhas para o fb proprio
 // (host/fallback; stride = SCREEN_W).
 void fbSink(void* ctx, const uint16_t* rows, int y, int nrows)
 {

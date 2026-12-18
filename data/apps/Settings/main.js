@@ -1229,7 +1229,7 @@ function btIcon(x, y, fone) {
 function btStatus(s, fone, ligado) {
     if (fone ? !HAS_FONES : !HAS_HID) return "Indisponível";
     if (!fone && !ligado) return "Entrada desligada";
-    if (s.phase === "ready") return s.name || s.addr;
+    if (s.phase === "ready") return s.name || (fone ? "Fone conectado" : s.addr);
     if (s.phase === "connecting") return "Conectando...";
     if (s.phase === "disconnecting") return "Desconectando...";
     if (s.phase === "scanning") return "Procurando...";
@@ -1401,7 +1401,7 @@ function detailDev(p) {
 }
 
 // A descoberta Classic e assincrona e usa uma lista separada do HID.
-var audioBt, listaSalva = false, buscouFone = false;
+var audioBt, foneEscolhido, listaSalva = false, buscouFone = false;
 function audioCmd(op, addr) {
     var s = System.btAudio(op, addr || "");
     if (!s.ok) { UI.alert("Fones", s.err || "Falha no Bluetooth"); return; }
@@ -1412,13 +1412,14 @@ function audioCmd(op, addr) {
         UI.resetScroll("fones");
     }
     UI.invalidate();
+    return true;
 }
 
 function scrFones(c) {
     if (A.header("Fones de ouvido")) return A.BACK;
     if (c.entered || A.every(350, "estadoFones")) {
         var novo = System.btAudio("state");
-        if (audioBt && novo.phase !== audioBt.phase) UI.invalidate();
+        if (audioBt && (novo.phase !== audioBt.phase || novo.name !== audioBt.name)) UI.invalidate();
         audioBt = novo;
         if (c.entered) UI.resetScroll("fones");
     }
@@ -1461,7 +1462,7 @@ function scrFones(c) {
 
     for (var i = 0; buscouFone && i < s.peers.length; i++) {
         var p = s.peers[i];
-        rows.push({ label: p.name || p.addr, sub: p.name ? p.addr : "Bluetooth Classic",
+        rows.push({ label: p.name || "Fone Bluetooth", sub: p.addr,
                     right: listaSalva ? "Opções" : "Conectar", rightColor: T.accent, addr: p.addr });
     }
     var empty = !buscouFone ? "Inicie a busca por fones" :
@@ -1472,10 +1473,33 @@ function scrFones(c) {
                       btWide && buscouFone ? "Toque em Procurar fones para buscar novamente." : "");
     var r = rows[j];
     if (!r || !r.addr) return;
-    var op = listaSalva ? A.form.pick(r.label, ["Conectar", "Esquecer"]) : 0;
-    if (op === 0) audioCmd("connect", r.addr);
-    if (op === 1 && UI.confirm("Esquecer fone?", r.addr, { yes: "Remover", danger: true }))
-        audioCmd("forget", r.addr);
+    if (!listaSalva) { audioCmd("connect", r.addr); return; }
+    foneEscolhido = r;
+    return "fone";
+}
+
+function scrFone(c) {
+    if (A.header("Fone pareado")) return A.BACK;
+    var p = foneEscolhido;
+    var w = Math.min(btBox.w, btWide ? 144 : 224);
+    var x = 120 - Math.floor(w / 2), y = TOP + Math.max(0, Math.floor((BOT - TOP - 210) / 2));
+    var pad = btWide ? 6 : 10, tw = w - 2 * pad;
+    var role = UI.measure(p.label, "title") <= tw ? "title" : "body";
+    UI.card(x, y, w, 210, { stroke: true, radius: 13 });
+    if (c.full) btIcon(120, y + 38, true);
+    UI.text(p.label, 120, y + 69, { role: role, align: "center", w: tw, lines: 1 });
+    UI.text("Áudio Bluetooth Classic · A2DP", 120, y + 102,
+            { role: "caption", color: T.accent, align: "center", w: tw });
+    UI.text(p.addr, 120, y + 124, { role: "caption", color: T.textDim, align: "center", w: tw });
+    UI.cardEnd();
+    var bw = Math.floor((tw - 6) / 2);
+    if (A.style.button("Conectar", x + pad, y + 157, bw, 40) && audioCmd("connect", p.addr))
+        return A.BACK;
+    if (A.style.button("Esquecer", x + w - pad - bw, y + 157, bw, 40,
+                       { variant: "secondary", textColor: T.err }) &&
+        UI.confirm("Esquecer fone?", "Remover o pareamento de " + p.addr + "?",
+                   { yes: "Remover", danger: true }) && audioCmd("forget", p.addr))
+        return A.BACK;
 }
 
 // ---- laco principal (A.run e dono do UI.begin/UI.end) ----------------------
@@ -1493,6 +1517,7 @@ if (liberado) A.run({
     input: scrInput,
     bluetooth: scrBt,
     fones: scrFones,
+    fone: scrFone,
     som: scrSom,
     sensors: scrSensors,
     watch: scrWatch,

@@ -4745,6 +4745,33 @@ function holdFrames(x, y, n) {
     check('desconectar preserva o pareamento', r.env.__harness.audioBt.bonds.length === 1, j);
     check('fone salvo ocupa uma linha e permite cancelar', savedRows === 1 &&
           j.indexOf('Esquecer') >= 0 && r.env.__harness.audioBt.phase === 'idle', j);
+    check('detalhe do fone mostra perfil, endereco e acao de conexao',
+          j.indexOf('Áudio Bluetooth Classic · A2DP') >= 0 &&
+          j.indexOf('AA:BB:CC:DD:EE:09') >= 0 && j.indexOf('Conectar') >= 0, j);
+})();
+
+(function() {
+    console.log('Settings (Bluetooth: reconectar fone em paisagem):');
+    var buttons = {}, addr = 'AA:BB:CC:DD:EE:09';
+    var r = runApp('data/apps/Settings/main.js', function(env) {
+        var h = env.__harness, info = env.System.getInfo(), btn = env.UI.button;
+        info.screenW = 1024; info.screenH = 600;
+        env.System.getInfo = function() { return info; };
+        h.audioBt.bonds = [{ name: '', addr: addr }];
+        env.UI.button = function(label, x, y, w, height) {
+            buttons[label] = { x: x, y: y, w: w, h: height };
+            return btn.apply(env.UI, arguments);
+        };
+        h.tap(90, 86); h.tap(180, 175); // Bluetooth e gerenciar fones
+        h.tap(180, 156); h.tap(120, 254); // pareados e opcoes
+        h.tap(86, 250);
+    });
+    var a = buttons.Conectar, b = buttons.Esquecer;
+    check('acoes alinhadas, separadas e simetricas no detalhe', !r.err && a && b &&
+          a.y === b.y && a.h === b.h && a.x + a.w < b.x && a.x === 240 - b.x - b.w,
+          r.err || JSON.stringify(buttons));
+    check('conectar volta ao painel com o fone correto mesmo sem nome',
+          r.env.__harness.audioBt.addr === addr && buttons.Desconectar, joinLog(r.log));
 })();
 
 (function() {

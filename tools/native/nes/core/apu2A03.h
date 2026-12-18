@@ -36,14 +36,13 @@ public:
     // Sink das amostras (chamado a cada buffer de 128): PCM16 mono LE.
     // No Anemoia era i2s_write bloqueante numa task livre; no CelerOS o
     // binding liga no PcmFeed do AudioPlayer (fila PSRAM -> I2S), no host
-    // o teste acumula para conferir. O primeiro uint16 do audio_buffer
-    // duplicado ja e o canal mono.
+    // o teste acumula para conferir. So a saida final duplica para estereo.
     typedef void (*AudioSink)(const uint8_t* mono16le, uint32_t bytes);
     void setAudioSink(AudioSink sink) { audio_sink = sink; }
     AudioSink audio_sink = nullptr;
 
     void reset();
-    static uint16_t audio_buffer[AUDIO_BUFFER_SIZE * 2];
+    static int16_t audio_buffer[AUDIO_BUFFER_SIZE];
 
     uint8_t DMC_sample_byte = 0;
     bool IRQ = false;
@@ -55,7 +54,7 @@ private:
     Cpu6502* cpu = nullptr;
     uint32_t clock_counter = 0;
     uint32_t pulse_hz = 0;
-    uint16_t prev_sample = 0;
+    int32_t prev_sample = 0, bias = 0;
     bool four_step_sequence_mode = true;
 
     // double pulse_out = 0.0;

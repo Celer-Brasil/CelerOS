@@ -34,5 +34,6 @@ require("celeros.emu").run({
     labelFont: 4,
     stateExt: ".s",
     audioDefault: true,
+    syncPcm: true,
     errorHint: "nao e iNES, grande demais ou mapper fora da lista: 0/1/2/3/4/69",
 });

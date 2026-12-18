@@ -2496,6 +2496,40 @@ function runInline(src, env) {
 // agora vivem so em studio_games/). O caminho P.rigid -> System.rigid* segue
 // coberto em test/sdk (bloco "SDK P.rigid") e o jogo roda em test/studio.
 
+// NES: simular o custo de composicao do vidro grande. Os 300 blocos de
+// 735 amostras devem durar 5 s, inclusive ao pular desenhos em auto.
+(function() {
+    console.log('Anemoia (relogio PCM no video direto):');
+    var wire = require(path.join(ROOT, 'hub_apps', 'Anemoia', 'test.js')).wire;
+    var count = 0, drawn = 0, t0, t1, gap = 0, maxGap = 0, bytes = 0;
+    var r = runApp('hub_apps/Anemoia/main.js', function(env) {
+        wire(env);
+        var s = env.System, call = s.nativeCall;
+        s.nativeGrab = function() { return true; };
+        s.nativeCall = function(h, fn, cmd) {
+            if (cmd === 16 || cmd === 17) return 1;
+            return call.apply(s, arguments);
+        };
+        s.nativeAudio = function(h, off, n) { bytes += n; return true; };
+        s.nativeScreen = function(h, fn, cmd, arg) {
+            if (!count) t0 = s.millis();
+            if (count === 300) { t1 = s.millis(); throw { harnessStop: true }; }
+            var render = !!(arg & 256);
+            count++;
+            if (render) drawn++;
+            gap = render ? 0 : gap + 1;
+            maxGap = Math.max(maxGap, gap);
+            s.delay(render ? 19 : 5);
+            return 1;
+        };
+        env.__harness.pushTouch([{x: 30, y: 75, touched: 1}, {x: 30, y: 75, touched: 0}]);
+    });
+    check('PCM completo em 5 s com erro de ate dois quadros',
+          !r.err && bytes === 441000 && Math.abs(t1 - t0 - 5000) <= 34, r.err || [bytes, t1 - t0]);
+    check('auto recupera o atraso pulando so o desenho', drawn > 150 && drawn < count && maxGap <= 2,
+          [drawn, maxGap]);
+})();
+
 // --- Physics Drop (hub_apps): verlet nativo (API 31) no stub ---------------
 // A bateria vive no proprio app (hub_apps/Physics Drop/test.js, a mesma do
 // `celer.js test`): o caminho NATIVO do P.verletFast (feature-detect acha o

@@ -2,7 +2,7 @@
 #include "bus.h"
 #include "cpu6502.h"
 
-DMA_ATTR uint16_t Apu2A03::audio_buffer[AUDIO_BUFFER_SIZE * 2];
+DMA_ATTR int16_t Apu2A03::audio_buffer[AUDIO_BUFFER_SIZE];
 
 Apu2A03::Apu2A03()
 {
@@ -15,6 +15,8 @@ Apu2A03::~Apu2A03()
 
 void Apu2A03::reset()
 {
+    buffer_index = 0;
+    prev_sample = bias = 0;
     pulse1_enable = false;
     pulse2_enable = false;
     triangle_enable = false;
@@ -448,27 +450,19 @@ void Apu2A03::advance(uint32_t m)
 
 inline void Apu2A03::generateSample()
 {
-    uint16_t index = (buffer_index << 1);
-
-    uint16_t sample = 0;
-    sample += pulse1.seq.output ? pulse1.env.output : 0;
-    sample += pulse2.seq.output ? pulse2.env.output : 0;
-    sample += triangle.seq.output;
-    sample += DMC.output_unit.output_level;
-
-    if (!(noise.shift_register & 0x01) && noise.len_counter.timer > 0) sample += noise.env.output;
-
-    // Clip audio and apply a low-pass filter
-    uint32_t temp = sample * volume;
-    sample = (uint16_t)(((temp + 50) / 100));
-    sample += prev_sample;
-    sample >>= 1;
-    sample &= 0xFF;
-    prev_sample = sample;
-
-    sample <<= 8;
-    audio_buffer[index] = sample;
-    audio_buffer[index + 1] = sample;
+    // Mistura linear em PCM16. O DMC tem 7 bits, os demais canais 4.
+    // Mesmo com todos no maximo o pico cabe no intervalo com sinal.
+    const int pulses = (pulse1.seq.output ? pulse1.env.output : 0) +
+                       (pulse2.seq.output ? pulse2.env.output : 0);
+    const int hiss = (!(noise.shift_register & 1) && noise.len_counter.timer) ? noise.env.output : 0;
+    const int mix = pulses * 240 + triangle.seq.output * 285 + hiss * 160 +
+                    DMC.output_unit.output_level * 96;
+    // Suaviza as transicoes e remove a componente continua do DAC
+    // (media movel exponencial em Q7, corte de cerca de 55 Hz).
+    prev_sample = (prev_sample + mix) / 2;
+    const int ac = prev_sample - (bias >> 7);
+    bias += ac;
+    audio_buffer[buffer_index] = int16_t(ac * (volume > 100 ? 100 : volume) / 100);
 
     // Reset audio buffer index once filled
     buffer_index++;
@@ -481,8 +475,7 @@ inline void Apu2A03::generateSample()
 
 inline void Apu2A03::writeBuffer()
 {
-    // Mono = primeiro uint16 de cada par duplicado do audio_buffer
-    if (audio_sink) audio_sink((const uint8_t*)audio_buffer, AUDIO_BUFFER_SIZE * sizeof(uint16_t));
+    if (audio_sink) audio_sink((const uint8_t*)audio_buffer, sizeof(audio_buffer));
 }
 
 inline void Apu2A03::pulseChannelClock(sequencerUnit& seq, bool enable)

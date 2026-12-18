@@ -74,6 +74,8 @@ interface EmuConfig {
     /** Bancada: ctl que devolve os bytes usados pelos carimbos (log ao abrir). */
     stampUsedCtl?: number;
     audioDefault?: boolean;
+    /** Usa a duracao do PCM a 44,1 kHz como relogio no video direto. */
+    syncPcm?: boolean;
     errorHint?: string;
     /** Chamado entre o INIT e o LOAD (mapper override etc.). */
     coreReady?: (api: EmuApi, rom: EmuRom) => void;

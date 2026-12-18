@@ -20,6 +20,36 @@ namespace {
 std::vector<uint8_t> g_out;
 void sink(const uint8_t* d, uint32_t n) { g_out.insert(g_out.end(), d, d + n); }
 
+// Modula o DAC a 441 Hz. Cada periodo precisa ocupar 100 amostras
+// consecutivas, inclusive quando atravessa o fim do bloco de 128.
+bool monoClock()
+{
+    g_out.clear();
+    Apu2A03 apu;
+    apu.setAudioSink(sink);
+    int ticks = 0;
+    for (int i = 0; i < SAMPLE_RATE; i++) {
+        if (i % 50 == 0) apu.cpuWrite(0x4011, (i / 50) % 2 ? 96 : 0);
+        const int end = int(int64_t(i + 1) * 894886 / SAMPLE_RATE) + 1;
+        apu.clockN(end - ticks);
+        ticks = end;
+    }
+    if (g_out.size() != (SAMPLE_RATE / AUDIO_BUFFER_SIZE) * AUDIO_BUFFER_SIZE * 2) return false;
+    int edges = 0, last = 0;
+    for (size_t i = 0; i < g_out.size() / 2; ++i) {
+        int16_t v = int16_t(g_out[2*i] | (g_out[2*i+1] << 8));
+        if (v - last > 3000) {
+            if (i != size_t(50 + 100 * edges)) {
+                printf("FALHA PCM mono: borda %d na amostra %zu, esperada %d\n", edges, i, 50 + 100*edges);
+                return false;
+            }
+            ++edges;
+        }
+        last = v;
+    }
+    return edges == 440;
+}
+
 // O buffer de audio da APU e static: as duas rodadas sao SEQUENCIAIS com a
 // mesma semente (escritas de registrador e tamanhos de lote identicos).
 std::vector<uint8_t> run(bool batch, const std::vector<uint16_t>& regs)
@@ -47,6 +77,7 @@ std::vector<uint8_t> run(bool batch, const std::vector<uint16_t>& regs)
 
 int main()
 {
+    if (!monoClock()) return 1;
     const std::vector<std::vector<uint16_t>> sets = {
         {0x4000, 0x4001, 0x4002, 0x4003, 0x4015},           // pulso 1 + sweep
         {0x4008, 0x400A, 0x400B, 0x4015},                   // triangulo

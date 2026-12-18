@@ -114,6 +114,7 @@ function run(cfg)
     var stateExt = cfg.stateExt || ".s";
     var analog = cfg.analog || null;
     var audioOn = cfg.audioDefault !== false;
+    var pcmDeadline = 0, skipped = 0;
     // frameskip: 0 = desenha tudo, 1 = um sim um nao, 2 = um a cada 3,
     // -1 = auto (adaptativo; ver loopGame). "1" antigo do Storage = auto.
     var skipSet = -1;
@@ -377,8 +378,9 @@ function run(cfg)
                 }
                 if (audio) {
                     var n = ctl(11);
-                    if (n > 0) S.nativeAudio(h, pcmOff, n);
+                    if (n > 0 && S.nativeAudio(h, pcmOff, n)) return n;
                 }
+                return 0;
             },
             direct: function () { return direct; },
             // Carimbo `id` (w x hh) do overlay: draw(x, y) desenha o controle
@@ -1376,7 +1378,7 @@ function run(cfg)
         // nao cabe -> alterna e volta a ~59.
         var direct = N.direct() && stampsOk;
         var alt = !direct || skipHeavy;
-        if (direct && !skipHeavy && skipSet < 0) {
+        if (direct && !pcmDeadline && !skipHeavy && skipSet < 0) {
             var now = S.millis();
             if (skipT0 === 0) {
                 skipT0 = now + 500;  // aquecimento: limpeza do vidro, 1o quadro
@@ -1396,8 +1398,14 @@ function run(cfg)
         if (skipSet > 0) period = skipSet + 1;
         else if (skipSet < 0 && alt) period = 2;
         if (period > 1) render = (frameNo % period) === 0;
+        // Em auto recuperar o atraso sem pular CPU, APU ou entrada.
+        // Ao voltar ao ritmo o desenho integral retorna no quadro seguinte.
+        if (pcmDeadline && direct && skipSet < 0) {
+            render = skipped >= 2 || S.millis() - pcmDeadline < 6;
+            skipped = render ? 0 : skipped + 1;
+        }
         if (render && stampsOk) placeStamps();
-        N.frame(btnsMask, render, stampsOk);
+        var pcmBytes = N.frame(btnsMask, render, stampsOk);
         // velocidade (mostrada na pausa): janelas de 2 s
         var tn = S.millis();
         if (spdT0 === 0) { spdT0 = tn; spdEmu = 0; spdDraw = 0; }
@@ -1413,6 +1421,15 @@ function run(cfg)
             sramT = tn;
             sramFlush(false);
         }
+        // Vidro direto: S.delay ja faz present e cede a CPU. Somar a
+        // espera do UI.end a cada quadro deixava o PCM atrasar aos poucos.
+        // Seguir o total de amostras mono a 44100 Hz, inclusive no frameskip.
+        if (cfg.syncPcm && N.direct() && pcmBytes) {
+            if (!pcmDeadline || Math.abs(tn - pcmDeadline) > 80) pcmDeadline = tn;
+            pcmDeadline += pcmBytes * 1000 / 88200;
+            return Math.max(1, Math.round(pcmDeadline - tn));
+        }
+        pcmDeadline = skipped = 0;
         if (render) {
             if (!N.direct()) {
                 clearBands();
@@ -1467,21 +1484,24 @@ function run(cfg)
 
     while (true) {
         frameNo++;
-        if (screen === "game") loopGame();
+        var wait = 1;
+        if (screen === "game") wait = loopGame() || 1;
         else if (screen === "sel") loopSel();
         else if (screen === "pause") loopPause();
         else loopErr();
+        if (screen !== "game") pcmDeadline = skipped = 0;
         // Yield OBRIGATORIO: o quadro emulado e um laco puro de JS + blob e o
         // UI.end nao segura o bastante. Sem esta pausa a IDLE0 do core 0 (com
         // o audio ligado o player do PcmFeed ainda disputa as janelas) nao
         // roda e o TASK WDT (15 s) reinicia o aparelho. 1 tick = 1 ms no
         // CONFIG_FREERTOS_HZ=1000, ou seja ~1% do quadro.
-        S.delay(1);
+        S.delay(wait);
     }
 }
 
 module.exports = {
-    version: "0.4.1",  // S31: blob RV32 e controles em paineis de 1024 px.
+    version: "0.4.2",  // syncPcm: ritmo pelo PCM aceito na tela direta.
+                       // 0.4.1: S31: blob RV32 e controles em paineis de 1024 px.
                        // 0.4.0: botoes X/Y/L/R opcionais (losango + ombros; bits
                        // 8-15 do controle no FRAME em arg >> 16), SRAM com bateria
                        // (cfg.sram: .srm ao abrir, na pausa/troca/saida e a cada

@@ -626,16 +626,16 @@ duk_ret_t JSBindings::js_uiButton(duk_context* ctx) {
                 uint32_t fill = jsc((uint32_t)customFill);
                 if (pressed) fill = Icon::mix(fill, 0x000000, 70);
                 const lgfx::IFont* f = roleFont(role);
-                c.fillRoundRect(r, UI::sx(8), fill);
-                if (pressed) c.drawRoundRect(r, UI::sx(8), THEME_ACCENT);
-                c.text(c.ellipsize(label, f, r.w - UI::sx(8)), r.x + r.w / 2, r.y + r.h / 2, f, customText, MC_DATUM);
+                c.fillRoundRect(r, jsu(8), fill);
+                if (pressed) c.drawRoundRect(r, jsu(8), THEME_ACCENT);
+                c.text(c.ellipsize(label, f, r.w - jsu(8)), r.x + r.w / 2, r.y + r.h / 2, f, customText, MC_DATUM);
             } else {
                 kui::paint::button(c, r, label, style, pressed, roleFont(role));
             }
             if (disabled) {
                 // rotulo apagado por cima do ghost (sem estado no pintor)
-                c.fillRoundRect({r.x + 1, r.y + 1, r.w - 2, r.h - 2}, UI::sx(8), THEME_CARD);
-                c.text(c.ellipsize(label, kui::type::body(), r.w - UI::sx(8)), r.x + r.w / 2, r.y + r.h / 2,
+                c.fillRoundRect({r.x + 1, r.y + 1, r.w - 2, r.h - 2}, jsu(8), THEME_CARD);
+                c.text(c.ellipsize(label, kui::type::body(), r.w - jsu(8)), r.x + r.w / 2, r.y + r.h / 2,
                        kui::type::body(), THEME_TEXT_DIM, MC_DATUM);
             }
         }
@@ -983,7 +983,7 @@ duk_ret_t JSBindings::js_uiScrollEnd(duk_context* ctx) {
         int barH = r.h * r.h / contentP;
         if (barH < UI::sy(16)) barH = UI::sy(16);
         int barY = r.y + (maxP > 0 ? (r.h - barH) * jsH((int)s_scrollSlot->scroll) / maxP : 0);
-        g->fillRoundRect(r.x + r.w - UI::sx(4), barY, UI::sx(3), barH, UI::sx(1), (uint32_t)THEME_STROKE);
+        g->fillRoundRect(r.x + r.w - jsu(4), barY, jsu(3), barH, jsu(1), (uint32_t)THEME_STROKE);
     }
     s_scrollSlot = nullptr;
     return 0;

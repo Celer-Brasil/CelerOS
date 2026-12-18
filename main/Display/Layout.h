@@ -42,6 +42,12 @@ inline int SETTINGS_TOUCH_Y2 = 275;  // faixa de botoes do settings (fim)
 // ---- Conversores de coordenada (design 240x320 -> tela atual) -------------
 inline int sx(int v) { return v * W / 240; }
 inline int sy(int v) { return v * H / 320; }
+// Ornamentacao, raios e respiros: mesma escala nos dois eixos. Nao
+// aplicar a posicoes nem a extensao dos paineis (estes ocupam a tela).
+inline int su(int v) {
+    const int a = sx(v), b = sy(v);
+    return a < b ? a : b;
+}
 inline int cx()      { return W / 2; }
 inline int cy()      { return H / 2; }
 

@@ -484,11 +484,11 @@ void header(Canvas& c, const Rect& r, const char* title, const char* sub, bool b
     const int h = r.h;
     c.fillRect(r, THEME_CARD);
     c.drawFastHLine(r.x, r.y + h - 1, r.w, THEME_STROKE);
-    int tx = r.x + UI::sx(24);
+    int tx = r.x + UI::su(24);
     if (back) {
         // seta "<" num alvo quadrado de altura h (toque largo, desenho discreto)
         int cx = r.x + h / 2, cy = r.y + h / 2, a = h / 6;
-        if (backPressed) c.fillRoundRect({r.x + UI::sx(4), r.y + UI::sy(4), h - UI::sx(8), h - UI::sy(8)}, UI::sx(8),
+        if (backPressed) c.fillRoundRect({r.x + UI::su(4), r.y + UI::sy(4), h - UI::su(8), h - UI::sy(8)}, UI::su(8),
                                          THEME_RAISED);
         uint32_t col = backPressed ? THEME_TEXT : THEME_ACCENT;
         for (int t = -1; t <= 1; t++) {  // 3px de espessura sem drawWideLine
@@ -499,12 +499,12 @@ void header(Canvas& c, const Rect& r, const char* title, const char* sub, bool b
     } else {
         // marcador de acento a esquerda do titulo
         int mh = h / 3;
-        c.fillRoundRect({r.x + UI::sx(12), r.y + (h - mh) / 2, UI::sx(4), mh}, UI::sx(2), THEME_ACCENT);
+        c.fillRoundRect({r.x + UI::su(12), r.y + (h - mh) / 2, UI::su(4), mh}, UI::su(2), THEME_ACCENT);
     }
-    int right = r.x + r.w - UI::sx(12);
+    int right = r.x + r.w - UI::su(12);
     if (sub && *sub) {
         c.text(sub, right, r.y + h / 2, type::caption(), THEME_TEXT_DIM, MR_DATUM);
-        right -= c.textWidth(sub, type::caption()) + UI::sx(8);
+        right -= c.textWidth(sub, type::caption()) + UI::su(8);
     }
     c.text(c.ellipsize(title, type::title(), right - tx), tx, r.y + h / 2, type::title(), THEME_TEXT, ML_DATUM);
 }
@@ -512,7 +512,7 @@ void header(Canvas& c, const Rect& r, const char* title, const char* sub, bool b
 void button(Canvas& c, const Rect& r, const char* label, ButtonStyle style, bool pressed,
             const lgfx::IFont* font) {
     uint32_t fillc, textc, stroke = 0;
-    int rad = UI::sx(8);
+    int rad = UI::su(8);
     switch (style) {
         case BtnPrimary:
             fillc = pressed ? Icon::mix(THEME_ACCENT, 0x000000, 70) : THEME_ACCENT;
@@ -531,7 +531,7 @@ void button(Canvas& c, const Rect& r, const char* label, ButtonStyle style, bool
     c.fillRoundRect(r, rad, fillc);
     if (stroke) c.drawRoundRect(r, rad, stroke);
     const lgfx::IFont* f = font ? font : type::body();
-    c.text(c.ellipsize(label, f, r.w - UI::sx(8)), r.x + r.w / 2, r.y + r.h / 2, f, textc, MC_DATUM);
+    c.text(c.ellipsize(label, f, r.w - UI::su(8)), r.x + r.w / 2, r.y + r.h / 2, f, textc, MC_DATUM);
 }
 
 void toggle(Canvas& c, const Rect& r, bool on, bool pressed) {
@@ -542,8 +542,8 @@ void toggle(Canvas& c, const Rect& r, bool on, bool pressed) {
     uint32_t fillc = on ? THEME_ACCENT : (pressed ? THEME_RAISED : THEME_CARD);
     c.fillRoundRect(Rect{x, y, w, h}, rad, fillc);
     c.drawRoundRect(Rect{x, y, w, h}, rad, THEME_STROKE);
-    int knob = h - UI::sy(6);
-    c.fillCircle(x + (on ? w - knob / 2 - UI::sx(3) : knob / 2 + UI::sx(3)), y + h / 2, knob / 2,
+    int knob = h - 2 * UI::su(3);
+    c.fillCircle(x + (on ? w - knob / 2 - UI::su(3) : knob / 2 + UI::su(3)), y + h / 2, knob / 2,
                  pressed ? THEME_TEXT_DIM : THEME_TEXT);
 }
 
@@ -583,7 +583,8 @@ void spinner(Canvas& c, const Rect& r, uint32_t color) {
 }
 
 void listFrame(Canvas& c, const Rect& r, int scroll, int contentH) {
-    int radius = UI::sx(10);
+    int radius = UI::su(10);
+    if (radius * 2 > r.h) radius = r.h / 2;
     c.fillRoundRect(r, radius, THEME_CARD);
     // indicador de scroll (so quando o conteudo excede a area)
     if (contentH > r.h) {
@@ -591,13 +592,15 @@ void listFrame(Canvas& c, const Rect& r, int scroll, int contentH) {
         int trackH = r.h - 2 * radius;
         int barH = trackH * r.h / contentH;
         if (barH < UI::sy(16)) barH = UI::sy(16);
+        if (barH > trackH) barH = trackH;
+        if (barH <= 0) return;
         int barY = r.y + radius + (trackH - barH) * scroll / maxScroll;
-        c.fillRoundRect({r.x + r.w - UI::sx(5), barY, UI::sx(3), barH}, UI::sx(1), THEME_STROKE);
+        c.fillRoundRect({r.x + r.w - UI::su(5), barY, UI::su(3), barH}, UI::su(1), THEME_STROKE);
     }
 }
 
 void signalBars(Canvas& c, int right, int cy, int level, uint32_t on, uint32_t off) {
-    int bw = UI::sx(3), gap = UI::sx(2), maxH = UI::sy(14);
+    int bw = UI::su(3), gap = UI::su(2), maxH = UI::sy(14);
     int x = right - 4 * bw - 3 * gap;
     for (int i = 0; i < 4; i++) {
         int h = maxH * (i + 1) / 4;
@@ -608,13 +611,13 @@ void signalBars(Canvas& c, int right, int cy, int level, uint32_t on, uint32_t o
 void listRow(Canvas& c, const Rect& row, const char* label, const char* sub, const char* right, int bars,
              bool enabled, bool pressed, bool selected, bool last, uint32_t rightColor) {
     const int rh = row.h;
-    const int padX = UI::sx(12);
+    const int padX = UI::su(12);
     const int y = row.y;
     if (selected) {
-        c.fillRoundRect({row.x + UI::sx(4), y + UI::sy(2), row.w - UI::sx(8), rh - UI::sy(4)}, UI::sx(6),
+        c.fillRoundRect({row.x + UI::su(4), y + UI::sy(2), row.w - UI::su(8), rh - UI::sy(4)}, UI::su(6),
                         THEME_ACCENT_D);
     } else if (enabled && pressed) {
-        c.fillRoundRect({row.x + UI::sx(4), y + UI::sy(2), row.w - UI::sx(8), rh - UI::sy(4)}, UI::sx(6),
+        c.fillRoundRect({row.x + UI::su(4), y + UI::sy(2), row.w - UI::su(8), rh - UI::sy(4)}, UI::su(6),
                         THEME_RAISED);
     }
     // separador entre linhas
@@ -623,11 +626,11 @@ void listRow(Canvas& c, const Rect& row, const char* label, const char* sub, con
     int rx = row.x + row.w - padX;
     if (bars >= 0) {
         signalBars(c, rx, y + rh / 2, bars, enabled ? THEME_ACCENT : THEME_TEXT_DIM, THEME_STROKE);
-        rx -= UI::sx(26);
+        rx -= UI::su(26);
     }
     if (right && *right) {
         c.text(right, rx, y + rh / 2, type::caption(), rightColor, MR_DATUM);
-        rx -= c.textWidth(right, type::caption()) + UI::sx(8);
+        rx -= c.textWidth(right, type::caption()) + UI::su(8);
     }
     const lgfx::IFont* f = type::body();
     uint32_t color = enabled ? THEME_TEXT : THEME_TEXT_DIM;
@@ -654,7 +657,7 @@ void tabs(Canvas& c, const Rect& r, const char* const* labels, int n, int sel, i
     int rad = r.h / 2;
     c.fillRoundRect(r, rad, THEME_CARD);
     c.drawRoundRect(r, rad, THEME_STROKE);
-    int pad = UI::sx(3);
+    int pad = UI::su(3);
     int segW = (r.w - 2 * pad) / n;
     const lgfx::IFont* f = type::body();
     for (int i = 0; i < n; i++) {
@@ -667,20 +670,22 @@ void tabs(Canvas& c, const Rect& r, const char* const* labels, int n, int sel, i
             c.fillRoundRect(s, s.h / 2, THEME_RAISED);
             tc = THEME_TEXT;
         }
-        c.text(c.ellipsize(labels[i], f, s.w - UI::sx(6)), s.x + s.w / 2, s.y + s.h / 2, f, tc, MC_DATUM);
+        c.text(c.ellipsize(labels[i], f, s.w - UI::su(6)), s.x + s.w / 2, s.y + s.h / 2, f, tc, MC_DATUM);
     }
 }
 
 Rect dialogCard(const Rect& area, int nButtons) {
     (void)nButtons;
     int w = area.w - UI::sx(40);
+    // Um dialogo centralizado, com seus botoes dentro da mesma coluna.
+    if (w > UI::sy(320)) w = UI::sy(320);
     int h = UI::sy(150);
     if (h > area.h) h = area.h;
     return {area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
 }
 
 Rect dialogButton(const Rect& card, int i, int n) {
-    int gap = UI::sx(10);
+    int gap = UI::su(10);
     int bw = (card.w - gap * (n + 1)) / (n > 0 ? n : 1);
     int by = card.y + card.h - UI::sy(44);
     return {card.x + gap + i * (bw + gap), by, bw, UI::sy(34)};
@@ -688,14 +693,14 @@ Rect dialogButton(const Rect& card, int i, int n) {
 
 void dialog(Canvas& c, const Rect& card, const char* title, const char* body, const char* const* buttons,
             const ButtonStyle* styles, int n, int pressed) {
-    int r = UI::sx(12);
+    int r = UI::su(12);
     c.fillRoundRect(card, r, THEME_CARD);
     c.drawRoundRect(card, r, THEME_STROKE);
     // Titulo do dialogo: "Permitir <app>?" com nome longo passava da largura
     // do card e o ellipsize cortava no meio da palavra ("Permitir Web
     // Serve.."). Antes de cortar, cai para a fonte de corpo, que cabe: o
     // texto do titulo importa mais que o tamanho dele.
-    const int titleMaxW = card.w - UI::sx(24);
+    const int titleMaxW = card.w - UI::su(24);
     const lgfx::IFont* titleFont = type::title();
     if (title && c.textWidth(title, titleFont) > titleMaxW) {
         const lgfx::IFont* bodyFont = type::body();
@@ -705,7 +710,7 @@ void dialog(Canvas& c, const Rect& card, const char* title, const char* body, co
            titleFont, THEME_TEXT, MC_DATUM);
     if (body && *body) {
         // corpo em ate 2 linhas centradas em torno do meio do card
-        auto lines = c.wrapText(body, type::body(), card.w - UI::sx(20), 2);
+        auto lines = c.wrapText(body, type::body(), card.w - UI::su(20), 2);
         int lh = c.fontHeight(type::body()) + UI::sy(2);
         int y0 = card.y + UI::sy(62) - (int)(lines.size() - 1) * lh / 2;
         for (size_t i = 0; i < lines.size(); i++) {
@@ -720,7 +725,7 @@ void dialog(Canvas& c, const Rect& card, const char* title, const char* body, co
 int badge(Canvas& c, int x, int y, const char* text, uint32_t color, uint32_t textColor) {
     const lgfx::IFont* f = type::caption();
     int h = c.fontHeight(f) + UI::sy(6);
-    int w = c.textWidth(text, f) + UI::sx(14);
+    int w = c.textWidth(text, f) + UI::su(14);
     c.fillRoundRect({x, y, w, h}, h / 2, color);
     c.text(text, x + w / 2, y + h / 2, f, textColor, MC_DATUM);
     return w;

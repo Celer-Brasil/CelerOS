@@ -181,6 +181,20 @@ for (const c of CASES) {
   };
   const countsOf = (dir) => ruleCounts(linter.lintApp(linter.buildManifest(), { dir }).diagnostics);
 
+  for (const [chip, fast, errors] of [[1, 0, 0], [2, 0, 0], [2, 8, 1], [3, 0, 1]]) {
+    const blob = Buffer.alloc(132);
+    blob.write('CLRN');
+    [128, 4, chip, 58, 1].forEach((n, i) => blob.writeUInt32LE(n, 4 + i * 4));
+    blob.writeUInt32LE(4, 56);
+    blob.writeUInt32LE(8, 60);
+    blob.writeUInt32LE(132, 64);
+    blob.writeUInt32LE(fast, 76);
+    const tmp = tmpApp(os.tmpdir(), {api: 62, requires: ['native']}, 20, undefined, {'core.bin': blob});
+    const counts = countsOf(tmp);
+    check('CLRN chip=' + chip + ' fast=' + fast, (counts['erro:appjson'] || 0) === errors, fmt(counts));
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+
   let dir = tmpApp(os.tmpdir(), {}, 70 * 1024);
   let got = countsOf(dir);
   check('teto: 70KB sem requires = erro pedindo psram',

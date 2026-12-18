@@ -56,7 +56,7 @@ const MAX_ASSET_FILE = _hubLimit('MAX_ASSET_FILE', 128 * 1024);
 const MAX_ASSETS_TOTAL = _hubLimit('MAX_ASSETS_TOTAL', 256 * 1024);
 const MAX_EXTRA_FILES = _hubLimit('MAX_EXTRA_FILES', 16);
 // Parte nativa (API 57, era CLRN): mesmos tetos do celerhub.py (fonte unica
-// via _hubLimit) — .bin com magic "CLRN" e blob de codigo Xtensa, com teto
+// via _hubLimit) — .bin com magic "CLRN" e blob de codigo nativo, com teto
 // proprio FORA do total de assets e requires ["native"] obrigatorio
 const MAX_NATIVE_FILE = _hubLimit('MAX_NATIVE_FILE', 512 * 1024);
 const MAX_NATIVE_TOTAL = _hubLimit('MAX_NATIVE_TOTAL', 512 * 1024);
@@ -1159,8 +1159,11 @@ function lintAppJson(dir, manifest) {
           const hsize = head.readUInt32LE(4), bsize = head.readUInt32LE(8);
           const chip = head.readUInt32LE(12), bapi = head.readUInt32LE(16);
           const cnt = head.readUInt32LE(20);
-          let hdrOk = (hsize === 96 || hsize === 128) &&
-              chip <= 1 && cnt >= 1 && cnt <= 8;
+          // CLRN 2 (RV32) usa globais PC-relativos: fastSize deve ser zero.
+          const validChip = chip <= 1 || (chip === 2 && hsize === 128 &&
+              head.length >= 128 && head.readUInt32LE(76) === 0);
+          let hdrOk = (hsize === 96 || hsize === 128) && head.length >= hsize &&
+              validChip && cnt >= 1 && cnt <= 8;
           if (hdrOk && hsize === 96) {
             hdrOk = bsize === st.size - 96;
           } else if (hdrOk) {

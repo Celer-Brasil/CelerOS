@@ -654,7 +654,9 @@ def validate(folder: Path, strip=True, snapshot=None):
                 chip = int.from_bytes(head[12:16], "little")
                 bapi = int.from_bytes(head[16:20], "little")
                 cnt = int.from_bytes(head[20:24], "little")
-                ok_h = hsize in (96, 128) and chip in (0, 1) and \
+                chip_ok = chip in (0, 1) or (chip == 2 and hsize == 128 and
+                                             int.from_bytes(head[76:80], "little") == 0)
+                ok_h = hsize in (96, 128) and chip_ok and \
                     bapi <= MAX_API_LEVEL and 1 <= cnt <= 8
                 if ok_h and hsize == 96:
                     # v1: so a imagem; tabela/savestate inexistentes

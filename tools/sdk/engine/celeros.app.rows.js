@@ -22,7 +22,7 @@ var A = require('celeros.app');
 var S = System;
 
 A.rows = {
-    version: '1.0.3',
+    version: '1.1.0',
 
     // pintor de linha do form: (r, x, y, w, h, state)
     formRow: function (r, x, y, w, h, st) {
@@ -31,10 +31,19 @@ A.rows = {
         var dis = r.k === 'info' || r.k === 'secao';
         var lh = UI.lineHeight('body');
         var cap = UI.lineHeight('caption');
+        // Mede uma unica vez, inclusive para getters de hardware. Um IP
+        // curto nao deve reservar a largura de um nome de fuso completo.
+        var value;
+        if (r.k === 'choice') {
+            var opts = r.opts || [], index = r.get() | 0;
+            var v = opts.length ? opts[((index % opts.length) + opts.length) % opts.length] : '';
+            value = String(v === undefined ? '' : v);
+        } else if (r.k === 'picker') value = String(r.items[r.get()] || '');
+        else if (r.k === 'info') value = String(r.right);
         var rw = r.k === 'toggle' ? 50
                : r.k === 'gauge' ? 88
                : r.k === 'stepper' ? 112
-               : (r.k === 'choice' || r.k === 'picker' || r.k === 'info') ? 120
+               : value !== undefined ? Math.min(Math.floor(w * 0.62), UI.measure(value, 'caption') + 6)
                : 0;
         var lw = w - 8 - rw;
         if (lw < 8) lw = 8;
@@ -84,25 +93,11 @@ A.rows = {
             UI.text(String(r.fmt ? r.fmt(sv) : sv), x + w - 56,
                     y + Math.round((h - lh) / 2),
                     { role: 'body', align: 'center', color: T.text, w: 44, lines: 1 });
-        } else if (r.k === 'choice') {
-            // indice negativo (`-1 % 3` = -1) e opts vazio/ausente mostravam
-            // "undefined"; modulo tem que dobrar e opts vazio vira texto vazio
-            var co = r.opts || [], cv = r.get() | 0;
-            var ci = co.length ? ((cv % co.length) + co.length) % co.length : 0;
-            UI.text(String(co[ci] === undefined ? '' : co[ci]), x + w - 8,
-                    y + Math.round((h - cap) / 2),
-                    { role: 'caption', align: 'right', color: T.textDim,
-                      w: 112, lines: 1 });
-        } else if (r.k === 'picker') {
-            UI.text(String(r.items[r.get()] || ''), x + w - 8,
-                    y + Math.round((h - cap) / 2),
-                    { role: 'caption', align: 'right', color: T.textDim,
-                      w: 112, lines: 1 });
-        } else if (r.k === 'info') {
-            UI.text(String(r.right), x + w - 8, y + Math.round((h - cap) / 2),
+        } else if (value !== undefined) {
+            UI.text(value, x + w - 4, y + Math.round((h - cap) / 2),
                     { role: 'caption', align: 'right',
                       color: r.rightColor === undefined ? T.textDim : r.rightColor,
-                      w: 112, lines: 1 });
+                      w: Math.max(1, rw - 4), lines: 1 });
         }
     }
 };

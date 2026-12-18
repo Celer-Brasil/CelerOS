@@ -19,12 +19,12 @@ declare namespace A {
         note(s: string, color?: number): void;
         err(s: string): void;
         clear(): void;
-        /** desenha na area (0,top)..(W,top+h); devolve a altura do conteudo */
+        /** desenha na area horizontal definida por area, de top a top+h; devolve a altura do conteudo */
         draw(full: boolean, h?: number): number;
     }
     const chat: {
         version: string;
-        /** o = { max (60), bw (180), top (4), pad (8) } */
-        new(o?: { max?: number; bw?: number; top?: number; pad?: number }): Transcript;
+        /** o = { max (60), bw (180), top (4), pad (8), area (limites horizontais), lead (espaco inicial rolavel) } */
+        new(o?: { max?: number; bw?: number; top?: number; pad?: number; area?: { x: number; w: number }; lead?: number }): Transcript;
     };
 }

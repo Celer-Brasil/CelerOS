@@ -24,9 +24,8 @@ apps/WiFi
 # Sem launcher visual nao ha grade: os 204KB de icones nao servem de nada.
 icons
 # A fabrica leva Barebone + Celer Agent (headless): so os modulos do fecho
-# desses dois (celeros.app + celeros.cloud) precisam estar na imagem.
+# desses dois (app, cloud, layout e caps) precisam estar na imagem.
 modules/celeros.app.ai
-modules/celeros.app.caps
 modules/celeros.app.chat
 modules/celeros.app.data
 modules/celeros.app.fmt
@@ -47,5 +46,3 @@ modules/celeros.mesh
 modules/celeros.ui.icons
 modules/celeros.usb
 modules/celeros.usb.escpos
-# O perfil headless nao inclui os apps que usam o layout de tela.
-modules/celeros.app.layout

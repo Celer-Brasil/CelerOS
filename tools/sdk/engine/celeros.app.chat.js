@@ -21,19 +21,22 @@ var A = require('celeros.app');
 require('celeros.app.text');
 
 A.chat = {
-    version: '1.0.0',
+    version: '1.1.0',
 
-    // novas transcript; o = { max, bw, top, pad }
+    // novas transcript; o = { max, bw, top, pad, area, lead }
     new: function (o) {
         o = o || {};
         var T = A.T || System.theme();
-        var W = 240;
+        var X = o.area ? o.area.x : 0;
+        var W = o.area ? o.area.w : System.screenWidth();
+        // Reserva rolavel para um cabecalho sobreposto, fora da fila de mensagens.
+        var lead = o.lead || 0;
         var PAD = o.pad || 8;
         var t = {
             view: [],                        // {k,s,c,bw,h}
             busy: false,                     // balao "pensando" no fim
             max: o.max || 60,                // baloes em vista
-            bw: o.bw || 180,                 // largura maxima do balao
+            bw: Math.min(W - 16, o.bw || 180),                 // largura maxima do balao
             top: o.top === undefined ? 4 : o.top,
             height: 0
         };
@@ -60,35 +63,35 @@ A.chat = {
         t.err = function (s) { push('note', s, T.err); };
         t.clear = function () { t.view = []; UI.invalidate(); };
 
-        // desenha a conversa na area (0, top)..(W, top+h); chame dentro do
+        // desenha a conversa na area (X, top)..(X+W, top+h); chame dentro do
         // frame (A.run faz begin/end). Devolve a altura do conteudo.
         t.draw = function (full, h) {
-            var y = t.top + 6;
+            var y = lead + 6;
             var i, it;
             for (i = 0; i < t.view.length; i++) y += t.view[i].h + 8;
             if (t.busy) y += 36;
             var contentH = y;
             t.height = contentH;
-            var hh = h || (320 - t.top - 44);
-            var off = UI.scrollBegin('kit:chat', 0, t.top, W, hh, Math.max(hh, contentH));
+            var hh = Math.max(1, h === undefined ? System.screenHeight() - t.top - 44 : h);
+            var off = UI.scrollBegin('kit:chat', X, t.top, W, hh, Math.max(hh, contentH));
             // gancho do harness (o teste de arrasto do Chat IA amostra o
             // deslocamento por frame) — no device __harness nao existe
             if (typeof __harness !== 'undefined') {
                 __harness.chatOff = off;
                 __harness.chatMax = Math.max(0, contentH - hh);
             }
-            y = t.top + 6 - off;
+            y = t.top + lead + 6 - off;
             for (i = 0; i < t.view.length; i++) {
                 it = t.view[i];
                 var vis = y + it.h >= t.top && y < t.top + hh;
                 if (it.k === 'note') {
                     if (full && vis) {
-                        UI.text(it.s, W / 2, y, { role: 'caption', align: 'center',
+                        UI.text(it.s, X + W / 2, y, { role: 'caption', align: 'center',
                                                   color: it.c, w: W - 24, lines: 64, id: i });
                     }
                 } else {
                     var mine = it.k === 'user';
-                    var x = mine ? W - 8 - it.bw : 8;
+                    var x = X + (mine ? W - 8 - it.bw : 8);
                     var bg = mine ? T.accentD : T.raised;
                     if (full && vis) {
                         System.fillRoundRect(x, y, it.bw, it.h, 12, bg);
@@ -98,10 +101,10 @@ A.chat = {
                 y += it.h + 8;
             }
             if (t.busy) {
-                if (full) System.fillRoundRect(8, y, 64, 28, 12, T.raised);
-                UI.spinner(40, y + 14, 9);
+                if (full) System.fillRoundRect(X + 8, y, 64, 28, 12, T.raised);
+                UI.spinner(X + 40, y + 14, 9);
             } else if (!t.view.length && full) {
-                UI.text('Sem mensagens', W / 2, t.top + hh / 2 - 8,
+                UI.text('Sem mensagens', X + W / 2, t.top + hh / 2 - 8,
                         { role: 'caption', align: 'center', color: T.textDim });
             }
             UI.scrollEnd();

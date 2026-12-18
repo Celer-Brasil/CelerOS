@@ -48,45 +48,52 @@ require("celeros.app.icons");
 A.init();
 
 var T = A.style.T;
-var SAFE = A.style.content();          // area segura do vidro (top/bottom com inset)
+require("celeros.app.layout");
+var SAFE = A.layout.bounds({ pad: 8 });
+var wide = A.layout.columns(SAFE, 340, 8) >= 2;
+var clockBox = wide ? A.layout.cell(SAFE, 2, 1, 0, 8) : SAFE;
+var details = wide ? A.layout.cell(SAFE, 2, 1, 1, 8) : SAFE;
+var clockX = clockBox.x + Math.floor(clockBox.w / 2);
+var detailsX = details.x + Math.floor(details.w / 2);
 var L = { x: SAFE.x, w: SAFE.w, bottom: SAFE.y + SAFE.h, cx: A.L.cx };
 var INFO = {};
 try { INFO = System.getInfo() || {}; } catch (e0) { INFO = {}; }
-var INS = INFO.inset || 0;
 var CUSTOM = !!(A.custom && A.custom.call);   // hub antigo do kit: sem A.custom
 
 // vidro grande (watch/4"): digitos de 75 px (fonte 8); senao a 24 px (4)
 var BIGF = (INFO.screenW || 240) >= 400 ? 8 : 4;
 
-var TOPY = 10 + Math.round(INS / 2);   // faixa de status
+var TOPY = SAFE.y + 2;   // faixa de status
 var BOTY = L.bottom - 2;               // ultima linha segura
 var GLASS = T.card;                    // pilula de vidro (token do tema)
 var PILL_OPTS = { bg: GLASS, clear: false };
 var CLEAR_OPTS = { bg: T.bg, clear: true };
 
 // ---- layout (tudo relativo a A.L; nada de tamanho fixo de tela) -------------
-var STW = Math.min(L.w, 190), STX = L.cx - Math.round(STW / 2);
+var STW = Math.min(clockBox.w, 208), STX = clockX - Math.round(STW / 2);
 // pilula da hora: duas cabem com os pontos no vidro; a fonte e a maior que
 // cabe nos dois digitos (o watch redondo encolhe a largura segura)
-var TW2 = System.textWidth("00", BIGF);
-var PW = Math.min(96, Math.round((L.w - 12) / 2));
+var PW = Math.floor((clockBox.w - 12) / 2);
 var CLKF = BIGF;
-while (CLKF > 2 && System.textWidth("00", CLKF) > PW - 12) CLKF--;
+while (CLKF > 2 && (System.textWidth("00", CLKF) > PW - 8 ||
+       System.fontHeight(CLKF) * 1.5 > (wide ? 106 : BOTY - TOPY - 184))) CLKF--;
 var PH = Math.max(36, Math.round(System.fontHeight(CLKF) * 1.5));   // altura da pilula
-var CLKW = PW * 2 + 12, CLKX = L.cx - Math.round(CLKW / 2);
+var CLKW = PW * 2 + 12, CLKX = clockX - Math.round(CLKW / 2);
 // fonte do estilo minimo: a maior que cabe na largura segura (watch redondo)
 var MF = BIGF;
 while (MF > 1 && System.textWidth("00:00", MF) > L.w - 12) MF--;
-var CTOP = 56, CBOT = BOTY - 112;
-var BLOCK = PH + 28;
-var CY0 = CTOP + Math.max(0, Math.round((CBOT - CTOP - BLOCK) / 2));
-var DW = Math.min(L.w, 150), DX = L.cx - Math.round(DW / 2), DH = 20;
+var CTOP = TOPY + 26, CBOT = wide ? BOTY : BOTY - 124;
+var DH = Math.max(20, System.fontHeight(2) + 4);
+var CY0 = CTOP + Math.max(0, Math.floor((CBOT - CTOP - PH - DH - 8) / 2));
+var DW = Math.min(clockBox.w, 184), DX = clockX - Math.round(DW / 2);
 var DY = CY0 + PH + 8;
-var SW = Math.min(L.w, 180), SX = L.cx - Math.round(SW / 2);
-var SY = BOTY - 112, SH = 40;
-var SEW = Math.min(L.w - 40, 150), SEX = L.cx - Math.round(SEW / 2), SEY = BOTY - 72, SEH = 20;
-var FW = 160, FX = L.cx - 80, FY = BOTY - 26, FH = 22;
-var FACE_Y = TOPY + 24, FACE_BOT = BOTY - 52;   // mostrador analogico (acima dos plugins)
+var SW = Math.min(details.w, 188), SX = detailsX - Math.round(SW / 2);
+var SY = wide ? TOPY + 42 : BOTY - 120, SH = wide ? 56 : 40;
+var SEW = Math.min(details.w, 164), SEX = detailsX - Math.round(SEW / 2);
+var SEY = wide ? SY + SH + 12 : BOTY - 76, SEH = wide ? 26 : 20;
+var FW = Math.min(details.w, 180), FX = detailsX - Math.round(FW / 2);
+var FY = BOTY - 26, FH = 22;
+var FACE_Y = TOPY + 26, FACE_BOT = wide ? BOTY : BOTY - 82;
 var FACE_H = FACE_BOT - FACE_Y;
 
 var HAS_BATI = typeof System.batteryInfo === "function";
@@ -185,7 +192,8 @@ function scanPlugins() {
 }
 
 function pluginRect(i) {
-    return { x: L.cx - 84, y: BOTY - 52 - i * 26, w: 168, h: 22 };
+    var w = Math.min(168, details.w);
+    return { x: detailsX - Math.floor(w / 2), y: BOTY - 52 - i * 26, w: w, h: 22 };
 }
 
 // pintor de uma linha de plugin: pilula quando ha wallpaper (bg != null, o
@@ -343,7 +351,7 @@ function batteryColor(n) {
 
 // glifo de bateria: contorno + carga interna + polo
 function batteryGlyph(x, cy, pct, chg) {
-    var w = 18, h = 9, y = cy - Math.round(h / 2);
+    var w = A.layout.widthForHeight(18), h = 9, y = cy - Math.round(h / 2);
     var col = chg ? T.ok : (pct <= 15 ? T.err : T.text);
     System.drawRoundRect(x, y, w, h, 2, col);
     System.fillRect(x + w, y + 3, 2, 3, col);
@@ -370,7 +378,7 @@ function paintStatus(x, y, w, h, n) {
     var px = x + 9, cy = y + Math.round(h / 2);
     var bt = batteryText(n);
     if (bt) {
-        if (n.pct >= 0) { batteryGlyph(px, cy, n.pct, n.chg); px += 24; }
+        if (n.pct >= 0) { batteryGlyph(px, cy, n.pct, n.chg); px += A.layout.widthForHeight(18) + 6; }
         System.setTextColor(batteryColor(n));
         System.setTextDatum(4);   // ML
         System.drawString(bt, px, cy, 1);
@@ -411,7 +419,7 @@ function paintDate(x, y, w, h, n) {
 
 function paintSteps(x, y, w, h, n) {
     pill(x, y, w, h, 12);
-    var sy = y + 4;
+    var sy = y + Math.floor((h - 36) / 2);
     if (n.steps < 0) {
         mid("sem sensor de passos", x, y, w, h, 1, T.textDim);
         return;
@@ -478,7 +486,7 @@ function ringArc(frac, r, col) {
 function paintAnalog(x, y, w, h, n) {
     System.fillRect(x, y, w, h, T.bg);
     var cx = x + Math.round(w / 2), cy = y + Math.round(h / 2);
-    var R = Math.min(92, Math.floor(h / 2) - 18, Math.floor(w / 2) - 18);
+    var R = Math.min(Math.floor(h / (2 * FYS)) - 18, Math.floor(w / (2 * FXS)) - 18);
     if (R < 30) R = 30;
     AN_CX = cx; AN_CY = cy;
     if (!plugins.length) {   // com plugin a banda fica limpa de arcos
@@ -510,14 +518,17 @@ function paintMinimal(x, y, w, h, n) {
     System.fillRect(x, y, w, h, T.bg);
     var t = splitHM(n.time);
     var fh = System.fontHeight(MF);
-    mid(t[0] + ":" + t[1], 0, 104, 240, fh + 8, MF, T.textDim);
+    var dateH = System.fontHeight(2) + 4, cap = System.fontHeight(1) + 4;
+    var top = SAFE.y + Math.floor((SAFE.h - fh - dateH - 2 * cap - 12) / 2);
+    mid(t[0] + ":" + t[1], SAFE.x, top, SAFE.w, fh + 8, MF, T.text);
     var ds = (n.wd >= 0 ? DIA3[n.wd] + "  " : "") + n.date.substring(0, 5);
-    mid(ds, 0, 156, 240, 16, 2, T.stroke);
-    if (t[2]) mid(t[2], 0, 176, 240, 12, 1, T.stroke);
+    top += fh + 12;
+    mid(ds, SAFE.x, top, SAFE.w, dateH, 2, T.textDim);
+    if (t[2]) mid(t[2], SAFE.x, top + dateH, SAFE.w, cap, 1, T.textDim);
     if (n.unread > 0) mid(n.unread + (n.unread === 1 ? " nova" : " novas"),
-                          0, 192, 240, 12, 1, T.accent);
+                          SAFE.x, top + dateH + cap, SAFE.w, cap, 1, T.accent);
     var bt = batteryText(n);
-    if (bt && (n.pct <= 20 || n.chg)) mid(bt, 0, BOTY - 21, 240, 12, 1, batteryColor(n));
+    if (bt && (n.pct <= 20 || n.chg)) mid(bt, SAFE.x, BOTY - cap, SAFE.w, cap, 1, batteryColor(n));
 }
 
 // ---- pintores de peca (sem alocacao por frame) ------------------------------
@@ -563,7 +574,7 @@ function digitalPieces(n) {
         A.custom("clock", CLKX, CY0, CLKW, PH, clockSig(n), drawClockP, PILL_OPTS);
         A.custom("date", DX, DY, DW, DH, dateSig(n), drawDateP, PILL_OPTS);
         A.custom("steps", SX, SY, SW, SH, stepsSig(n), drawStepsP, PILL_OPTS);
-        if (plugins.length < 2)
+        if (wide || plugins.length < 2)
             A.custom("secs", SEX, SEY, SEW, SEH, String(n.sec), drawSecsP, PILL_OPTS);
         drawPluginPieces();
         A.custom("footer", FX, FY, FW, FH, footerSig(n), drawFooterP, PILL_OPTS);
@@ -572,7 +583,7 @@ function digitalPieces(n) {
         paintClock(CLKX, CY0, CLKW, PH, n);
         paintDate(DX, DY, DW, DH, n);
         paintSteps(SX, SY, SW, SH, n);
-        if (plugins.length < 2) paintSecs(SEX, SEY, SEW, SEH, n);
+        if (wide || plugins.length < 2) paintSecs(SEX, SEY, SEW, SEH, n);
         digitalPluginPaint();
         paintFooter(FX, FY, FW, FH, n);
     }
@@ -611,7 +622,7 @@ function digitalAll(n, c) {
 
 function analogAll(n, c) {
     if (CUSTOM) {
-        A.custom("analog", L.x, FACE_Y, L.w, FACE_H, faceSig(n), drawAnalogP,
+        A.custom("analog", clockBox.x, FACE_Y, clockBox.w, FACE_H, faceSig(n), drawAnalogP,
                  { bg: T.bg, clear: true });
         A.custom("status", STX, TOPY, STW, 22, statusSig(n), drawStatusP, PILL_OPTS);
         drawPluginPieces();
@@ -624,7 +635,7 @@ function analogAll(n, c) {
         if (s === lastSig) return;
         lastSig = s;
     }
-    paintAnalog(L.x, FACE_Y, L.w, FACE_H, n);
+    paintAnalog(clockBox.x, FACE_Y, clockBox.w, FACE_H, n);
     paintStatus(STX, TOPY, STW, 22, n);
     digitalPluginPaint();
     paintFooter(FX, FY, FW, FH, n);

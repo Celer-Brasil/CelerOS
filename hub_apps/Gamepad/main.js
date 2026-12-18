@@ -14,7 +14,16 @@ var G = require("celeros.gamepad");
 
 A.init();
 var T = A.style.T;
-var LX = A.L.x, LW = A.L.w, CX = A.L.cx, BOT = A.L.bottom;
+require("celeros.app.layout");
+var area = A.layout.bounds({ top: 40 });
+var scan = A.layout.constrain(area, 740);
+var LX = scan.x, LW = scan.w, BOT = area.y + area.h;
+var capH = UI.lineHeight("caption");
+var axes = { x: area.x, y: area.y, w: area.w, h: Math.floor(area.h * 0.31) };
+var keys = { x: area.x, y: axes.y + axes.h + 5, w: area.w, h: BOT - axes.y - axes.h - 94 };
+var triggers = { x: area.x, y: BOT - 85, w: area.w, h: 20 };
+var keyNames = ["a", "b", "x", "y", "l1", "r1", "ls", "rs", "select", "start", "guide"];
+var keyLabels = ["A", "B", "X", "Y", "L1", "R1", "LS", "RS", "SEL", "Start", "OS"];
 
 var HAS_BT = typeof BT !== "undefined";
 var HAS_PADBUS = typeof Input !== "undefined" && typeof Input.padState === "function";
@@ -51,40 +60,63 @@ function phaseInfo() {
     if (s.phase === "error") return "erro: " + (s.err || "?");
     if (s.phase === "connecting") return "conectando...";
     if (s.phase === "ready") return "pronto: " + (s.name || s.addr);
-    return "procurando pelo pad...";
+    return "Pronto para procurar";
 }
 
 // ---------------------------------------------------------------- live --
-function stickBox(x, y, vx, vy, label) {
-    A.style.card(x, y, 64, 64, { draw: function (c) {
-        var cx = c.x + 32, cy = c.y + 26;
-        System.drawCircle(cx, cy, 22, T.stroke);
-        System.drawCircle(cx, cy, 2, T.stroke);
-        var dx = Math.round(vx * 18), dy = Math.round(vy * 18);
-        System.fillCircle(cx + dx, cy + dy, 6, Math.abs(vx) + Math.abs(vy) > 0.01 ? T.ok : T.textDim);
-        UI.text(label, c.x + 6, c.y + 48, { role: "caption", color: T.textDim, w: 52, lines: 1 });
-    }});
+function center(text, cx, cy, color) {
+    System.setTextDatum(5);
+    System.setTextColor(color);
+    System.drawString(text, cx, cy, 1);
+    System.setTextDatum(0);
 }
 
-function btnDot(x, y, on, label) {
-    System.fillCircle(x + 11, y + 11, on ? 11 : 9, on ? T.ok : T.stroke);
-    System.drawCircle(x + 11, y + 11, 9, on ? T.ok : T.stroke);
-    UI.text(label, x, y + 6, { role: "caption", w: 22, lines: 1,
-                               color: on ? T.bg : T.textDim });
+function axis(i, label, vx, vy) {
+    var r = A.layout.cell(axes, 3, 1, i, 5);
+    var cx = r.x + Math.floor(r.w / 2), cy = r.y + Math.floor((r.h - capH) / 2);
+    var radius = Math.floor((r.h - capH - 10) / 2);
+    var norm = Math.max(1, Math.sqrt(vx * vx + vy * vy));
+    var dx = Math.round(A.layout.widthForHeight(radius - 5) * vx / norm);
+    var dy = Math.round((radius - 5) * vy / norm);
+    A.custom("axis" + i, r.x, r.y, r.w, r.h, dx + "/" + dy, function () {
+        System.fillRoundRect(r.x, r.y, r.w, r.h, 9, T.card);
+        System.drawCircle(cx, cy, radius, T.stroke);
+        System.drawCircle(cx, cy, 2, T.stroke);
+        System.fillCircle(cx + dx, cy + dy, 5, dx || dy ? T.ok : T.textDim);
+        center(label, cx, r.y + r.h - Math.floor(capH / 2) - 2, T.textDim);
+    }, { clear: true, bg: T.bg });
+}
+
+function key(i, down) {
+    var cell = A.layout.cell(keys, 6, 2, i, 3);
+    // Fundo e rotulo pertencem ao mesmo slot: o realce precisa mudar
+    // tambem quando o firmware so redesenha o botao que mudou.
+    A.custom("key" + i, cell.x, cell.y, cell.w, cell.h, down ? "1" : "0", function (x, y, w, h) {
+        System.fillRoundRect(x, y, w, h, 6, down ? T.ok : T.raised);
+        center(keyLabels[i], x + Math.floor(w / 2), y + Math.floor(h / 2), down ? T.bg : T.text);
+    }, { clear: false });
+}
+
+function trigger(index, value) {
+    var r = A.layout.cell(triggers, 2, 1, index, 8);
+    UI.text(index ? "R2" : "L2", r.x, r.y, { role: "caption", color: T.textDim });
+    UI.progress(r.x + 20, r.y + Math.floor(capH / 2) - 3, r.w - 20, 6,
+                Math.round(Math.max(0, Math.min(1, value)) * 100));
 }
 
 function telaLive() {
     var s = BT.state();
     if (s.phase !== "ready") {
+        gp = st = null;
         A.toast("pad desconectado");
-        return "pads";
+        return A.BACK;
     }
     var h = A.header(gp ? gp.name : "Gamepad", { sub: "BLE HID" });
     if (h) {
         G.disconnect();
         gp = null;
         UI.invalidate();
-        return "pads";
+        return A.BACK;
     }
 
     // visao do OS primeiro (funciona com o driver Controle BT rodando — ele
@@ -97,61 +129,23 @@ function telaLive() {
         st = gp.poll() || st;
     }
 
-    // sticks
-    stickBox(LX, 46, st ? st.lx : 0, st ? -st.ly : 0, "L");
-    stickBox(LX + 72, 46, st ? st.rx : 0, st ? -st.ry : 0, "R");
-
-    // dpad + gatilhos
-    var dp = st ? st.dpad : "";
-    A.style.card(LX + 144, 46, LW - 144, 64, { draw: function (c) {
-        var cx = c.x + 28, cy = c.y + 26;
-        System.drawCircle(cx, cy, 20, T.stroke);
-        var ar = dp.indexOf("n") >= 0 || dp === "ne" || dp === "nw";
-        var er = dp.indexOf("e") >= 0 || dp === "ne" || dp === "se";
-        var sr = dp.indexOf("s") >= 0 || dp === "se" || dp === "sw";
-        var wr = dp.indexOf("w") >= 0 || dp === "nw" || dp === "sw";
-        if (ar) System.fillTriangle(cx, cy - 18, cx - 5, cy - 9, cx + 5, cy - 9, T.ok);
-        else System.drawTriangle(cx, cy - 18, cx - 5, cy - 9, cx + 5, cy - 9, T.stroke);
-        if (sr) System.fillTriangle(cx, cy + 18, cx - 5, cy + 9, cx + 5, cy + 9, T.ok);
-        else System.drawTriangle(cx, cy + 18, cx - 5, cy + 9, cx + 5, cy + 9, T.stroke);
-        if (er) System.fillTriangle(cx + 18, cy, cx + 9, cy - 5, cx + 9, cy + 5, T.ok);
-        else System.drawTriangle(cx + 18, cy, cx + 9, cy - 5, cx + 9, cy + 5, T.stroke);
-        if (wr) System.fillTriangle(cx - 18, cy, cx - 9, cy - 5, cx - 9, cy + 5, T.ok);
-        else System.drawTriangle(cx - 18, cy, cx - 9, cy - 5, cx - 9, cy + 5, T.stroke);
-        // gatilhos L2/R2
-        var l2 = st ? st.l2 : 0, r2 = st ? st.r2 : 0;
-        System.fillRect(c.x + 52, c.y + 8, 6, 40, T.stroke);
-        System.fillRect(c.x + 52, c.y + 8 + Math.round((1 - l2) * 40), 6, Math.round(l2 * 40), T.ok);
-        System.fillRect(c.x + 62, c.y + 8, 6, 40, T.stroke);
-        System.fillRect(c.x + 62, c.y + 8 + Math.round((1 - r2) * 40), 6, Math.round(r2 * 40), T.ok);
-        UI.text("L2", c.x + 52, c.y + 48, { role: "caption", color: T.textDim, w: 14, lines: 1 });
-        UI.text("R2", c.x + 62, c.y + 48, { role: "caption", color: T.textDim, w: 14, lines: 1 });
-    }});
-
-    // botoes nomeados (2 fileiras)
+    var dp = st ? st.dpad || "" : "";
+    axis(0, "L", st ? st.lx : 0, st ? -st.ly : 0);
+    axis(1, "Direção", dp.indexOf("e") >= 0 ? 1 : dp.indexOf("w") >= 0 ? -1 : 0,
+         dp.indexOf("s") >= 0 ? 1 : dp.indexOf("n") >= 0 ? -1 : 0);
+    axis(2, "R", st ? st.rx : 0, st ? -st.ry : 0);
+    trigger(0, st ? st.l2 : 0);
+    trigger(1, st ? st.r2 : 0);
     var b = st ? st.buttons : {};
-    var nomes1 = ["a", "b", "x", "y", "l1", "r1"];
-    var nomes2 = ["ls", "rs", "select", "start", "guide"];
-    for (var i = 0; i < nomes1.length; i++) {
-        btnDot(LX + i * 26, 122, !!b[nomes1[i]], nomes1[i]);
+    for (var i = 0; i < keyNames.length; i++) key(i, b[keyNames[i]]);
+    var extras = [];
+    if (st && st.b) for (var k = 0; k < st.b.length; k++) {
+        if (keyNames.indexOf(st.b[k]) < 0 && st.b[k] !== "l2" && st.b[k] !== "r2") extras.push(st.b[k]);
     }
-    for (var j = 0; j < nomes2.length; j++) {
-        btnDot(LX + j * 26, 148, !!b[nomes2[j]], nomes2[j]);
-    }
-    if (st && st.b && st.b.length) {
-        var extras = [];
-        for (var k = 0; k < st.b.length; k++) {
-            if (nomes1.indexOf(st.b[k]) < 0 && nomes2.indexOf(st.b[k]) < 0) extras.push(st.b[k]);
-        }
-        if (extras.length) {
-            UI.text("+ " + extras.join(" "), LX, 176, { role: "caption", color: T.warn, w: LW, lines: 1 });
-        }
-    }
-
     // status + rumble
-    var bat = s.battery >= 0 ? "bateria " + s.battery + "%" : "sem bateria";
-    UI.text(bat + " · rssi " + s.rssi, LX, 194, { role: "caption", color: T.textDim, w: LW, lines: 1 });
-    if (A.style.button("Rumble", LX, 216, LW, 38, { variant: "filled" })) {
+    var bat = s.battery >= 0 ? "bateria " + s.battery + "%" : "bateria indisponível";
+    UI.text(bat + " · " + s.rssi + " dBm" + (extras.length ? " · " + extras.join(" ") : ""), LX, BOT - 62, { role: "caption", color: T.textDim, w: LW, lines: 1 });
+    if (A.style.button("Rumble", LX, BOT - 40, LW, 40)) {
         gp.rumble(0.3, 1.0, 400);
     }
 }
@@ -199,10 +193,12 @@ function telaPads() {
         });
     }
     if (!rows.length) {
-        UI.text("Coloque o pad em modo de pareamento (segure o botao de parear) e toque em Procurar.",
+        UI.text("Ative o pareamento do controle e toque em Procurar pads.",
                 LX, 142, { role: "caption", color: T.textDim, w: LW, lines: 4 });
     }
-    var sel = UI.list("g-list", LX, 140, LW, BOT - 190, rows, { rowH: 48 });
+    var bon = BT.paired() || [];
+    var sel = rows.length ? UI.list("g-list", LX, 140, LW, BOT - 140 - (bon.length ? 40 : 0),
+                                    rows, { rowH: 48 }) : -1;
     if (sel >= 0) {
         var alvo = pads[sel];
         busyMsg = "conectando...";
@@ -214,9 +210,11 @@ function telaPads() {
             UI.invalidate();
             return;
         }
+        st = null;
         gp = G.setup();
         if (!gp) {
-            A.toast("pad sem HID map legivel");
+            G.disconnect();
+            A.toast("Mapa HID ilegível");
             return;
         }
         UI.invalidate();
@@ -224,10 +222,11 @@ function telaPads() {
     }
 
     // bonds conhecidos (reconectar sem scan): botao "esquecer" por peer
-    var bon = HAS_BT ? BT.paired() : [];
+    var bonds = { x: LX, y: BOT - 34, w: LW, h: 34 };
     for (var q = 0; q < bon.length && q < 2; q++) {
-        if (A.style.button("Esquecer " + bon[q].addr.slice(-5), LX + q * 118, BOT - 26,
-                           114, 22, { variant: "ghost" })) {
+        var bond = A.layout.cell(bonds, Math.min(2, bon.length), 1, q, 4);
+        if (A.style.button("Esquecer " + bon[q].addr.slice(-5), bond.x, bond.y,
+                           bond.w, bond.h, { variant: "ghost", role: "caption" })) {
             BT.forget(bon[q].addr);
             A.toast("bond apagado");
         }

@@ -350,6 +350,17 @@ module.exports = function (check) {
     try { t.busy = true; t.draw(true, 200); t.busy = false; t.draw(true, 200); } catch (e) { drawOk = false; }
     check('chat: draw com e sem busy nao estoura', drawOk, '');
 
+    var viewport, bubbles = [];
+    c.env.UI.scrollBegin = function (id, x, y, w, h) { viewport = [x, y, w, h]; return 0; };
+    c.S.fillRoundRect = function (x, y, w) { bubbles.push([x, y, w]); };
+    t = c.A.chat.new({ top: 48, lead: 6, area: { x: 24, w: 192 }, bw: 216 });
+    t.user('oi'); t.bot('resposta');
+    var content = t.draw(true, 100);
+    check('chat: margens nos dois lados e altura independente da origem da janela',
+          String(viewport) === '24,48,192,100' && t.bw === 176 && bubbles.length === 2 &&
+          bubbles[0][0] + bubbles[0][2] === 208 && bubbles[0][1] === 60 && bubbles[1][0] === 32 &&
+          content === t.view[0].h + t.view[1].h + 28, JSON.stringify(bubbles));
+
     // ================================================================ ai
     c = fresh(['ai'], function (env) {
         env.__harness.setAiResponse({ ok: true, content: 'resposta!', usage: { total_tokens: 42 } });

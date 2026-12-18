@@ -114,6 +114,48 @@ module.exports = function (check) {
     check('layout: cantos do relogio e rodape em escalas diferentes',
           area.x === 24 && area.w === 192 && area.y === 44 && area.y + area.h === 293 &&
           watch.columns(area, 200, 6) === 1);
+    var wide = fresh(['layout', 'icons'], function (env) {
+        env.System.getInfo = function () { return { screenW: 1024, screenH: 600 }; };
+    });
+    var grid = wide.A.layout, pane = grid.bounds({ top: 40 });
+    var form = grid.constrain(pane, 736);
+    check('layout: S31 com quatro colunas, leitura centralizada e unidade fisica',
+          grid.columns(pane, 200, 4) === 4 && form.w === 172 && form.x === 34 &&
+          pane.w === 232 && grid.widthForHeight(32) === 14);
+    var diag;
+    wide.S.drawWideLine = function (x, y, a, b) { diag = [x, y, a, b]; };
+    wide.A.icons.draw('close', 20, 50, 24);
+    check('icons: diagonais do X com a mesma projecao nos dois eixos do S31',
+          diag && Math.abs(Math.abs(diag[2] - diag[0]) * 1024 / 240 -
+                           Math.abs(diag[3] - diag[1]) * 600 / 320) < 0.01);
+    // Regressao da tela real de Ajustes: a quarta coluna deve ser tocavel
+    // e levar ao mesmo formulario que o item de seguranca da lista compacta.
+    var menu = {}, opened = false, frame = 0;
+    var settings = harness.runApp('data/apps/Settings/main.js', function (env) {
+        var info = env.System.getInfo(), ui = env.UI;
+        env.System.getInfo = function () {
+            return Object.assign({}, info, { screenW: 1024, screenH: 600, board: 'guition-s31' });
+        };
+        var label = ui.text, end = ui.end;
+        ui.text = function (s, x, y) {
+            if (!frame) menu[s] = [x, y];
+            if (s === 'Bloqueio') opened = true;
+            return label.apply(this, arguments);
+        };
+        ui.end = function () {
+            frame++;
+            if (frame === 2 && menu['Segurança']) {
+                env.__harness.tap(menu['Segurança'][0], menu['Segurança'][1] + 3);
+            }
+            if (frame > 10) throw { harnessStop: true };
+            return end.apply(this, arguments);
+        };
+    });
+    var first = menu['Wi-Fi'], fourth = menu['Segurança'];
+    check('layout: Ajustes agrupa quatro colunas no S31 e o toque abre Seguranca',
+          !settings.err && first && fourth && first[1] === fourth[1] &&
+          first[0] < 60 && fourth[0] > 180 && opened, String(settings.err || JSON.stringify(menu)));
+
     var odd = { x: 3, y: 7, w: 33, h: 28 };
     var a = layout.cell(odd, 4, 3, 0, 3), b = layout.cell(odd, 4, 3, 1, 3);
     var last = layout.cell(odd, 4, 3, 11, 3);
@@ -262,6 +304,14 @@ module.exports = function (check) {
     });
     check('rows: gauge/stepper desenham no list.view sem erro', painted === -1,
           String(painted));
+
+    var measured = [], savedText = c.env.UI.text;
+    c.env.UI.text = function (s, x, y, o) { measured.push([s, x, o.w]); };
+    c.A.rows.formRow({ k: 'info', label: 'Estado', right: 'OK' }, 48, 50, 144, 36);
+    c.env.UI.text = savedText;
+    check('rows: valor curto libera a largura do rotulo no formulario centralizado',
+          measured[0][2] >= c.env.UI.measure('Estado') &&
+          measured[0][1] + measured[0][2] <= measured[1][1] - measured[1][2], JSON.stringify(measured));
 
     // ---- regressao: linha de DUAS linhas (rotulo + legenda) empilhada
     // As fracoes .24/.55 do rowH punham a legenda em cima do rotulo nas

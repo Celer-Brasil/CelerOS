@@ -20,7 +20,21 @@ function fitGap(length, count, gap) {
 }
 
 A.layout = {
-    version: '1.0.0',
+    version: '1.1.0',
+
+    // Largura virtual que ocupa a mesma distancia fisica que uma altura.
+    // Usa os dois eixos do painel, inclusive quando o canvas ja e nativo.
+    widthForHeight: function (height) {
+        var c = A.caps.probe();
+        return pixels(Math.round(height * c.h * System.screenWidth() / (c.w * System.screenHeight())));
+    },
+
+    // Limite de leitura em pixels do painel, sem alterar o retangulo de origem.
+    constrain: function (rect, maxWidthPx) {
+        var limit = Math.max(1, pixels(maxWidthPx * System.screenWidth() / A.caps.probe().w));
+        var w = Math.min(limit, rect.w);
+        return { x: rect.x + Math.floor((rect.w - w) / 2), y: rect.y, w: w, h: rect.h };
+    },
 
     bounds: function (o) {
         o = o || {};

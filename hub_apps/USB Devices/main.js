@@ -18,7 +18,17 @@ if (HAS_DISP) A.style.preset("soft");
 var T = A.style.T;
 
 var HAS_USB = typeof USB !== "undefined";
-var LX = A.L.x, LW = A.L.w, CX = A.L.cx, BOT = A.L.bottom;
+var area, LX, LW, CX = A.L.cx, BOT, capH, titleH;
+if (HAS_DISP) {
+    require("celeros.app.layout");
+    require("celeros.app.icons");
+    area = A.layout.constrain(A.layout.bounds({ top: 40 }), 760);
+    LX = area.x;
+    LW = area.w;
+    BOT = area.y + area.h;
+    capH = UI.lineHeight("caption");
+    titleH = UI.lineHeight("title");
+}
 
 function hex4(v) {
     var s = (v | 0).toString(16).toUpperCase();
@@ -58,19 +68,8 @@ function velName(s) {
     return s === 3 ? "480 Mbps" : s === 2 ? "12 Mbps" : s === 1 ? "1.5 Mbps" : "-";
 }
 
-// glifos locais (o app nao adota celeros.app.icons para caber no orcamento)
 function glyph(k, x, y, s, c) {
-    var cx = x + s / 2, cy = y + s / 2;
-    if (k === "dot") { System.fillCircle(cx, cy, 3, c); return; }
-    if (k === "info") {
-        System.drawCircle(cx, cy, Math.round(s * .4), c);
-        System.fillCircle(cx, cy - 3, 1, c);
-        System.drawLine(cx, cy, cx, cy + 4, c);
-        return;
-    }
-    System.drawTriangle(cx, y, x, y + s, x + s, y + s, c);
-    System.drawLine(cx, cy - 1, cx, cy + 3, c);
-    System.fillCircle(cx, cy + 5, 1, c);
+    A.icons.draw(k, x, y, s, { color: c });
 }
 
 // ---- headless: imprime no logcat a cada mudanca ---------------------------
@@ -147,21 +146,21 @@ function dump(d) {
 
 // ---- sheet local (o app nao adota widgets para caber no orcamento) --------
 function sheet(full, titulo, draw) {
-    var h = 196, y = 320 - h;
+    var line = Math.max(16, capH + 4);
+    var h = 70 + titleH + line * parCache.length;
+    var y = BOT - h;
     if (full) {
         var veu = T.bg;
         try { if (System.mixColor) veu = System.mixColor(T.bg, 0x0000, 55); } catch (e) {}
         System.fillRect(0, 0, 240, 320, veu);
     }
-    A.style.card(0, y, 240, h, { full: full, r: T.radius, pad: 12, draw: function (c) {
-        System.fillRoundRect(108, y + 6, 24, 3, 2, T.stroke);
+    A.style.card(LX, y, LW, h, { full: full, r: T.radius, pad: 8, draw: function (c) {
+        System.fillRoundRect(108, y + 3, 24, 2, 1, T.stroke);
         UI.text(titulo, c.x, c.y, { role: "title", w: c.w, lines: 1 });
-        draw({ x: c.x, y: c.y + 24, w: c.w, h: c.h - 24 });
+        draw({ x: c.x, y: c.y + titleH + 6, w: c.w, line: line });
     }});
-    if (full) {
-        var t = UI.touch();
-        if (t.tap && t.y < y) { shAddr = 0; UI.invalidate(); }
-    }
+    var t = UI.touch();
+    if (t.tap && (t.y < y || t.x < LX || t.x >= LX + LW)) { shAddr = 0; UI.invalidate(); }
 }
 
 // ---- telas -----------------------------------------------------------------
@@ -172,7 +171,7 @@ function telaLista(c) {
     // por cima do cartao nos frames parciais e o UI.list consumiria o toque)
     if (shAddr) {
         var dv = byAddr(shAddr);
-        if (!dv) { shAddr = 0; return; }
+        if (!dv) { shAddr = 0; UI.invalidate(); return; }
         var irDet = false;
         var nEp = 0, i;
         for (i = 0; i < dv.ifs.length; i++) nEp += dv.ifs[i].eps.length;
@@ -193,13 +192,13 @@ function telaLista(c) {
         sheet(c.full, "Dispositivo", function (q) {
             var y = q.y;
             for (var n = 0; n < parCache.length; n++) {
-                UI.text(parCache[n][0], q.x, y, { role: "caption", color: T.textDim, w: 76, lines: 1, id: "u-l" + n });
+                UI.text(parCache[n][0], q.x, y, { role: "caption", color: T.textDim, w: Math.floor(q.w * 0.38), lines: 1, id: "u-l" + n });
                 UI.text(parCache[n][1], q.x + q.w, y,
-                        { role: "caption", align: "right", color: T.text, w: 128, lines: 1, id: "u-v" + n });
-                y += 16;
+                        { role: "caption", align: "right", color: T.text, w: Math.floor(q.w * 0.60), lines: 1, id: "u-v" + n });
+                y += q.line;
             }
             var bw = Math.floor((q.w - 8) / 2);
-            if (A.style.button("Interfaces", q.x, y + 4, bw, 36)) {
+            if (A.style.button("Interfaces", q.x, y + 4, bw, 36, { role: "caption" })) {
                 selAddr = dv.addr;
                 shAddr = 0;
                 UI.invalidate();
@@ -223,7 +222,7 @@ function telaLista(c) {
             glyph("alert", q.x, q.y + 2, 20, T.warn);
             UI.text("Sem USB Host", q.x + 28, q.y, { role: "title", w: q.w - 28, lines: 1 });
             UI.text("Esta placa/firmware não tem USB Host (API 48). O inspetor roda no devkit-S3, com a permissão \"usb\" concedida no launcher.",
-                    q.x, q.y + 28, { role: "caption", color: T.textDim, w: q.w, lines: 4, id: "u-nohost" });
+                    q.x, q.y + titleH + 6, { role: "caption", color: T.textDim, w: q.w, lines: 4, id: "u-nohost" });
         }});
         UI.text("Classes de um driver em JS: HID, impressora (ESC/POS), armazenamento (MSC) e hubs.",
                 CX, 216, { role: "caption", align: "center", color: T.textDim, w: LW, lines: 3, id: "u-hint" });
@@ -232,9 +231,9 @@ function telaLista(c) {
 
     A.style.card(LX, 46, LW, 34, { full: c.full, pad: 8, draw: function (q) {
         glyph("dot", q.x, q.y + 4, 12, T.ok);
-        UI.text("Host ativo", q.x + 16, q.y, { role: "caption", color: T.ok, w: 90, lines: 1, id: "u-host" });
+        UI.text("Host ativo", q.x + 16, q.y, { role: "caption", color: T.ok, w: Math.floor(q.w / 2) - 16, lines: 1, id: "u-host" });
         UI.text(hot ? hot + " evento(s)" : "hotplug ao vivo", q.x + q.w, q.y,
-                { role: "caption", align: "right", color: T.textDim, w: 96, lines: 1, id: "u-hot" });
+                { role: "caption", align: "right", color: T.textDim, w: Math.floor(q.w / 2), lines: 1, id: "u-hot" });
     }});
 
     if (!devs.length) {
@@ -261,7 +260,7 @@ function telaLista(c) {
             });
         }
     }
-    var sel = UI.list("u-list", LX, 86, LW, BOT - 104, rowsCache, { rowH: 52 });
+    var sel = UI.list("u-list", LX, 86, LW, BOT - 86, rowsCache, { rowH: 52 });
     if (sel >= 0) {
         shAddr = devs[sel].addr;
         UI.invalidate();
@@ -275,12 +274,13 @@ function telaDetalhe(c) {
     var h = A.header("Dispositivo", { sub: "addr " + d.addr });
     if (h) return A.BACK;
 
-    A.style.card(LX, 44, LW, 76, { full: c.full, draw: function (q) {
+    var summaryH = titleH + 2 * capH + 24;
+    A.style.card(LX, area.y, LW, summaryH, { full: c.full, pad: 7, draw: function (q) {
         UI.text(hex4(d.vid) + ":" + hex4(d.pid), q.x, q.y, { role: "title", w: q.w, lines: 1, id: "d-id" });
-        UI.text(devCls(d) + " · " + velName(d.speed), q.x, q.y + 24,
+        UI.text(devCls(d) + " · " + velName(d.speed), q.x, q.y + titleH + 4,
                 { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "d-cls" });
         UI.text((d.claimed.length ? "em uso: if " + d.claimed.join(",") : "livre") +
-                " · " + d.ifs.length + " interface(s)", q.x, q.y + 44,
+                " · " + d.ifs.length + " interface(s)", q.x, q.y + titleH + capH + 8,
                 { role: "caption", color: d.claimed.length ? T.warn : T.textDim, w: q.w, lines: 1, id: "d-use" });
     }});
 
@@ -305,9 +305,11 @@ function telaDetalhe(c) {
         }
         if (!detCache.length) detCache.push({ label: "Sem interfaces", sub: "device sem descritores" });
     }
-    UI.list("d-list", LX, 126, LW, 138, detCache, { rowH: 44 });
+    var listTop = area.y + summaryH + 5;
+    UI.list("d-list", LX, listTop, LW, BOT - 44 - listTop, detCache,
+            { rowH: Math.max(44, UI.lineHeight("body") + capH + 8) });
 
-    if (A.style.button("Copiar p/ log", LX, 272, LW, 38, { variant: "ghost" })) {
+    if (A.style.button("Copiar p/ log", LX, BOT - 38, LW, 38, { variant: "ghost" })) {
         dump(d);
         A.toast("dump enviado ao log");
     }

@@ -6,10 +6,11 @@
 // kit. Headless nao entra aqui: main.js imprime estado.lines() no logcat.
 
 var A = require("celeros.app");
+require("celeros.app.layout");
 var E = require("estado");
 
 var T = null;
-var LX = 8, LW = 224, TOP = 48, BOTTOM = 312;
+var area, wide, rowH;
 var S = null;
 
 function kb(n) { return Math.round((n || 0) / 1024) + " KB"; }
@@ -42,25 +43,23 @@ function status(s) {
 }
 function refresh() { S = E.snap(); }
 
-function bar(c) {
-    var nav = null;
-    // h 48 e legenda EMPILHADA pela altura do titulo: o titulo mede 28-29 px
-    // e a legenda em +23 fixo caia dentro dele
-    UI.card(0, 0, 240, 48, { color: T.card, radius: 0, stroke: false });
-    if (c.full) {
-        System.fillGradient(0, 0, 240, 48, System.mixColor(T.card, 0xFFFF, 6),
-                            T.card, 0);
-        System.fillRect(0, 47, 240, 1, T.stroke);
+function summary(r) {
+    var st = status(S), pad = 6;
+    var lh = UI.lineHeight("caption"), y = r.y + pad;
+    var x = r.x + pad, w = r.w - pad * 2;
+    UI.card(r.x, r.y, r.w, r.h, { color: T.card, radius: 10 });
+    UI.text(st.t, x, y, { color: st.c, role: "body", w: w, lines: 1 });
+    y += UI.lineHeight("body") + 3;
+    UI.text("Heartbeat · " + S.age, x, y, { role: "caption", color: T.textDim, w: w, lines: 1 });
+    if (wide) {
+        y += lh + 18;
+        UI.text(S.dev || S.board, x, y, { role: "title", w: w, lines: 1 });
+        y += UI.lineHeight("title") + 6;
+        UI.text(S.fw + " · API " + S.api, x, y, { role: "caption", w: w });
+        UI.text(S.wifi ? "Wi-Fi conectado" : "Sem conexão", x, y + lh + 8,
+                { role: "caption", color: S.wifi ? T.ok : T.warn, w: w });
     }
-    if (UI.button("Sair", 4, 10, 44, 28, { style: "ghost", role: "caption" })) nav = "exit";
-    var ty = UI.text("Celer Agent", 52, 3, { role: "title", color: T.text,
-                                             bg: T.card, w: 138, lines: 1, id: 1 }) + 2;
-    var st = status(S);
-    UI.text(st.t + (S.beat ? " - " + S.age : ""), 52, ty,
-            { role: "caption", color: st.c, bg: T.card, w: 138, lines: 1, id: 2 });
-    if (UI.button("OTA", 194, 10, 42, 28, { style: "ghost", role: "caption" })) nav = "ota";
     UI.cardEnd();
-    return nav;
 }
 
 function otaTxt(s) {
@@ -69,16 +68,13 @@ function otaTxt(s) {
 }
 
 function rows(s) {
-    var st = status(s);
     return [
         { label: "SISTEMA", enabled: false },
-        { label: "Status", right: st.t, rightColor: st.c },
-        { label: "Heartbeat", right: s.age },
-        { label: "Device", right: clip((s.dev || "?") + " / " + s.kind, 20) },
+        { label: "Aparelho", right: clip((s.dev || "?") + " / " + s.kind, 20) },
         { label: "Firmware", right: s.fw + " / API " + s.api },
         { label: "Placa", right: s.board || "?" },
         { label: "Memória", right: kb(s.ram) + (s.psram ? " +PSRAM" : "") },
-        { label: "Caps", right: caps(s) },
+        { label: "Recursos", right: caps(s) },
         { label: "Rede", right: s.wifi ? "conectado" : "sem conexão",
           rightColor: s.wifi ? T.ok : T.err },
         { label: "AGENTE", enabled: false },
@@ -102,6 +98,7 @@ function checkOta() {
     var r = null;
     try { r = System.otaCheck(); } catch (e) { r = { fetchFailed: true, type: String(e) }; }
     var ls = [];
+    if (!r) r = { fetchFailed: true };
     if (r.fetchFailed) {
         ls.push("Falha ao consultar o hub");
         if (r.type) ls.push(clip(r.type, 30));
@@ -116,26 +113,31 @@ function checkOta() {
         ls.push("Firmware em dia" + (r.version ? " (v" + r.version + ")" : ""));
     }
     ls.push("Apps: " + S.apps + " instalados");
-    ls.push("update_apps de apps: pelo CelerApp");
+    ls.push("Apps atualizados pelo CelerApp");
     if (r.fetchFailed || r.rejected) A.error("Atualização", ls);
     else A.ok("Atualização", ls);
 }
 
 function painel(c) {
     if (A.every(1000, "agente") || !S) refresh();
-    var nav = bar(c);
-    if (nav === "exit") return A.EXIT;
-    if (nav === "ota") { checkOta(); return; }
-    UI.list("agente", LX, TOP, LW, BOTTOM - TOP, rows(S));
+    if (A.header("Celer Agent", { sub: S.board })) return A.BACK;
+    var left = wide ? A.layout.cell(area, 2, 1, 0, 6) : area;
+    var list = wide ? A.layout.cell(area, 2, 1, 1, 6) : area;
+    var h = wide ? area.h - 46 : rowH + 6;
+    summary({ x: left.x, y: left.y, w: left.w, h: h });
+    var y = wide ? list.y : list.y + h + 5;
+    var foot = left.y + left.h - 40;
+    UI.list("agente", list.x, y, list.w, (wide ? list.y + list.h : foot - 5) - y,
+            rows(S), { rowH: rowH });
+    if (UI.button("Verificar OTA", left.x, foot, left.w, 40)) checkOta();
 }
 
 function run() {
     A.init();
     T = A.T;
-    LX = A.L.x;
-    LW = A.L.w;
-    TOP = A.L.top;
-    BOTTOM = A.L.bottom;
+    area = A.layout.bounds({ top: 40 });
+    wide = A.layout.columns(area, 340, 6) >= 2;
+    rowH = Math.max(36, UI.lineHeight("body") + UI.lineHeight("caption") + 10);
     refresh();
     A.run({ painel: painel }, "painel", { fps: 8 });
 }

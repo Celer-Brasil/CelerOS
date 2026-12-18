@@ -12,15 +12,20 @@ require("celeros.app.icons");
 require("celeros.app.form");
 require("celeros.app.list");
 require("celeros.app.rows");
-require("celeros.app.caps");
-
-require("celeros.app.layout");
+require("celeros.app.layout");   // tambem carrega A.caps
 A.init();
 A.style.preset("soft");
 var T = A.style.T;
 var area = A.layout.bounds({ top: 40 });
 var LX = area.x, LW = area.w, TOP = area.y, BOT = area.y + area.h;
-var cols = Math.min(2, A.layout.columns(area, 200, 4));
+// O menu usa o painel inteiro. Formularios de uma coluna mantem o valor
+// perto do rotulo, inclusive no painel de 7 polegadas.
+var cols = Math.min(4, A.layout.columns(area, 200, 4));
+var formArea = A.layout.constrain(area, 736);
+A.L.x = formArea.x;
+A.L.w = formArea.w;
+A.L.top = TOP;
+A.L.bottom = BOT;
 var half = Math.floor((LW - 6) / 2), actionsY = BOT - 40;
 var CAP = A.caps.probe();          // sonda unica: placa nao muda em execucao
 
@@ -320,13 +325,13 @@ function buildMenu() {
     a.push({ label: "Wi-Fi", icon: "wifi", a: "wifi",
              right: w.connected ? "Conectado" : (ligado ? "Ligado" : "Desligado"),
              rightColor: w.connected ? T.ok : T.textDim });
-    a.push({ label: "Aplicativos", icon: "menu", a: "apps" });
-    a.push({ label: "Hora e fuso", icon: "info", right: System.getTime(), a: "time" });
-    a.push({ label: "Segurança", icon: "gear", right: System.pinState() > 0 ? "PIN" : "",
+    a.push({ label: "Aplicativos", icon: "apps", a: "apps" });
+    a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
+    a.push({ label: "Segurança", icon: "shield", right: System.pinState() > 0 ? "PIN" : "",
              rightColor: T.ok, a: "security" });
-    a.push({ label: "Tela", icon: "star", a: "display",
+    a.push({ label: "Tela", icon: "monitor", a: "display",
              right: System.backlightSupported()
-                 ? System.getBrightness() + "%" +
+                 ? Math.min(100, Math.max(5, System.getBrightness())) + "%" +
                    (autoBriSupported() && System.getAutoBrightness() ? " auto" : "")
                  : "" });
     // Entrada e sempre (o teclado virtual existe em toda placa com tela);
@@ -336,14 +341,14 @@ function buildMenu() {
              right: cv ? kindName(cv.kind) : "",
              rightColor: cv ? T.accent : T.textDim });
     if (HAS_HID)
-        a.push({ label: "Bluetooth", icon: "wifi", a: "bluetooth",
+        a.push({ label: "Bluetooth", icon: "bluetooth", a: "bluetooth",
                  right: btLigado() ? "Ligado" : "Desligado",
                  rightColor: btLigado() ? T.ok : T.textDim });
     if (typeof System.getVolume === "function")
-        a.push({ label: "Som", icon: "play", right: System.getVolume() + "%", a: "som" });
+        a.push({ label: "Som", icon: "speaker", right: System.getVolume() + "%", a: "som" });
     if (typeof Sensors !== "undefined" && Sensors && Sensors.accel)
         a.push({ label: "Sensores", icon: "heart", a: "sensors" });
-    if (watchSupported()) a.push({ label: "Relógio", icon: "info", a: "watch" });
+    if (watchSupported()) a.push({ label: "Relógio", icon: "clock", a: "watch" });
     a.push({ label: "Atualização", icon: "search", a: "update" });
     a.push({ label: "Sobre", icon: "info", right: "v" + System.getOSVersion(), a: "about" });
     if (notifSupported())
@@ -352,18 +357,33 @@ function buildMenu() {
 }
 
 function menuTile(item, x, y, w, h) {
-    A.icons.draw(item.icon, x, y + 5, 15, { color: T.accent });
-    var labelY = y + 23;
+    var wide = cols > 2;
+    // A lista reserva oito unidades em cada lado. Em paisagem apenas
+    // tres bastam, deixando o texto aproveitar o restante da celula.
+    if (wide) { x -= 5; w += 10; }
+    var size = wide ? 22 : 16;
+    var cap = UI.lineHeight("caption"), line = UI.lineHeight("body");
+    var textH = Math.max(line, 2 * cap + 2) + cap + 3;
+    var iconY = y + Math.max(3, Math.floor((h - size - 4 - textH) / 2));
+    A.icons.draw(item.icon, x + (w - size) / 2, iconY, size, { color: T.accent });
+    var labelY = iconY + size + 4;
     var role = UI.measure(item.label, "body") <= w ? "body" : "caption";
-    UI.text(item.label, x, labelY, { role: role, w: w, lines: 2 });
-    if (item.right) UI.text(item.right, x, labelY + Math.min(2 * UI.lineHeight(role) + 2, UI.measureWrap(item.label, w, role)) + 2,
-                             { role: "caption", color: item.rightColor || T.textDim, w: w });
+    UI.text(item.label, x + w / 2, labelY, { role: role, w: w, align: "center", lines: 2 });
+    if (item.right) UI.text(item.right, x + w / 2, labelY + textH - cap,
+                            { role: "caption", color: item.rightColor || T.textDim,
+                              align: "center", w: w, lines: 1 });
 }
 
 function scrMenu(c) {
     if (c.entered || A.every(1000, "menu")) MN = buildMenu();
     if (A.header("Ajustes")) return A.BACK;
-    var i = A.list.view("menu", LX, TOP, LW, BOT - TOP, MN, { columns: cols, row: cols > 1 ? 29 + Math.max(UI.lineHeight("body"), 2 * UI.lineHeight("caption") + 2) + UI.lineHeight("caption") : 36, paintRow: cols > 1 ? menuTile : null });
+    var cap = UI.lineHeight("caption");
+    var row = cols > 1 ? (cols > 2 ? 36 : 30) +
+              Math.max(UI.lineHeight("body"), 2 * cap + 2) + cap : 36;
+    if (cols > 2) row = Math.max(row, Math.floor((area.h - 4) / Math.ceil(MN.length / cols)));
+    var i = A.list.view("menu", LX, TOP, LW, BOT - TOP, MN,
+                        { columns: cols, row: row, pad: cols > 2 ? 2 : 6,
+                          paintRow: cols > 1 ? menuTile : null });
     if (i < 0) return;
     var r = MN[i];
     if (r && r.a) return r.a;

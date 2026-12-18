@@ -54,8 +54,11 @@ module.exports = function (check) {
 
     check('ui parity: celeros.app.icons usa a tabela compartilhada',
           !!(A.icons && A.icons.map === I.map && A.icons.draw === I.draw));
-    check('ui parity: celeros.ui.icons tem os 12 comuns + dot',
-          Object.keys(I.map).length === 13 && !!I.map.wifi && !!I.map.dot,
+    check('ui parity: icones comuns e do menu de ajustes',
+          ('back close check gear wifi star play search menu heart info alert dot ' +
+           'apps clock bluetooth shield monitor speaker').split(' ').every(function (k) {
+              return typeof I.map[k] === 'function';
+          }),
           Object.keys(I.map).join(','));
     var okIcon = true;
     try { E.ui.icon('wifi', 0, 0, 16); } catch (e) { okIcon = 'erro: ' + e; }

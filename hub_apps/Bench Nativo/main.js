@@ -58,7 +58,8 @@ if (!temNat) {
         linha("handle=" + h + " load+sync=" + tLoad + " us");
 
         // add: o "ping" (registradores ida e volta)
-        linha("add(2, 3) = " + System.nativeCall(h, 0, 2, 3));
+        var soma = System.nativeCall(h, 0, 2, 3);
+        linha("add(2, 3) = " + soma + (soma === 5 ? " ok" : " DIVERGE"));
 
         // fib: corretude com wrap uint32 (a chamada nativa e o mesmo
         // laco que o JS faria — o valor e o arbitro, nao o tempo)
@@ -88,8 +89,8 @@ if (!temNat) {
         for (var i = 0; i < 8; i++) {
             esperado += String.fromCharCode((i * 31 + (i >>> 6)) & 0xFF);
         }
-        var leituraOk = true;
-        for (var j = 0; j < 8; j++) {
+        var leituraOk = !!s && s.length === 8;
+        for (var j = 0; leituraOk && j < 8; j++) {
             if (s.charCodeAt(j) !== esperado.charCodeAt(j)) leituraOk = false;
         }
         linha("read[0..8] = " + (leituraOk ? "padrao ok" : "DIVERGE"));
@@ -100,15 +101,40 @@ if (!temNat) {
 }
 linha("fim");
 
-// vidro: simples e sem deps — loop bloqueante canonico da UI (API 22):
-// begin le o toque (o X da topbar sai), text redesenha so quando muda,
-// end apresenta e da o pacing. Headless: cai no fim e sai (o log fica).
-if (System.getInfo().hasDisplay !== false) {
-    while (true) {
-        UI.begin();
-        for (var l = 0; l < linhas.length && l < 18; l++) {
-            UI.text(String(linhas[l]), 4, 8 + l * 15);
-        }
-        UI.end();
+// A carga e unica. A lista e o resumo usam os resultados ja calculados.
+if (info.hasDisplay !== false && typeof UI !== "undefined") {
+    var A = require("celeros.app");
+    require("celeros.app.layout");
+    A.init();
+    var T = A.T, areaUI = A.layout.bounds({ top: 40 });
+    var wide = A.layout.columns(areaUI, 330, 6) >= 2;
+    var panel = wide ? A.layout.cell(areaUI, 2, 1, 0, 6) : areaUI;
+    var report = wide ? A.layout.cell(areaUI, 2, 1, 1, 6) : areaUI;
+    var loaded = temNat && h > 0;
+    var passed = loaded && soma === 5 && f20 === 6765 && f50 === 3996334433 &&
+                 cNat === cJs && leituraOk;
+    var result = !temNat ? "Sem suporte nativo" : !loaded ? "Carga recusada" :
+                 passed ? "5 testes passaram" : "Resultado divergente";
+    var color = passed ? T.ok : loaded ? T.err : T.warn;
+    var rows = [];
+    for (var l = 0; l < linhas.length; l++) {
+        if (linhas[l] !== "fim") rows.push({ label: linhas[l] });
     }
+    var rowH = Math.max(32, UI.lineHeight("body") + 10);
+    var head = wide ? panel.h : rowH * 2 + 10;
+    var listY = wide ? report.y : report.y + head + 6;
+    A.run({ bench: function () {
+        if (A.header("Bench Nativo", { sub: info.board })) return A.BACK;
+        UI.card(panel.x, panel.y, panel.w, head, { radius: 10 });
+        var x = panel.x + 6, w = panel.w - 12, y = panel.y + 6;
+        UI.text(result, x, y, { color: color, w: w, lines: 1 });
+        var details = loaded ? "JS " + tJs + " us · nativo " + tNat + " us" :
+                      temNat ? "Confira o arquivo do núcleo e a PSRAM." : "Ative o suporte nativo em uma placa com PSRAM.";
+        UI.text(details, x, y + rowH, { role: "caption", color: T.textDim, w: w, lines: 2 });
+        if (wide && loaded && tNat > 0) {
+            UI.text((tJs / tNat).toFixed(1) + "x", x, y + rowH * 2, { role: "display", color: T.accent, w: w });
+        }
+        UI.cardEnd();
+        UI.list("resultados", report.x, listY, report.w, report.y + report.h - listY, rows, { rowH: rowH });
+    } }, "bench", { fps: 8 });
 }

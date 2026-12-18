@@ -2,6 +2,10 @@ declare namespace A {
     interface LayoutRect { x: number; y: number; w: number; h: number; }
     const layout: {
         version: string;
+        /** Largura virtual equivalente a uma altura no painel. */
+        widthForHeight(height: number): number;
+        /** Centraliza sem ultrapassar o limite físico de leitura. */
+        constrain(rect: LayoutRect, maxWidthPx: number): LayoutRect;
         /** Área útil. top e bottom reservam faixas, pad vale 4 por padrão. */
         bounds(o?: { top?: number; bottom?: number; pad?: number }): LayoutRect;
         /** Quantas colunas cabem com a largura física solicitada (mínimo 1). */

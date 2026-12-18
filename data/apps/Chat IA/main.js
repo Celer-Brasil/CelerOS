@@ -19,7 +19,6 @@ var A = require("celeros.app");
 A.init();
 var T = null;
 var W = 240, H = 320;
-var HEADER = 40;
 
 var SYSTEM_PROMPT = "Você é o assistente do CelerOS, um sistema para " +
     "dispositivos ESP32 com tela pequena. Responda em português, de forma " +
@@ -54,14 +53,21 @@ if (typeof UI === "undefined") {
     require("celeros.app.icons");
     require("celeros.app.input");
     require("celeros.app.chat");
+    require("celeros.app.layout");
     require("celeros.app.ai");
     runChat();
 }
 
 function runChat() {
     T = A.style.preset("soft");
+    var safe = A.layout.constrain(A.layout.bounds({ pad: 0 }), 760);
+    var left = safe.x, right = left + safe.w, floorY = safe.y + safe.h;
+    var titleH = UI.lineHeight("title"), capH = UI.lineHeight("caption");
+    var barH = Math.max(40, titleH + capH + 6);
+    var headEnd = safe.y + barH, buttonY = safe.y + Math.floor((barH - 28) / 2);
+    var rowH = Math.max(18, capH + 4), sheetH = titleH + rowH * 4 + 96;
     // transcript primeiro (o cliente de IA empurra as mensagens por callback)
-    var t = A.chat.new({ top: 4, bw: 196 });
+    var t = A.chat.new({ top: 4, lead: headEnd, area: safe, bw: Math.floor(safe.w * 0.86) });
     var ia = A.ai.client({
         system: SYSTEM_PROMPT,
         onmsg: function (papel, s) {
@@ -85,23 +91,14 @@ function runChat() {
     var kb = false;
     var histRows = null;
 
-    // topo reservado: o cabecalho e desenhado POR CIMA do transcript (o teste
-    // de arrasto do harness comeca em y=20, dentro da area rolavel). A nota
-    // vazia de 40px garante que a primeira mensagem nasce abaixo do cabecalho.
-    function addSpacer() {
-        t.note("");
-        if (t.view.length) t.view[0].h = HEADER;
-    }
     function welcome() {
         t.note(fit("Pergunte algo. A chave DeepSeek fica no aparelho."));
     }
     function resetChat() {
         t.clear();
-        addSpacer();
         welcome();
     }
 
-    addSpacer();
     var i;
     for (i = 0; i < ia.hist.length; i++) {
         if (ia.hist[i].r === "user") t.user(ia.hist[i].s);
@@ -118,8 +115,8 @@ function runChat() {
         if (ia.busy) return "pensando...";
         if (!online) return "sem conexão";
         if (!ia.ok) return "sem IA no firmware";
-        if (!keyOk()) return "sem chave configurada";
-        if (ia.hist.length) return ia.hist.length + " mensagens - DeepSeek";
+        if (!keyOk()) return "sem chave";
+        if (ia.hist.length) return ia.hist.length + " mensagens";
         return "DeepSeek - pronto";
     }
     function statusColor() {
@@ -130,34 +127,34 @@ function runChat() {
 
     // ---------------------------------------------------------------- chrome
     // Cabecalho 2.0: voltar + titulo/status + acoes (historico e configuracao).
-    // Desenhado depois do transcript para cobrir a nota espacadora.
     function iconCard(icon, x, y) {
         UI.card(x, y, 28, 28, { color: T.raised, radius: 14, stroke: false });
         A.icons.draw(icon, x + 6, y + 6, 16, { color: T.text });
         UI.cardEnd();
     }
     function bar(title, sub, subColor, c, tp, actions) {
-        A.style.card(0, 0, W, HEADER, {
-            full: c.full, r: 0, elev: 0, grad: true, pad: 0,
+        var space = safe.w - (actions ? 108 : 40);
+        A.style.card(0, 0, W, headEnd, {
+            full: c.full, r: 0, elev: 0, grad: false, pad: 0,
             draw: function (q) {
-                A.icons.draw("back", 8, 11, 18, { color: T.accent });
-                UI.text(title, 32, 4, { role: "title", color: T.text,
-                                        bg: q.bg, w: 130, lines: 1, id: 1 });
+                A.icons.draw("back", left + 7, buttonY + 5, 18, { color: T.accent });
+                UI.text(title, left + 32, safe.y + 2, { role: "title", color: T.text,
+                                        bg: q.bg, w: space, lines: 1, id: 1 });
                 if (sub) {
-                    UI.text(sub, 32, 23, { role: "caption", color: subColor,
-                                           bg: q.bg, w: 132, lines: 1, id: 2 });
+                    UI.text(sub, left + 32, safe.y + titleH + 3, { role: "caption", color: subColor,
+                                           bg: q.bg, w: space, lines: 1, id: 2 });
                 }
                 if (actions) {
-                    iconCard("menu", 168, 6);
-                    iconCard("gear", 202, 6);
+                    iconCard("menu", right - 68, buttonY);
+                    iconCard("gear", right - 34, buttonY);
                 }
             }
         });
         var nav = null;
         if (tp.tap && !tapUsed) {
-            if (inRect(tp, 0, 0, 40, HEADER)) { tapUsed = true; nav = "back"; }
-            else if (actions && inRect(tp, 164, 4, 34, 32)) { tapUsed = true; nav = "hist"; }
-            else if (actions && inRect(tp, 198, 4, 34, 32)) { tapUsed = true; nav = "cfg"; }
+            if (inRect(tp, left, safe.y, 32, barH)) { tapUsed = true; nav = "back"; }
+            else if (actions && inRect(tp, right - 71, safe.y, 34, barH)) { tapUsed = true; nav = "hist"; }
+            else if (actions && inRect(tp, right - 37, safe.y, 37, barH)) { tapUsed = true; nav = "cfg"; }
         }
         return nav;
     }
@@ -165,28 +162,28 @@ function runChat() {
     // ------------------------------------------------------------ sheet cfg
     function infoRow(label, value, q, y, color) {
         UI.text(label, q.x, y, { role: "caption", color: T.textDim, bg: q.bg,
-                                 w: 96, lines: 1, id: 20 });
+                                 w: Math.floor(q.w * 0.4), lines: 1, id: 20 });
         UI.text(value, q.x + q.w, y, { role: "caption", align: "right",
                                        color: color === undefined ? T.text : color,
-                                       bg: q.bg, w: q.w - 96, lines: 1, id: 21 });
+                                       bg: q.bg, w: Math.floor(q.w * 0.6), lines: 1, id: 21 });
     }
     function drawCfg(c) {
         if (c.full) System.fillRect(0, 0, W, H, System.mixColor(T.bg, 0x0000, 55));
-        var top = 140;
-        A.style.card(6, top, 228, 174, {
+        var top = floorY - sheetH - 4;
+        A.style.card(left + 4, top, safe.w - 8, sheetH, {
             full: c.full,
             draw: function (q) {
                 UI.text("Modelo e conversa", q.x, q.y,
                         { role: "title", color: T.text, bg: q.bg, w: q.w,
                           lines: 1, id: 30 });
-                var y = q.y + 24;
-                infoRow("Modelo", "DeepSeek Flash", q, y); y += 18;
-                infoRow("Contexto", "12 mensagens", q, y); y += 18;
-                infoRow("Histórico", ia.hist.length + " mensagens", q, y); y += 18;
+                var y = q.y + titleH + 4;
+                infoRow("Modelo", "DeepSeek Flash", q, y); y += rowH;
+                infoRow("Contexto", "12 mensagens", q, y); y += rowH;
+                infoRow("Histórico", ia.hist.length + " mensagens", q, y); y += rowH;
                 infoRow("Chave", keyOk() ? "configurada" : "ausente", q, y,
                         keyOk() ? T.ok : T.err);
                 if (A.style.button(ia.busy ? "Cancelar resposta" : "Limpar conversa",
-                                   q.x, q.y + 92, q.w, 30,
+                                   q.x, q.y + titleH + 10 + rowH * 4, q.w, 30,
                                    { variant: ia.busy ? "secondary" : "danger" })) {
                     if (ia.busy) {
                         if (ia.cancel()) t.note("cancelado");
@@ -197,7 +194,7 @@ function runChat() {
                     cfgOpen = false;
                     UI.invalidate();
                 }
-                if (A.style.button("Fechar", q.x, q.y + 128, q.w, 30,
+                if (A.style.button("Fechar", q.x, q.y + titleH + 46 + rowH * 4, q.w, 30,
                                    { variant: "secondary" })) {
                     cfgOpen = false;
                     UI.invalidate();
@@ -235,7 +232,7 @@ function runChat() {
             UI.resetScroll("hist");
         }
         if (!histRows.length) {
-            A.style.card(A.L.x, 56, A.L.w, 74, {
+            A.style.card(left + 4, headEnd + 8, safe.w - 8, 74, {
                 full: c.full,
                 draw: function (q) {
                     UI.text("Sem mensagens ainda", q.x, q.y + 8,
@@ -247,9 +244,9 @@ function runChat() {
                 }
             });
         } else {
-            UI.list("hist", A.L.x, A.L.top, A.L.w, 320 - A.L.top - 56, histRows);
+            UI.list("hist", left, headEnd + 4, safe.w, floorY - headEnd - 50, histRows, { rowH: Math.max(42, capH + UI.lineHeight("body") + 8) });
         }
-        if (A.style.button("Limpar histórico", A.L.x, H - 44, A.L.w, 36,
+        if (A.style.button("Limpar histórico", left + 4, floorY - 40, safe.w - 8, 36,
                            { variant: "danger" })) {
             ia.clear();
             histRows = buildHist();
@@ -286,7 +283,7 @@ function runChat() {
             if (c.full) {
                 t.busy = ia.busy;
                 A.input.redraw(c.full);
-                t.draw(c.full, (H - 50) - 4);
+                t.draw(c.full, floorY - 54);
                 bar("Chat IA", statusText(), statusColor(), c,
                     { tap: false, x: 0, y: 0 }, true);
             }
@@ -295,14 +292,14 @@ function runChat() {
         }
 
         t.busy = ia.busy;
-        var bottom = kb ? A.input.top() - 44 : H - 50;
+        var bottom = kb ? A.input.top() - 44 : floorY - 50;
         A.input.redraw(c.full);                 // frame total apaga o teclado
         t.draw(c.full, bottom - 4);
 
         var nav = bar("Chat IA", statusText(), statusColor(), c, tp, true);
         if (kb) {
-            A.input.line("Mensagem");
-        } else if (A.style.button("Digite uma mensagem", A.L.x, H - 44, A.L.w, 36,
+            A.input.line("Mensagem", { x: left + 4, w: safe.w - 8 });
+        } else if (A.style.button("Digite uma mensagem", left + 4, floorY - 40, safe.w - 8, 36,
                                   { variant: "secondary" })) {
             kb = A.input.open({ maxLen: 256 });
             UI.invalidate();

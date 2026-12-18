@@ -22,7 +22,17 @@ if (HAS_DISP) A.style.preset("soft");
 var T = A.style.T;
 
 var HAS_USB = typeof USB !== "undefined";
-var LX = A.L.x, LW = A.L.w, CX = A.L.cx, BOT = A.L.bottom;
+var area, LX, LW, CX = A.L.cx, BOT, capH, titleH;
+if (HAS_DISP) {
+    require("celeros.app.layout");
+    require("celeros.app.icons");
+    area = A.layout.constrain(A.layout.bounds({ top: 40 }), 760);
+    LX = area.x;
+    LW = area.w;
+    BOT = area.y + area.h;
+    capH = UI.lineHeight("caption");
+    titleH = UI.lineHeight("title");
+}
 var ESC = 0x1B, GS = 0x1D;
 
 // ---- ESC/POS (o mesmo conjunto do celeros.usb.escpos, inline) --------------
@@ -194,11 +204,7 @@ if (!HAS_DISP) {
 
 // ---- UI --------------------------------------------------------------------
 function glyph(k, x, y, s, c) {
-    var cx = x + s / 2, cy = y + s / 2;
-    if (k === "dot") { System.fillCircle(cx, cy, 3, c); return; }
-    System.drawTriangle(cx, y, x, y + s, x + s, y + s, c);
-    System.drawLine(cx, cy - 1, cx, cy + 3, c);
-    System.fillCircle(cx, cy + 5, 1, c);
+    A.icons.draw(k, x, y, s, { color: c });
 }
 
 function imprime(p) {
@@ -238,9 +244,17 @@ function consulta(p) {
     UI.invalidate();
 }
 
+var printerId = "";
 function tela(c) {
     var p = achaImpressora();
-    if (USB.poll) while (USB.poll()) UI.invalidate();
+    var changed = false;
+    if (HAS_USB && USB.poll) while (USB.poll()) changed = true;
+    var id = p ? p.dev.addr + ":" + p.dev.vid + ":" + p.dev.pid : "";
+    if (id !== printerId || changed) {
+        printerId = id;
+        ultimo = stTxt = "";
+        UI.invalidate();
+    }
     var h = A.header("Impressora USB", { sub: HAS_USB ? (p ? "conectada" : "procurando") : "sem host" });
     if (h) return A.BACK;
 
@@ -249,7 +263,7 @@ function tela(c) {
             glyph("alert", q.x, q.y + 2, 20, T.warn);
             UI.text("Sem USB Host", q.x + 28, q.y, { role: "title", w: q.w - 28, lines: 1 });
             UI.text("Esta placa/firmware não tem USB Host (API 48). O driver ESC/POS roda no devkit-S3, com a permissão \"usb\".",
-                    q.x, q.y + 28, { role: "caption", color: T.textDim, w: q.w, lines: 4, id: "p-nohost" });
+                    q.x, q.y + titleH + 6, { role: "caption", color: T.textDim, w: q.w, lines: 4, id: "p-nohost" });
         }});
         return;
     }
@@ -266,39 +280,42 @@ function tela(c) {
         return;
     }
 
-    // identidade + status
-    A.style.card(LX, 44, LW, 92, { full: c.full, draw: function (q) {
-        UI.text("Impressora", q.x, q.y, { role: "body", w: q.w - 88, lines: 1, id: "p-found" });
-        UI.text((stTxt || "sem status"), q.x + q.w, q.y,
-                { role: "caption", align: "right", color: stTxt ? stCor : T.textDim,
-                  w: 88, lines: 1, id: "p-status" });
-        UI.text("VID " + hex4(p.dev.vid) + " · PID " + hex4(p.dev.pid), q.x, q.y + 22,
-                { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "p-id" });
-        var eo = epBulk(p.iface, false), ei = epBulk(p.iface, true);
-        UI.text("if " + p.iface.n + " · OUT " + (eo < 0 ? "-" : "0x" + hex4(eo).slice(2)) +
-                " / IN " + (ei < 0 ? "-" : "0x" + hex4(ei).slice(2)),
-                q.x, q.y + 40, { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "p-eps" });
-        UI.text(ultimo ? "último envio: " + ultimo : "driver ESC/POS em JS",
-                q.x, q.y + 60, { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "p-last" });
+    var wide = A.layout.columns(area, 320, 6) >= 2;
+    var body = { x: LX, y: area.y, w: LW, h: area.h - (wide ? 50 : 78) };
+    var a = A.layout.cell(body, wide ? 2 : 1, wide ? 1 : 2, 0, 6);
+    var b = A.layout.cell(body, wide ? 2 : 1, wide ? 1 : 2, 1, 6);
+    var eo = epBulk(p.iface, false), ei = epBulk(p.iface, true);
+    A.style.card(a.x, a.y, a.w, a.h, { full: c.full, pad: 6, draw: function (q) {
+        var row = Math.floor(q.h / 4);
+        UI.text(stTxt || "Impressora conectada", q.x, q.y,
+                { role: "caption", color: stTxt ? stCor : T.ok, w: q.w, lines: 1, id: "p-status" });
+        UI.text("VID " + hex4(p.dev.vid) + " · PID " + hex4(p.dev.pid), q.x, q.y + row,
+                { role: "caption", w: q.w, lines: 1, id: "p-id" });
+        UI.text("IF " + p.iface.n + " · OUT " + (eo < 0 ? "-" : hex4(eo).slice(2)) +
+                " / IN " + (ei < 0 ? "-" : hex4(ei).slice(2)),
+                q.x, q.y + row * 2, { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "p-eps" });
+        UI.text(ultimo ? "Envio: " + ultimo : "ESC/POS", q.x, q.y + row * 3,
+                { role: "caption", color: T.textDim, w: q.w, lines: 1, id: "p-last" });
     }});
 
-    // cupom: titulo e QR
-    A.style.card(LX, 142, LW, 80, { full: c.full, draw: function (q) {
-        UI.text("Cupom", q.x, q.y, { role: "caption", color: T.textDim, w: q.w - 70, lines: 1 });
-        var nq = UI.toggle(q.x + q.w - 44, q.y - 4, qrOn);
+    A.style.card(b.x, b.y, b.w, b.h, { full: c.full, pad: 6, draw: function (q) {
+        UI.text("Incluir QR", q.x, q.y + 3, { role: "caption", w: q.w - 46, lines: 1 });
+        var nq = UI.toggle(q.x + q.w - 44, q.y, qrOn);
         if (nq !== qrOn) { qrOn = nq; salvaCfg(); UI.invalidate(); }
-        UI.text("QR: " + (qrOn ? "sim" : "não"), q.x + q.w - 50, q.y,
-                { role: "caption", align: "right", color: qrOn ? T.ok : T.textDim, w: 44, lines: 1, id: "p-qr" });
-        UI.text("Título: " + titulo, q.x, q.y + 24, { role: "body", w: q.w, lines: 1, id: "p-title" });
-        if (A.style.button("Editar título", q.x, q.y + 42, q.w, 28, { variant: "ghost" })) {
+        UI.text(titulo, q.x, q.y + Math.floor((q.h - capH) / 2),
+                { role: "caption", color: T.accent, w: q.w, lines: 1, id: "p-title" });
+        if (A.style.button("Editar título", q.x, q.y + q.h - 24, q.w, 24, { variant: "ghost" })) {
             var t = null;
             try { t = System.prompt("Título do cupom", titulo, { nullOnCancel: true }); } catch (e) { t = null; }
             if (t) { titulo = String(t).substring(0, 28); salvaCfg(); UI.invalidate(); }
         }
     }});
 
-    if (A.style.button("Imprimir cupom de teste", LX, 230, LW, 44)) imprime(p);
-    if (A.style.button("Consultar status", LX, 280, LW, 30, { variant: "ghost" })) consulta(p);
+    var width = wide ? Math.floor((LW - 6) / 2) : LW;
+    if (A.style.button("Imprimir cupom", LX, BOT - (wide ? 42 : 72), width, wide ? 42 : 36,
+                       { disabled: eo < 0 })) imprime(p);
+    if (A.style.button("Consultar status", LX + LW - width, BOT - (wide ? 42 : 32),
+                       width, wide ? 42 : 32, { variant: "ghost", disabled: ei < 0 || eo < 0 })) consulta(p);
 }
 tela.fps = 15;
 

@@ -200,15 +200,23 @@ function runTouch() {
 require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.chat");
+require("celeros.app.layout");
 require("celeros.app.input");
 var ST = A.style.preset("soft");
 var REC_MS = 8000;               // teto da captura no touch
 var MIN_MS = 700;                // abaixo disso descarta (toque perdido)
-var TOP = 44;                    // conversa abaixo do cabecalho
-var MIC_CY = H - 44;
+var safe = A.layout.constrain(A.layout.bounds({ pad: 0 }), 760);
+var left = safe.x, right = left + safe.w, floorY = safe.y + safe.h;
+var titleH = UI.lineHeight("title"), capH = UI.lineHeight("caption");
+var barH = Math.max(40, titleH + capH + 6);
+var headEnd = safe.y + barH, buttonY = safe.y + Math.floor((barH - 28) / 2);
+var rowH = Math.max(18, capH + 4), sheetH = titleH + rowH * 4 + 96;
+var TOP = headEnd + 4;                    // conversa abaixo do cabecalho
+var MIC_CY = floorY - 52;
 var MIC_R = 30;
+var stem = A.layout.widthForHeight(7), arm = A.layout.widthForHeight(12);
 
-var transcript = A.chat.new({ top: TOP, bw: 196 });
+var transcript = A.chat.new({ top: TOP, area: safe, bw: Math.floor(safe.w * 0.86) });
 t = transcript;
 
 var rec = false;                 // gravando (botao segurado)
@@ -261,7 +269,7 @@ function status() {
     if (busy) return "pensando...";
     if (!HAS_MIC) return "sem microfone";
     if (!onlineState) return "sem rede";
-    return "OpenRouter - pronto";
+    return "OpenRouter";
 }
 function statusColor() {
     if (rec) return ST.accent;
@@ -282,27 +290,27 @@ function toggleKb() {
 }
 
 function bar(c, tp) {
-    A.style.card(0, 0, W, 40, {
-        full: c.full, r: 0, elev: 0, grad: true, pad: 0,
+    A.style.card(0, 0, W, headEnd, {
+        full: c.full, r: 0, elev: 0, grad: false, pad: 0,
         draw: function (q) {
-            A.icons.draw("back", 8, 11, 18, { color: ST.accent });
-            UI.text("Qwen", 32, 4, { role: "title", color: ST.text,
-                                     bg: q.bg, w: 118, lines: 1, id: 1 });
-            UI.text(status(), 32, 23, { role: "caption", color: statusColor(),
-                                        bg: q.bg, w: 118, lines: 1, id: 2 });
-            if (A.style.button("ABC", 156, 6, 40, 28,
+            A.icons.draw("back", left + 7, buttonY + 5, 18, { color: ST.accent });
+            UI.text("Qwen", left + 32, safe.y + 2, { role: "title", color: ST.text,
+                                     bg: q.bg, w: safe.w - 118, lines: 1, id: 1 });
+            UI.text(status(), left + 32, safe.y + titleH + 3, { role: "caption", color: statusColor(),
+                                        bg: q.bg, w: safe.w - 118, lines: 1, id: 2 });
+            if (A.style.button("ABC", right - 80, buttonY, 40, 28,
                                { variant: kb ? "primary" : "ghost", role: "caption" })) {
                 toggleKb();
             }
-            UI.card(204, 6, 28, 28, { color: ST.raised, radius: 14, stroke: false });
-            A.icons.draw("gear", 210, 12, 16, { color: ST.text });
+            UI.card(right - 34, buttonY, 28, 28, { color: ST.raised, radius: 14, stroke: false });
+            A.icons.draw("gear", right - 28, buttonY + 6, 16, { color: ST.text });
             UI.cardEnd();
         }
     });
     var nav = null;
     if (tp.tap && !tapUsed) {
-        if (inRect(tp, 0, 0, 40, 40)) { tapUsed = true; nav = "back"; }
-        else if (inRect(tp, 202, 4, 32, 32)) { tapUsed = true; nav = "cfg"; }
+        if (inRect(tp, left, safe.y, 32, barH)) { tapUsed = true; nav = "back"; }
+        else if (inRect(tp, right - 37, safe.y, 37, barH)) { tapUsed = true; nav = "cfg"; }
     }
     return nav;
 }
@@ -310,10 +318,10 @@ function bar(c, tp) {
 // --------------------------------------------------------------- sheet cfg
 function infoRow(label, value, q, y, color) {
     UI.text(label, q.x, y, { role: "caption", color: ST.textDim, bg: q.bg,
-                             w: 92, lines: 1, id: 20 });
+                             w: Math.floor(q.w * 0.4), lines: 1, id: 20 });
     UI.text(value, q.x + q.w, y, { role: "caption", align: "right",
                                    color: color === undefined ? ST.text : color,
-                                   bg: q.bg, w: q.w - 92, lines: 1, id: 21 });
+                                   bg: q.bg, w: Math.floor(q.w * 0.6), lines: 1, id: 21 });
 }
 function clearChat() {
     msgs.length = 0;
@@ -325,20 +333,20 @@ function clearChat() {
 }
 function drawCfg(c) {
     if (c.full) System.fillRect(0, 0, W, H, System.mixColor(ST.bg, 0x0000, 55));
-    var top = 140;
-    A.style.card(6, top, 228, 174, {
+    var top = floorY - sheetH - 4;
+    A.style.card(left + 4, top, safe.w - 8, sheetH, {
         full: c.full,
         draw: function (q) {
             UI.text("Modelo e conversa", q.x, q.y,
                     { role: "title", color: ST.text, bg: q.bg, w: q.w,
                       lines: 1, id: 30 });
-            var y = q.y + 24;
-            infoRow("Modelo", "Qwen Omni", q, y); y += 18;
-            infoRow("Provedor", "OpenRouter", q, y); y += 18;
-            infoRow("Contexto", "12 mensagens", q, y); y += 18;
+            var y = q.y + titleH + 4;
+            infoRow("Modelo", "Qwen Omni", q, y); y += rowH;
+            infoRow("Provedor", "OpenRouter", q, y); y += rowH;
+            infoRow("Contexto", "12 mensagens", q, y); y += rowH;
             infoRow("Histórico", msgs.length + " mensagens", q, y);
             if (A.style.button(busy ? "Cancelar resposta" : "Limpar conversa",
-                               q.x, q.y + 92, q.w, 30,
+                               q.x, q.y + titleH + 10 + rowH * 4, q.w, 30,
                                { variant: busy ? "secondary" : "danger" })) {
                 if (busy) {
                     if (hasAI && AI.cancel()) {
@@ -351,7 +359,7 @@ function drawCfg(c) {
                 cfgOpen = false;
                 UI.invalidate();
             }
-            if (A.style.button("Fechar", q.x, q.y + 128, q.w, 30,
+            if (A.style.button("Fechar", q.x, q.y + titleH + 46 + rowH * 4, q.w, 30,
                                { variant: "secondary" })) {
                 cfgOpen = false;
                 UI.invalidate();
@@ -432,11 +440,11 @@ function drawMicRaw(x, y, w, h, level, el) {
         color = ST.warn;
     } else {
         label = "segure e fale";
-        sub = "arraste para fora para cancelar";
+        sub = "arraste para cancelar";
         color = ST.textDim;
     }
     ctext(label, y + 6, color, 1);
-    ctext(sub, y + 84, ST.textDim, 1);
+    ctext(sub, y + h - 7, ST.textDim, 1);
 
     var active = HAS_MIC && onlineState && !busy;
     var bgc = active ? (rec ? ST.accent : ST.accentD) : ST.raised;
@@ -447,12 +455,12 @@ function drawMicRaw(x, y, w, h, level, el) {
         ctext((el / 1000).toFixed(1) + "s", MIC_CY, ST.onAccent, 2);
     } else {
         var mg = active ? ST.accent : ST.textDim;
-        System.fillSmoothRoundRect(113, MIC_CY - 16, 14, 22, 7, mg);
-        System.drawWideLine(108, MIC_CY + 2, 108, MIC_CY + 6, 2, mg);
-        System.drawWideLine(132, MIC_CY + 2, 132, MIC_CY + 6, 2, mg);
+        System.fillSmoothRoundRect(120 - stem, MIC_CY - 16, stem * 2, 22, 7, mg);
+        System.drawWideLine(120 - arm, MIC_CY + 2, 120 - arm, MIC_CY + 6, 2, mg);
+        System.drawWideLine(120 + arm, MIC_CY + 2, 120 + arm, MIC_CY + 6, 2, mg);
         System.drawWideLine(120, MIC_CY + 12, 120, MIC_CY + 18, 2, mg);
         if (!HAS_MIC || !onlineState) {
-            System.drawWideLine(108, MIC_CY - 18, 132, MIC_CY + 18, 2, ST.err);
+            System.drawWideLine(120 - arm, MIC_CY - 18, 120 + arm, MIC_CY + 18, 2, ST.err);
         }
     }
 }
@@ -461,7 +469,7 @@ function drawMic() {
     var el = rec ? System.millis() - recStart : 0;
     var sig = rec ? "r" + Math.floor(el / 100) + ":" + Math.round(level / 8)
             : busy ? "b" : !HAS_MIC ? "n" : !onlineState ? "o" : "i";
-    area("mic", 0, H - 96, W, 96, sig, function (x, y, w, h) {
+    area("mic", left, floorY - 104, safe.w, 104, sig, function (x, y, w, h) {
         drawMicRaw(x, y, w, h, level, el);
     });
 }
@@ -506,7 +514,7 @@ A.run({
             if (c.full) {
                 transcript.busy = busy;
                 A.input.redraw(c.full);
-                transcript.draw(c.full, (H - 96) - TOP);
+                transcript.draw(c.full, (floorY - 104) - TOP);
                 bar(c, { tap: false, x: 0, y: 0 });
             }
             drawCfg(c);
@@ -516,7 +524,7 @@ A.run({
         // botao de voz: segurar dentro do circulo grava; soltar envia; arrastar
         // para fora cancela. O teclado aberto esconde o botao.
         if (!kb && HAS_MIC) {
-            var dx = tp.x - 120, dy = tp.y - MIC_CY;
+            var dx = (tp.x - 120) * CAPS.w * H / (CAPS.h * W), dy = tp.y - MIC_CY;
             var d2 = dx * dx + dy * dy;
             if (!rec) {
                 if (tp.down && !busy && onlineState &&
@@ -530,11 +538,11 @@ A.run({
         if (rec && typeof Mic !== "undefined" && !Mic.recording()) finishRec();
 
         transcript.busy = busy;
-        var bottom = kb ? A.input.top() - 44 : H - 96;
+        var bottom = kb ? A.input.top() - 44 : floorY - 104;
         A.input.redraw(c.full);           // frame total apaga o teclado
         transcript.draw(c.full, bottom - TOP);
         var nav = bar(c, tp);
-        if (kb) A.input.line("Mensagem");
+        if (kb) A.input.line("Mensagem", { x: left + 4, w: safe.w - 8 });
         else drawMic();
 
         if (nav === "cfg") {

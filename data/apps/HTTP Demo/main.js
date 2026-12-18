@@ -12,7 +12,11 @@ require("celeros.app.caps");
 
 A.init();
 var T = A.T;
-var L = A.L;
+require("celeros.app.layout");
+var L = A.layout.bounds({ top: 40 });
+var wide = A.layout.columns(L, 310, 6) >= 2;
+var quotes = { x: L.x, y: L.y + 35, w: L.w, h: L.h - 77 };
+var action = A.layout.constrain(L, 440);
 var CAP = A.caps.probe();
 var AUTO = CAP.small ? 90000 : 60000;   // CYD/devkit: menos rede por minuto
 
@@ -38,18 +42,18 @@ function busca(st, url, aplica) {
 function fetchAll() {
     if (A.net.online()) A.busy("Buscando cotações...");
     busca(usd, URL_USD, function (data, ms) {
-        if (data && data.USDBRL) {
+        if (data && data.USDBRL && Number(data.USDBRL.bid) > 0 && isFinite(Number(data.USDBRL.bid))) {
             var q = data.USDBRL;
             usd = { state: "ok", ms: ms,
-                    big: "R$ " + String(q.bid).substring(0, 5),
-                    l1: "máx " + String(q.high).substring(0, 5) +
-                        "  ·  mín " + String(q.low).substring(0, 5) };
+                    big: "R$ " + Number(q.bid).toFixed(3).replace(".", ","),
+                    l1: q.high && q.low ? "máx " + String(q.high).substring(0, 5) +
+                        "  ·  mín " + String(q.low).substring(0, 5) : "1 USD em reais" };
         } else {
             usd = { state: "fail", why: "sem resposta" };
         }
     });
     busca(btc, URL_BTC, function (data, ms) {
-        if (data && data.data && data.data.amount) {
+        if (data && data.data && Number(data.data.amount) > 0 && isFinite(Number(data.data.amount))) {
             var a = String(data.data.amount);
             var dot = a.indexOf(".");
             btc = { state: "ok", ms: ms, big: "$" + (dot > 0 ? a.substring(0, dot) : a),
@@ -63,31 +67,26 @@ function fetchAll() {
     UI.invalidate();
 }
 
-function quoteCard(c, y, titulo, fonte, st) {
-    A.style.card(L.x, y, L.w, 92, {
-        full: c.full, elev: 2, grad: true,
+function quoteCard(c, index, titulo, fonte, st) {
+    var box = A.layout.cell(quotes, wide ? 2 : 1, wide ? 1 : 2, index, 5);
+    A.style.card(box.x, box.y, box.w, box.h, {
+        full: c.full, elev: 1, pad: 6, grad: false,
         draw: function (r) {
-            UI.text(titulo + "  ·  " + fonte, r.x, r.y,
-                    { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 58, lines: 1 });
-            if (st.state === "ok") {
-                UI.badge(st.ms + " ms", r.x + r.w - 56, r.y - 4,
-                         { color: T.raised, textColor: T.ok });
-                UI.text(st.big, L.cx, r.y + 24,
-                        { role: "display", align: "center", color: T.ok, bg: r.bg, w: r.w, lines: 1 });
-                UI.text(st.l1, L.cx, r.y + 62,
-                        { role: "caption", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            } else if (st.state === "loading") {
-                UI.text("buscando...", L.cx, r.y + 34,
-                        { role: "title", align: "center", color: T.accent, bg: r.bg, w: r.w, lines: 1 });
-            } else if (st.state === "fail") {
-                UI.text("sem resposta", L.cx, r.y + 26,
-                        { role: "title", align: "center", color: T.err, bg: r.bg, w: r.w, lines: 1 });
-                UI.text(st.why || "", L.cx, r.y + 56,
-                        { role: "caption", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            } else {
-                UI.text("-", L.cx, r.y + 30,
-                        { role: "title", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
-            }
+            var cx = r.x + Math.floor(r.w / 2), ok = st.state === "ok";
+            var main = ok ? st.big : "Sem cotação";
+            var cap = UI.lineHeight("caption");
+            var role = UI.measure(main, "display") <= r.w &&
+                       UI.lineHeight("display") + 2 * cap <= r.h ? "display" : "body";
+            var latency = ok ? st.ms + " ms" : "offline";
+            var width = Math.min(r.w / 2, UI.measure(latency, "caption") + 4);
+            UI.text(titulo + " · " + fonte, r.x, r.y,
+                    { role: "caption", color: T.textDim, bg: r.bg, w: r.w - width, lines: 1 });
+            UI.text(ok ? latency : "-", r.x + r.w, r.y, { role: "caption", align: "right",
+                    color: ok ? T.ok : T.warn, w: width, lines: 1, bg: r.bg });
+            UI.text(main, cx, r.y + Math.floor((r.h - UI.lineHeight(role)) / 2),
+                    { role: role, align: "center", color: ok ? T.accent : T.warn, bg: r.bg, w: r.w, lines: 1 });
+            UI.text(ok ? st.l1 : st.why, cx, r.y + r.h - cap,
+                    { role: "caption", align: "center", color: T.textDim, bg: r.bg, w: r.w, lines: 1 });
         }
     });
 }
@@ -95,12 +94,12 @@ function quoteCard(c, y, titulo, fonte, st) {
 fetchAll();   // primeira busca na abertura (offline: estado "sem internet")
 A.run({
     main: function (c) {
-        A.header("HTTP Demo");
+        if (A.header("HTTP Demo")) return A.BACK;
         var on = A.net.online();
 
         // estado da rede: sem Wi-Fi e claro e o botao leva ao A.wifiWait
-        A.style.card(L.x, 48, L.w, 30, {
-            full: c.full, elev: 1, grad: false,
+        A.style.card(L.x, L.y, L.w, 30, {
+            full: c.full, elev: 1, pad: 6, grad: false,
             draw: function (r) {
                 UI.text("Wi-Fi", r.x, r.y - 1,
                         { color: on ? T.ok : T.warn, bg: r.bg, w: 60, lines: 1 });
@@ -111,15 +110,15 @@ A.run({
             }
         });
 
-        quoteCard(c, 86, "USD/BRL", "awesomeapi", usd);
-        quoteCard(c, 186, "BTC/USD", "coinbase", btc);
+        quoteCard(c, 0, "USD/BRL", "awesomeapi", usd);
+        quoteCard(c, 1, "BTC/USD", "coinbase", btc);
 
         var inS = ocupado ? 0 : Math.max(0, Math.ceil((nextAt - c.now) / 1000));
         var lbl = ocupado ? "Atualizando..."
                 : !on ? "Conectar Wi-Fi"
                 : "Atualizar (" + inS + " s)";
         // modo leve aparece no rodape do botao (CYD/devkit sem PSRAM)
-        if (A.style.button(lbl, L.x, 284, L.w, 28, {
+        if (A.style.button(lbl, action.x, L.y + L.h - 36, action.w, 36, {
                 disabled: ocupado, role: "caption",
                 variant: on ? "primary" : "secondary"
             })) {

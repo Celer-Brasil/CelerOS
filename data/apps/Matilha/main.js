@@ -26,7 +26,17 @@ require("celeros.app.caps");
 
 A.init();
 var T = A.style.T;
-var L = A.L, LX = L.x, LW = L.w;
+require("celeros.app.layout");
+var L = A.layout.bounds({ top: 40 });
+L.bottom = L.y + L.h;
+var form = A.layout.constrain(L, 660);
+var LX = form.x, LW = form.w;
+var wide = A.layout.columns(L, 340, 6) >= 2;
+var controls = wide ? A.layout.cell(L, 2, 1, 0, 6) : L;
+var people = wide ? A.layout.cell(L, 2, 1, 1, 6) : L;
+var capH = UI.lineHeight("caption");
+var logH = 3 * capH;
+var msgY = L.bottom - logH - 32;
 
 A.mesh.family("b");    // 1a letra dos quadros DESTE app (c/m/s/a ja tem dono)
 
@@ -144,8 +154,8 @@ var listaBando = A.list.make(
         for (var k = 0; k < bando.length; k++) {
             var mb = bando[k];
             rows.push({ label: mb.name || mb.id,
-                        sub: roleStr(mb.caps) + " · há " + mb.lastSeen + " s",
-                        right: mb.rssi + " dBm",
+                        sub: roleStr(mb.caps) + " · há " + (mb.lastSeen || 0) + " s",
+                        right: typeof mb.rssi === "number" ? mb.rssi + " dBm" : undefined,
                         icon: "dot",
                         color: mb.id === me.id ? T.accent : T.text,
                         rightColor: mb.rssi > -60 ? T.ok : T.textDim });
@@ -193,21 +203,24 @@ function telaPainel(c) {
     if (A.every(500, "st")) st = CelerNet.status();
 
     var go = "", toggled = -1;
-    A.style.card(LX, 44, LW, 78, { full: c.full, draw: function (r) {
+    var panelH = wide ? 132 : 78;
+    A.style.card(controls.x, L.y, controls.w, panelH, { full: c.full, pad: 7, draw: function (r) {
         var on = UI.toggle(r.x, r.y, st.active, { id: "mesh" });
         if (on !== st.active) toggled = on ? 1 : 0;
-        UI.text(st.active ? "Malha ativa" : "Malha desligada", r.x + 52, r.y + 3,
+        UI.text(st.active ? "Ativa" : "Inativa", r.x + 52, r.y + 3,
                 { role: "body", color: st.active ? T.text : T.textDim, bg: r.bg,
-                  w: r.w - 116, lines: 1 });
-        if (hasJoin && A.style.button("Entrar", r.x + r.w - 60, r.y - 4, 60, 26,
+                  w: r.w - (wide ? 52 : 114), lines: 1 });
+        if (hasJoin && A.style.button("Entrar", wide ? r.x : r.x + r.w - 60,
+                                      r.y + (wide ? 80 : -2), wide ? Math.floor(r.w / 2) - 2 : 60, 30,
                                       { variant: "ghost", role: "caption" })) go = "entrar";
-        if (A.style.button("Atalhos", r.x + r.w - 60, r.y + 24, 60, 22,
+        if (A.style.button("Atalhos", r.x + r.w - (wide ? Math.floor(r.w / 2) - 2 : 60),
+                           r.y + (wide ? 80 : 32), wide ? Math.floor(r.w / 2) - 2 : 60, 30,
                            { variant: "ghost", role: "caption" })) go = "presets";
         UI.text((me.name || "?") + " · " + roleStr(me.caps), r.x, r.y + 28,
-                { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 66, lines: 1 });
+                { role: "caption", color: T.textDim, bg: r.bg, w: wide ? r.w : r.w - 66, lines: 1 });
         UI.text((me.provisioned ? "matilha " : "rede ") + st.net + " · " +
                 st.heard + " ouvidos", r.x, r.y + 46,
-                { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 66, lines: 1 });
+                { role: "caption", color: T.textDim, bg: r.bg, w: wide ? r.w : r.w - 66, lines: 1 });
     }});
     if (toggled >= 0) {
         var ok = toggled ? CelerNet.start({}) : CelerNet.stop();
@@ -218,29 +231,32 @@ function telaPainel(c) {
 
     // bando: tap = mensagem direta pra aquele membro
     var rows = listaBando.rows();
-    var hit = A.list.view("members", LX, 128, LW, 96, rows, { row: 31, r: 10 });
+    var top = wide ? L.y : L.y + 82;
+    var musicY = msgY - (wide ? 48 : 34);
+    var hit = A.list.view("members", people.x, top, people.w,
+                          (wide ? L.bottom : musicY - 3) - top, rows, { row: wide ? 42 : 31, r: 10 });
     if (hit >= 0 && bando[hit]) sendDirect(bando[hit].name || bando[hit].id);
 
     // a festa viaja: passa a musica em curso pro vizinho com speaker
     var tocando = false;
     try { tocando = System.musicPlaying(); } catch (e) {}
-    if (A.style.button(tocando ? "Passar a música" : "Passar a música (nada tocando)",
-                       LX, 226, LW, 30,
+    if (A.style.button(tocando ? "Passar a música" : "Nada tocando",
+                       controls.x, musicY, controls.w, wide ? 40 : 30,
                        { variant: "primary", disabled: !tocando || !st.active })) {
         if (Pack.handoffMusic()) UI.toast("A festa seguiu viagem");
         else UI.toast("Ninguém com alto-falante por perto");
     }
 
-    if (A.style.button("Mensagem para todos", LX, 260, LW, 30,
+    if (A.style.button("Mensagem para todos", controls.x, msgY, controls.w, 30,
                        { variant: "primary", disabled: !st.active })) {
         sendAll();
     }
 
     // log do que chega (as 3 linhas ficam dentro do vidro)
-    if (!rx.length) UI.text("Chegou: nada ainda", LX, 292,
-                            { role: "caption", color: T.textDim, w: LW, lines: 1 });
+    if (!rx.length) UI.text("Chegou: nada ainda", controls.x, L.bottom - logH,
+                            { role: "caption", color: T.textDim, w: controls.w, lines: 1 });
     else for (var k = 0; k < rx.length; k++) {
-        UI.text(rx[k], LX, 292 + k * 9, { role: "caption", color: T.textDim, w: LW, lines: 1 });
+        UI.text(rx[k], controls.x, L.bottom - logH + k * capH, { role: "caption", color: T.textDim, w: controls.w, lines: 1 });
     }
 
     drenaMesh();
@@ -253,17 +269,18 @@ function telaPresets(c) {
     for (var i = 0; i < PRESETS.length; i++) {
         rows.push({ label: PRESETS[i], icon: "play", right: "enviar" });
     }
-    var hit = A.list.view("presets", LX, 48, LW, L.bottom - 62, rows, { row: 36, r: 10 });
+    var hit = A.list.view("presets", LX, 48, LW, L.bottom - 52 - capH, rows, { row: 36, r: 10 });
     if (hit >= 0) {
         if (!st.active) UI.toast("Ligue a malha primeiro");
         else if (A.mesh.send(null, "*", PRESETS[hit], { ttl: 4 })) UI.toast("Enviado: " + PRESETS[hit]);
         else UI.toast("Fila cheia");
     }
-    UI.text("Vão para a matilha inteira.", LX, L.bottom - 10,
+    UI.text("Vão para a matilha inteira.", LX, L.bottom - capH,
             { role: "caption", color: T.textDim, w: LW, lines: 1 });
 }
 
 function telaEntrar(c) {
+    if (c.entered) sairAt = 0;
     if (A.header("Entrar na matilha")) return A.BACK;
     me = Pack.me();
     A.style.card(LX, 50, LW, 66, { full: c.full, draw: function (r) {
@@ -273,20 +290,21 @@ function telaEntrar(c) {
                                : "entre numa matilha para compartilhar recursos",
                 r.x, r.y + 24, { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 2 });
     }});
-    var y = 126;
-    if (A.style.button("Nome e senha", LX, y, LW, 34)) entrarComSenha();
-    y += 42;
-    if (A.style.button("Aguardar convite", LX, y, LW, 34, { variant: "secondary" })) {
+    var y = 122;
+    var step = Math.min(42, Math.floor((L.bottom - capH - y) / 4));
+    if (A.style.button("Nome e senha", LX, y, LW, step - 4)) entrarComSenha();
+    y += step;
+    if (A.style.button("Aguardar convite", LX, y, LW, step - 4, { variant: "secondary" })) {
         if (Pack.acceptInvite(true)) return "aguardar";
         UI.toast("Bluetooth indisponível");
     }
-    y += 42;
-    if (A.style.button("Convidar aparelho", LX, y, LW, 34,
+    y += step;
+    if (A.style.button("Convidar aparelho", LX, y, LW, step - 4,
                        { variant: "secondary", disabled: !me.provisioned })) {
         achados = [];
         return "convidar";
     }
-    y += 42;
+    y += step;
     if (me.provisioned) {
         var confirma = sairAt > 0 && System.millis() - sairAt < 3000;
         if (A.style.button(confirma ? "Toque de novo para sair" : "Sair da matilha", LX, y, LW, 30,
@@ -300,7 +318,7 @@ function telaEntrar(c) {
             }
         }
     }
-    UI.text("Terceira porta: celerctl mesh join.", LX, L.bottom - 10,
+    UI.text("Terceira porta: celerctl mesh join.", LX, L.bottom - capH,
             { role: "caption", color: T.textDim, w: LW, lines: 1 });
 }
 

@@ -18,11 +18,12 @@
 require("celeros.emu").run({
     title: "SNES",
     coreFile: "snes_core.bin",
-    scratchKB: function (romBytes) {
+    scratchKB: function (romBytes, s31) {
         // ~680 KB fixos do core (PCM, uniao grabs/estado/fila de linhas,
         // carimbos, arena das structs) + a ROM no fim (sem expansao) +
         // folga; o INIT diz quanto de ROM cabe
-        return 680 + 16 + Math.ceil((romBytes || 1048576) / 1024);
+        // No S31 os carimbos passam de 80 para 208 KB.
+        return 680 + 16 + (s31 ? 128 : 0) + Math.ceil((romBytes || 1048576) / 1024);
     },
     romDirs: ["/sd/roms/snes", "/local/roms/snes"],
     romExts: [".sfc", ".smc"],

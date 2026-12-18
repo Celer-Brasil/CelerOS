@@ -14,8 +14,8 @@ module.exports.wire = function (env) {
         env.System.verifyPin = function (p) { return p === '1234' ? true : vp(p); };
         env.__harness.pushPrompt(['1234']);   // entra no menu; o voltar final sai
     }
-    // menu fixo: Wi-Fi, Aplicativos, Hora e fuso, Seguranca, Tela, Entrada,
-    // Bluetooth, Atualizacao (9 linhas rolam: Sobre fica abaixo do corte e
+    // menu fixo: Wi-Fi, Bluetooth, Aplicativos, Seguranca, Hora, Tela,
+    // Entrada, Atualizacao (9 linhas rolam: Sobre fica abaixo do corte e
     // este wire nao rola)
     env.Sensors = {};
     env.System.getVolume = undefined;
@@ -33,13 +33,13 @@ module.exports.wire = function (env) {
     // Wi-Fi (row 0): card de estado; volta
     t(120, 66);
     t(20, 20);
-    // Aplicativos (row 1): lista + espaco livre; volta
-    t(120, 102);
+    // Aplicativos (row 2): lista + espaco livre; volta
+    t(120, 138);
     t(20, 20);
-    // Hora e fuso (row 2): toggle NTP (linha 2 do form, y=144), seletor de
+    // Hora e fuso (row 4): toggle NTP (linha 2 do form, y=144), seletor de
     // fuso (linha 4 em y=212), escolhe "UTC-11 Midway" (linha 1 do picker em
     // y=102 — o seletor fecha sozinho), volta p/ menu
-    t(120, 138);
+    t(120, 210);
     t(198, 144);
     t(120, 212);
     t(120, 102);
@@ -47,19 +47,19 @@ module.exports.wire = function (env) {
     // Seguranca (row 3): tela do A.form; volta
     t(120, 174);
     t(20, 20);
-    // Tela (row 4): "Tela apaga após" e a linha 2 do form (y=140); o choice
+    // Tela (row 5): "Tela apaga após" e a linha 2 do form (y=140); o choice
     // cicla 30 s -> 1 min. volta
-    t(120, 210);
+    t(120, 246);
     t(120, 140);
     t(120, 140);
     t(20, 20);
-    // Entrada (row 5): form de teclado/mouse; "Teclado na tela" (1a acao,
+    // Entrada (row 6): form de teclado/mouse; "Teclado na tela" (1a acao,
     // y=102) cicla kbd_keys; volta
-    t(120, 246);
+    t(120, 282);
     t(120, 102);
     t(20, 20);
-    // Bluetooth (row 6): lista (sem bond, sem scan); volta
-    t(120, 282);
+    // Bluetooth (row 1): lista (sem bond, sem scan); volta
+    t(120, 102);
     t(20, 20);
     // Atualizacao (row 7, no corte inferior): "Procurar atualizacao" (y=176)
     // sem Wi-Fi -> aviso; um tap neutro da tempo do estado desenhar

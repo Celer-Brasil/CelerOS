@@ -106,6 +106,7 @@ function notifList() {
 //   bt_on (1/0), bt_dev (endereco), bt_ptr (ponteiro do stick do pad),
 //   mouse_on (1/0), mouse_speed (1..3), kbd_keys (1/0), bt_busy (epoch ms)
 
+var HAS_FONES = typeof System.btAudio === "function";
 var HAS_HID = typeof BT !== "undefined" && typeof Input !== "undefined";
 
 function btPref(k, def) {
@@ -150,11 +151,11 @@ function btEstadoTxt() {
         var s = BT.state();
         if (s.phase === "ready") return (s.name || s.addr) + " · " + kindName(s.kind);
         if (s.phase === "connecting") return "conectando...";
-        if (s.phase === "scanning") return "procurando devices...";
+        if (s.phase === "scanning") return "procurando dispositivos...";
         if (s.phase === "error") return "erro: " + (s.err || "?");
     } catch (e) {}
     var alvo = btPref("bt_dev", "");
-    return alvo ? "alvo: " + alvo + " (fora de alcance?)" : "nenhum device escolhido";
+    return alvo ? "alvo: " + alvo + " (fora de alcance?)" : "nenhum dispositivo conectado";
 }
 
 // O servico fica pausado enquanto o Ajustes usa o radio (BT.scan/connect
@@ -169,20 +170,27 @@ function btFree() { btSetStr("bt_busy", ""); }
 // (combo serve para os dois).
 function parear(kind) {
     if (!HAS_HID) return;
+    if (conectado() && !UI.confirm("Trocar dispositivo?", "A busca desconecta o HID atual.")) return;
     btBusy();
     try {
-        if (BT.state().phase === "ready") BT.disconnect();
-        A.busy("Procurando devices...");
-        BT.scan(3000);
+        if (conectado() && !BT.disconnect()) {
+            UI.alert("Bluetooth", "Não foi possível desconectar.");
+            return;
+        }
+        A.busy("Procurando HID...");
+        if (!BT.scan(3000)) {
+            UI.alert("Bluetooth", "Falha na busca BLE. Tente novamente.");
+            return;
+        }
         var todos = BT.scanResults() || [];
         var lista = [], i;
         for (i = 0; i < todos.length; i++) {
             var k = todos[i].kind || kindApp(todos[i].appearance);
-            if (!kind || k === kind || k === "combo") lista.push(todos[i]);
+            if (!kind || !k || k === kind || (k === "combo" && kind !== "pad")) lista.push(todos[i]);
         }
         if (!lista.length) {
             btFree();
-            UI.alert("Bluetooth", "Nenhum device encontrado. Deixe o aparelho em modo de pareamento e tente de novo.");
+            UI.alert("Bluetooth", "Nenhum HID encontrado. Deixe o aparelho em modo de pareamento e tente de novo.");
             return;
         }
         var nomes = [];
@@ -190,12 +198,14 @@ function parear(kind) {
             nomes.push((lista[i].name || lista[i].addr) + " · " +
                        kindName(lista[i].kind || kindApp(lista[i].appearance)));
         }
-        var sel = A.form.pick("Escolha o device", nomes);
+        var sel = A.form.pick("Escolha o dispositivo", nomes);
         if (sel < 0) { btFree(); return; }
         A.busy("Conectando...");
         var r = BT.connect(lista[sel].addr);
         if (r && r.ok) {
+            btSet("bt_on", true);
             btSetStr("bt_dev", lista[sel].addr);
+            recarregaPares();
             UI.toast("Conectado: " + kindName(BT.state().kind));
         } else {
             UI.alert("Bluetooth", (r && r.err) ? r.err : "Não foi possível conectar.");
@@ -325,25 +335,24 @@ function buildMenu() {
     a.push({ label: "Wi-Fi", icon: "wifi", a: "wifi",
              right: w.connected ? "Conectado" : (ligado ? "Ligado" : "Desligado"),
              rightColor: w.connected ? T.ok : T.textDim });
+    var cv = conectado();
+    var fone = HAS_FONES && System.btAudio("state").phase === "ready";
+    a.push({ label: "Bluetooth", icon: "bluetooth", a: "bluetooth",
+             right: fone ? "Fones" : cv ? kindName(cv.kind) : HAS_FONES ? "HID e áudio" :
+                    HAS_HID ? "HID" : "Indisponível",
+             rightColor: fone || cv ? T.ok : T.textDim });
     a.push({ label: "Aplicativos", icon: "apps", a: "apps" });
-    a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
     a.push({ label: "Segurança", icon: "shield", right: System.pinState() > 0 ? "PIN" : "",
              rightColor: T.ok, a: "security" });
+    a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
     a.push({ label: "Tela", icon: "monitor", a: "display",
              right: System.backlightSupported()
                  ? Math.min(100, Math.max(5, System.getBrightness())) + "%" +
                    (autoBriSupported() && System.getAutoBrightness() ? " auto" : "")
                  : "" });
-    // Entrada e sempre (o teclado virtual existe em toda placa com tela);
-    // Bluetooth so onde o firmware tem o host BLE HID (4848 e watch).
-    var cv = conectado();
     a.push({ label: "Entrada", icon: "gear", a: "input",
              right: cv ? kindName(cv.kind) : "",
              rightColor: cv ? T.accent : T.textDim });
-    if (HAS_HID)
-        a.push({ label: "Bluetooth", icon: "bluetooth", a: "bluetooth",
-                 right: btLigado() ? "Ligado" : "Desligado",
-                 rightColor: btLigado() ? T.ok : T.textDim });
     if (typeof System.getVolume === "function")
         a.push({ label: "Som", icon: "speaker", right: System.getVolume() + "%", a: "som" });
     if (typeof Sensors !== "undefined" && Sensors && Sensors.accel)
@@ -1049,7 +1058,7 @@ function scrAbout(c) {
             ? fmtBytes(FS.getFreeSpace("/sd")) + " / " + fmtBytes(sdTot) : "ausente"));
         a.push(A.form.info("IP", System.getIPAddress() || "--", T.accent));
         a.push(A.form.secao("Capacidades"));
-        a.push(A.form.info("BT", CAP.bt ? "sim" : "não (sem rádio)"));
+        a.push(A.form.info("BT", HAS_FONES ? "A2DP" + (HAS_HID ? " + HID" : "") : HAS_HID ? "HID BLE" : CAP.bt ? "BLE" : "indisponível"));
         a.push(A.form.info("Mic", CAP.mic ? "sim" : "não (sem mic)"));
         a.push(A.form.info("Áudio", hasAudio() ? "sim" : "não (só bipes)"));
         a.push(A.form.info("Uptime", fmtUptime(i.uptimeMs)));
@@ -1182,7 +1191,7 @@ function scrInput(c) {
                 testeMouse();
             }, { sub: "mira + clique" }));
         }
-        a.push(A.form.info("Nota", "um device BT por vez"));
+        a.push(A.form.info("Nota", "um HID por vez"));
         return a;
     });
     return A.BACK;
@@ -1207,7 +1216,7 @@ function scrBt(c) {
     }
     if (A.header("Bluetooth")) return A.BACK;
 
-    var ligado = btLigado();
+    var ligado = HAS_HID && btLigado();
     var st = conectado();
     // legenda EMPILHADA pela altura devolvida (mesmo conserto do card da
     // atualizacao): o titulo mede 28-29 px e o +26 fixo desenhava por cima
@@ -1216,9 +1225,9 @@ function scrBt(c) {
         full: c.full,
         draw: function (q) {
             var sy = q.y;
-            sy += UI.text(ligado ? "Bluetooth ligado" : "Bluetooth desligado",
+            sy += UI.text(!HAS_HID ? "HID indisponível" : ligado ? "Entrada BLE" : "HID desligado",
                           q.x, sy, { role: "title", bg: q.bg, w: q.w, id: "btst" }) + 4;
-            UI.text(btEstadoTxt(), q.x, sy,
+            UI.text(!HAS_HID ? "Verifique o firmware e a permissão de entrada" : ligado ? btEstadoTxt() : "Ligue para usar teclado, mouse ou controle", q.x, sy,
                     { role: "caption", color: T.textDim, bg: q.bg, w: q.w,
                       lines: 1, id: "btsb" });
         }
@@ -1226,20 +1235,21 @@ function scrBt(c) {
 
     var alvo = btPref("bt_dev", "");
     var rows = [];
-    rows.push({ label: "Driver", sub: "teclado, mouse e gamepad",
-                right: ligado ? "Ligado" : "Desligado",
-                rightColor: ligado ? T.ok : T.textDim, a: "toggle" });
-    // fones logo abaixo do driver: e a pergunta que todo mundo faz, e a
-    // resposta e de HARDWARE (o S3 nao tem Classic/A2DP) — nao some no rolar
-    rows.push({ label: "Fones de ouvido", sub: "áudio BT não suportado neste rádio",
-                right: "?", a: "why" });
-    rows.push({ label: "Adicionar device", sub: "procurar por scan",
-                right: "+", a: "add" });
-    rows.push({ label: "Pareados", k: "secao" });
+    rows.push({ label: "Entrada HID", sub: "teclado, mouse e gamepad",
+                right: !HAS_HID ? "--" : ligado ? "Ligada" : "Desligada",
+                rightColor: ligado ? T.ok : T.textDim, disabled: !HAS_HID, a: "toggle" });
+    rows.push({ label: "Fones de ouvido", icon: "speaker",
+                sub: HAS_FONES ? "áudio Bluetooth Classic" : "A2DP indisponível",
+                right: HAS_FONES ? "A2DP" : "?", a: "fones" });
+    if (HAS_HID) {
+        rows.push({ label: "Adicionar HID", sub: "teclado, mouse ou gamepad BLE",
+                    right: "+", a: "add" });
+        rows.push({ label: "Pareados", k: "secao" });
+    }
     var i;
-    if (!BT_PARES.length) {
-        rows.push({ label: "Nenhum device pareado",
-                    sub: "use Adicionar device", disabled: true });
+    if (HAS_HID && !BT_PARES.length) {
+        rows.push({ label: "Nenhum HID pareado",
+                    sub: "use Adicionar HID", disabled: true });
     }
     for (i = 0; i < BT_PARES.length; i++) {
         var p = BT_PARES[i];
@@ -1252,24 +1262,24 @@ function scrBt(c) {
             a: "dev", arg: i
         });
     }
-    if (alvo) rows.push({ label: "Ativo: " + alvo, sub: "escolhido no pareamento",
+    if (HAS_HID && alvo && !st) rows.push({ label: "Salvo: " + alvo, sub: "escolhido no pareamento",
                           disabled: true });
 
     var j = A.list.view("btlist", LX, TOP + 76, LW, BOT - TOP - 80, rows, { row: 40 });
     if (j < 0) return;
     var r = rows[j];
     if (!r || !r.a) return;
-    if (r.a === "toggle") {
+    if (r.a === "toggle" && HAS_HID) {
         btSet("bt_on", !ligado);
+        if (ligado && st) BT.disconnect();
         UI.invalidate();
     } else if (r.a === "add") {
         parear("");
-    } else if (r.a === "why") {
-        UI.alert("Áudio Bluetooth",
-                 "Este aparelho usa um rádio ESP32-S3, que tem só Bluetooth LE. " +
-                 "Fones usam A2DP (Bluetooth Classic) e o LE Audio precisa de ISO - " +
-                 "nenhum dos dois existe no chip. O rádio aqui serve para teclado, " +
-                 "mouse e gamepad BLE.");
+    } else if (r.a === "fones") {
+        if (HAS_FONES) return "fones";
+        UI.alert("Áudio Bluetooth", "Fones A2DP precisam de Bluetooth Classic. " +
+                 (info().board === "guition-s31" ? "Use o firmware de áudio da Guition S31." :
+                  "Esta versão do sistema não oferece essa saída."));
     } else if (r.a === "dev") {
         detailDev(BT_PARES[r.arg]);
     }
@@ -1279,7 +1289,7 @@ function scrBt(c) {
 function detailDev(p) {
     if (!p) return;
     UI.invalidate();
-    A.form.run("Device", function () {
+    A.form.run("Dispositivo", function () {
         var at = conectado();
         var isAt = at && at.addr === p.addr;
         var a = [];
@@ -1290,7 +1300,8 @@ function detailDev(p) {
             a.push(A.form.info("Bateria", at.battery >= 0 ? at.battery + "%" : "--"));
         a.push(A.form.action(isAt ? "Desconectar" : "Usar este", function () {
             if (isAt) {
-                BT.disconnect();
+                if (!BT.disconnect()) { UI.toast("Falha ao desconectar"); return false; }
+                btSet("bt_on", false);
                 if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
                 UI.toast("Desconectado");
                 return;
@@ -1300,6 +1311,7 @@ function detailDev(p) {
                 A.busy("Conectando...");
                 var r = BT.connect(p.addr);
                 if (r && r.ok) {
+                    btSet("bt_on", true);
                     btSetStr("bt_dev", p.addr);
                     UI.toast("Conectado: " + kindName(BT.state().kind));
                 } else {
@@ -1313,7 +1325,7 @@ function detailDev(p) {
             if (!UI.confirm("Esquecer?",
                             "Remover o pareamento de " + (p.name || p.addr) + "?",
                             { yes: "Remover", danger: true })) return false;
-            BT.forget(p.addr);
+            if (!BT.forget(p.addr)) { UI.toast("Falha ao esquecer"); return false; }
             if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
             recarregaPares();
             UI.toast("Pareamento removido");
@@ -1321,6 +1333,59 @@ function detailDev(p) {
         return a;
     });
     recarregaPares();
+}
+
+// A descoberta Classic e assincrona e usa uma lista separada do HID.
+var audioBt, listaSalva = false, buscouFone = false;
+function audioCmd(op, addr) {
+    var s = System.btAudio(op, addr || "");
+    if (!s.ok) { UI.alert("Fones", s.err || "Falha no Bluetooth"); return; }
+    audioBt = s;
+    if (op === "paired" || op === "scan") {
+        listaSalva = op === "paired";
+        buscouFone = true;
+        UI.resetScroll("fones");
+    }
+    UI.invalidate();
+}
+
+function scrFones(c) {
+    if (A.header("Fones de ouvido")) return A.BACK;
+    if (c.entered || A.every(350, "estadoFones")) {
+        var novo = System.btAudio("state");
+        if (audioBt && novo.phase !== audioBt.phase) UI.invalidate();
+        audioBt = novo;
+        if (c.entered) UI.resetScroll("fones");
+    }
+    var s = audioBt, rows = [], nome = s.name || s.addr;
+    var espera = s.phase === "scanning" || s.phase === "connecting" || s.phase === "disconnecting";
+    if (s.phase === "ready") {
+        rows.push({ label: nome, sub: "Saída de áudio ativa", right: "A2DP", rightColor: T.ok });
+        rows.push({ label: "Testar som", icon: "speaker", sub: "Confira o volume do fone", a: "test" });
+        rows.push({ label: "Desconectar", a: "disconnect" });
+    } else if (espera) {
+        rows.push({ label: s.phase === "scanning" ? "Procurando fones..." :
+                    s.phase === "connecting" ? "Conectando..." : "Desconectando...",
+                    sub: nome || "Deixe o fone em modo de pareamento", disabled: true });
+    } else {
+        rows.push({ label: "Procurar fones", icon: "search", sub: "Ative o pareamento no fone", a: "scan" });
+        rows.push({ label: "Fones pareados", icon: "bluetooth", a: "paired" });
+        if (s.err) rows.push({ label: s.err, sub: "Tente novamente", disabled: true });
+        if (buscouFone && !s.peers.length)
+            rows.push({ label: listaSalva ? "Nenhum fone salvo" : "Nenhum fone encontrado", disabled: true });
+        for (var i = 0; i < s.peers.length; i++) {
+            var p = s.peers[i];
+            rows.push({ label: p.name || p.addr, sub: p.name ? p.addr : "Bluetooth Classic",
+                        right: "Conectar", a: "connect", addr: p.addr });
+            if (listaSalva) rows.push({ label: "Esquecer", sub: p.addr, a: "forget", addr: p.addr });
+        }
+    }
+    var j = A.list.view("fones", LX, TOP, LW, BOT - TOP, rows, { row: 44 });
+    var r = rows[j];
+    if (!r || !r.a) return;
+    if (r.a === "test") { testTone(); return; }
+    if (r.a === "forget" && !UI.confirm("Esquecer fone?", r.addr, { yes: "Remover", danger: true })) return;
+    audioCmd(r.a, r.addr);
 }
 
 // ---- laco principal (A.run e dono do UI.begin/UI.end) ----------------------
@@ -1337,6 +1402,7 @@ if (liberado) A.run({
     display: scrDisplay,
     input: scrInput,
     bluetooth: scrBt,
+    fones: scrFones,
     som: scrSom,
     sensors: scrSensors,
     watch: scrWatch,

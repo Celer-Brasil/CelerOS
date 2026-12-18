@@ -1296,6 +1296,23 @@ function makeEnv() {
     cancelTimer: function() { env.__timer = null; },
     unreadNotifications: function() { return 0; },
     // Onda 5: melodia + notificacoes
+    btAudio: function(op, addr) {
+        var a = env.__harness.audioBt;
+        if (op === 'scan') a.peers = a.found.slice();
+        if (op === 'paired') a.peers = a.bonds.slice();
+        if (op === 'connect') {
+            var p = a.peers.filter(function(v) { return v.addr === addr; })[0];
+            if (!p) return { ok: false, err: 'desconhecido' };
+            a.phase = 'ready'; a.addr = addr; a.name = p.name;
+            if (!a.bonds.some(function(v) { return v.addr === addr; })) a.bonds.push(p);
+        }
+        if (op === 'disconnect') { a.phase = 'idle'; a.addr = ''; a.name = ''; }
+        if (op === 'forget') {
+            a.bonds = a.bonds.filter(function(v) { return v.addr !== addr; });
+            a.peers = a.bonds.slice();
+        }
+        return { ok: true, err: '', addr: a.addr, name: a.name, phase: a.phase, peers: a.peers.slice() };
+    },
     playWav: function(p) { log.push('[wav] ' + p); return true; },
     playTone: function(seq) {
         log.push('[tone] ' + (seq && seq.length ? seq.length : 0) + ' notas');
@@ -1997,10 +2014,11 @@ function makeEnv() {
 
     env.__harness = {
     log: log,
+    audioBt: { phase: 'idle', addr: '', name: '', found: [], peers: [], bonds: [] },
     // API 56: identidade do app (App.info) e script do Net.fetch
-    // runtimeApi espelha CELEROS_API_LEVEL (62): app que feature-detecta
+    // runtimeApi espelha CELEROS_API_LEVEL: app que feature-detecta
     // API 62 por App.info().runtimeApi via verde aqui e morria no device
-    appInfo: { id: '', name: '', version: '', dataDir: '', api: 0, runtimeApi: 62,
+    appInfo: { id: '', name: '', version: '', dataDir: '', api: 0, runtimeApi: fwMeta().api,
                system: false, permissions: [] },
     netResponse: null,   // {status, body, truncated} ou null = falha de transporte
     netOffline: false,   // true = NO_NETWORK (sem rede)
@@ -4617,9 +4635,9 @@ function holdFrames(x, y, n) {
             setv[k] = String(v);
             return true;
         };
-        // "Entrada" e a linha 5 do menu (y 48 + 5*36 + 18): a 2a linha do
+        // "Entrada" e a linha 6 do menu: a 2a linha do
         // form e a acao "Teclado na tela" (kbd_keys)
-        env.__harness.tap(120, 246);
+        env.__harness.tap(120, 282);
         env.__harness.tap(120, 102);
         env.__harness.tap(20, 20);
     });
@@ -4635,6 +4653,7 @@ function holdFrames(x, y, n) {
     console.log('Settings (Bluetooth: lista e fones):');
     var alerts = [];
     var r = runApp('data/apps/Settings/main.js', function(env) {
+        env.System.btAudio = undefined;
         env.__harness.btReset();
         env.__harness.btSetBonded([
             { addr: 'AA:BB:CC:DD:EE:01', addrType: 0, name: 'Teclado BLE', kind: 'kbd' }
@@ -4642,9 +4661,9 @@ function holdFrames(x, y, n) {
         env.__harness.btSetState({ phase: 'ready', addr: 'AA:BB:CC:DD:EE:01',
                                    name: 'Teclado BLE', kind: 'kbd', battery: 80 });
         env.UI.alert = function(t, m) { alerts.push(t + ': ' + m); return true; };
-        // "Bluetooth" e a linha 6 (y 48 + 6*36 + 18)
-        env.__harness.tap(120, 282);
-        // lista comeca em TOP+66, linha de 40: "Fones de ouvido" e a 2a
+        // "Bluetooth" vem depois de Wi-Fi
+        env.__harness.tap(120, 102);
+        // lista comeca em TOP+76, linha de 40: "Fones de ouvido" e a 2a
         env.__harness.tap(120, 174);
         env.__harness.tap(20, 20);
     });
@@ -4656,6 +4675,24 @@ function holdFrames(x, y, n) {
     check('"Fones de ouvido" explica o limite do radio',
           alerts.length === 1 && alerts[0].indexOf('A2DP') >= 0 &&
           alerts[0].indexOf('Classic') >= 0, JSON.stringify(alerts));
+})();
+
+(function() {
+    console.log('Settings (Bluetooth: audio independente do HID):');
+    var r = runApp('data/apps/Settings/main.js', function(env) {
+        env.BT = undefined;
+        env.__harness.audioBt.found = [{ name: 'Fone de teste', addr: 'AA:BB:CC:DD:EE:09' }];
+        var tap = env.__harness.tap;
+        tap(120, 102); tap(120, 180);  // Bluetooth e Fones
+        tap(120, 70); tap(120, 158);   // buscar e conectar
+        tap(120, 114); tap(120, 158);  // testar e desconectar
+        tap(120, 114);                 // pareados
+    });
+    var j = joinLog(r.log);
+    check('menu acessivel sem HID', !r.err && j.indexOf('Procurar fones') >= 0, r.err || j);
+    check('teste de som e retorno ao falante', j.indexOf('Fone de teste') >= 0 &&
+          j.indexOf('[tone] 3 notas') >= 0 && r.env.__harness.audioBt.phase === 'idle', j);
+    check('desconectar preserva o pareamento', r.env.__harness.audioBt.bonds.length === 1, j);
 })();
 
 (function() {
@@ -4674,8 +4711,8 @@ function holdFrames(x, y, n) {
               appearance: 0x03C2, kind: 'mouse' }
         ]);
         env.__harness.btSetState({ phase: 'idle' });
-        env.__harness.tap(120, 282);          // Bluetooth no menu
-        env.__harness.tap(120, 214);          // "Adicionar device" (3a linha)
+        env.__harness.tap(120, 102);
+        env.__harness.tap(120, 214);          // "Adicionar HID" (3a linha)
         env.__harness.tap(120, 66);           // 1o item do picker
         env.__harness.tap(20, 20);            // volta
     });
@@ -4692,9 +4729,9 @@ function holdFrames(x, y, n) {
     var r = runApp('data/apps/Settings/main.js', function(env) {
         var orig = env.System.setNtpEnabled;
         env.System.setNtpEnabled = function(v) { calls.push(v); return orig(v); };
-        // 1) abre "Hora e fuso" (linha 2 da lista: y 48 + 2*36 + 18),
+        // 1) abre "Hora e fuso" (linha 4),
         // 2) toggle "Hora pela internet" (card em 132), 3) seta do cabecalho
-        env.__harness.tap(120, 138);
+        env.__harness.tap(120, 210);
         env.__harness.tap(198, 144);
         env.__harness.tap(20, 20);
     });
@@ -4711,8 +4748,8 @@ function holdFrames(x, y, n) {
     var r = runApp('data/apps/Settings/main.js', function(env) {
         var orig = env.System.getBrightness;
         env.System.getBrightness = function() { gets++; return orig(); };
-        // abre "Tela" (linha 4 da lista: y 48 + 4*36 + 18)
-        env.__harness.tap(120, 210);
+        // abre "Tela" (linha 5)
+        env.__harness.tap(120, 246);
     });
     check('roda sem erro', r.err === null, r.err || '');
     var j = joinLog(r.log);
@@ -4843,10 +4880,10 @@ function holdFrames(x, y, n) {
 (function() {
     console.log('Settings (tempo de tela):');
     var r = runApp('data/apps/Settings/main.js', function(env) {
-        // abre "Tela" (linha 4) e cicla a acao "Tela apaga apos" (3a linha do
+        // abre "Tela" (linha 5) e cicla a acao "Tela apaga apos" (3a linha do
         // form CelerKit: 36 px a partir de A.L.top=48) duas vezes:
         // Sempre -> 30 s -> 1 min
-        env.__harness.tap(120, 210);
+        env.__harness.tap(120, 246);
         env.__harness.tap(123, 48 + 2 * 36 + 18);
         env.__harness.tap(123, 48 + 2 * 36 + 18);
     });
@@ -6385,8 +6422,8 @@ function holdFrames(x, y, n) {
     var env = makeEnv();
     check('hasBtHid/hasUsbHost no getInfo (feature-detect do guia)',
           env.System.getInfo().hasBtHid === true && env.System.getInfo().hasUsbHost === true);
-    check('App.info().runtimeApi segue o CELEROS_API_LEVEL (62)',
-          env.__harness.appInfo.runtimeApi === 62);
+    check('App.info().runtimeApi segue o CELEROS_API_LEVEL',
+          env.__harness.appInfo.runtimeApi === fwMeta().api);
     check('setAlpha existe e clampeia sem estado (void, JsGfx.cpp)',
           env.System.setAlpha(90) === undefined && env.System.setAlpha(-5) === undefined &&
           env.System.setAlpha(999) === undefined);

@@ -434,6 +434,39 @@ module.exports = function (check) {
     check('ui 2.0: cada modulo novo <= 6 KB stripped', big.length === 0,
           big.join(', '));
 
+    // Projecao do tabuleiro e inversa do toque no mesmo espaco fisico.
+    [[240, 320, 0], [320, 240, 0], [410, 502, 24], [480, 480, 0],
+     [800, 480, 0], [1024, 600, 0]].forEach(function (size) {
+        var ctx = fresh(['board'], function (env) {
+            env.System.getInfo = function () {
+                return { screenW: size[0], screenH: size[1], inset: size[2] };
+            };
+        });
+        var name = 'board ' + size[0] + 'x' + size[1] + ': ';
+        var v = ctx.A.board.fit({ x: 8, y: 42, w: 216, h: 216 }, true);
+        var f = v.field, a = v.area, rects = [];
+        var sx = size[0] / ctx.S.screenWidth(), sy = size[1] / ctx.S.screenHeight();
+        check(name + 'campo quadrado', Math.abs(f.w * sx - f.h * sy) <= (sx + sy) / 2);
+        check(name + 'painel lateral', v.side === (size[0] >= 800));
+        check(name + 'acoes e placar fora do campo',
+            v.side ? f.x + f.w <= v.hud.x && v.first.y + v.first.h <= v.second.y :
+                     v.hud.y + v.hud.h <= f.y && f.y + f.h <= v.first.y);
+        check(name + 'limites seguros', [f, v.hud, v.first, v.second].every(function (b) {
+            return b.w > 0 && b.h > 0 && b.x >= a.x && b.y >= a.y &&
+                b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+        }));
+        ctx.S.fillRect = function (x, y, w, h) { rects.push([x, y, w, h]); };
+        v.gfx.fillRect(8, 42, 108, 216, 0);
+        v.gfx.fillRect(116, 42, 108, 216, 0);
+        var l = rects[0], r = rects[1];
+        check(name + 'celulas sem frestas', l[0] === f.x && l[0] + l[2] === r[0] &&
+            r[0] + r[2] === f.x + f.w && l[3] === f.h);
+        check(name + 'toque no centro da segunda celula',
+            Math.abs(v.localX(r[0] + r[2] / 2) - 170) < 2 &&
+            Math.abs(v.localY(r[1] + r[3] / 2) - 150) < 2 &&
+            v.contains(r[0], r[1]) && !v.contains(f.x + f.w, f.y));
+    });
+
     var kit = ['celeros.app', 'celeros.app.fmt', 'celeros.app.path',
                'celeros.app.data', 'celeros.app.net', 'celeros.app.text',
                'celeros.app.form', 'celeros.app.list'];

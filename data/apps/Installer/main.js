@@ -19,11 +19,14 @@ require("celeros.app.layout");
 A.init();
 var T = A.T;
 var L = A.layout.bounds({ top: 40 });
-var bottom = L.y + L.h, cx = L.x + L.w / 2;
+var wide = A.layout.columns(L, 320, 6) >= 2;
+var storage = wide ? A.layout.cell(L, 2, 1, 0, 6) : L;
+var packages = wide ? A.layout.cell(L, 2, 1, 1, 6) : L;
+var bottom = L.y + L.h, cx = packages.x + packages.w / 2;
 
 var capH = UI.lineHeight("caption"), bodyH = UI.lineHeight("body");
 var footerY = bottom - 40, summaryH = Math.max(44, bodyH + capH + 18);
-var listY = L.y + summaryH + 5;
+var listY = wide ? L.y : L.y + summaryH + 5;
 var infoY = bottom - capH - 3;
 var SD_FLAG = "/local/config_install_sd.txt";
 var SD_APPS = "/sd/apps";
@@ -394,10 +397,11 @@ function desenhaDetalhe(c, app) {
     if (A.header(app.name)) { detail = null; return A.BACK; }
     var y = L.y;
     var dest = "Destino: " + A.path.join(destBase(), app.pkg);
-    var destH = Math.min(UI.measureWrap(dest, L.w - 16, "caption"), 2 * capH + 3);
+    var destH = Math.min(UI.measureWrap(dest, storage.w - 16, "caption"), 2 * capH + 3);
     var statusH = 37 + destH + (app.deps ? 3 : 2) * (capH + 4);
+    if (wide) statusH = footerY - L.y - 6;
     var statusY = footerY - 5 - statusH;
-    A.style.card(L.x, y, L.w, statusY - y - 5, {
+    A.style.card(packages.x, y, packages.w, wide ? packages.h : statusY - y - 5, {
         full: c.full, elev: 2, grad: true,
         draw: function (r) {
             A.icons.draw("star", r.x, r.y + 1, 20, { color: T.accent });
@@ -421,11 +425,12 @@ function desenhaDetalhe(c, app) {
     if (dInst === null) { stTxt = "Não instalado"; stCol = T.textDim; }
     else if (vcmp(app.version, dInst) > 0) { stTxt = "Atualização: v" + dInst + " para v" + app.version; stCol = T.warn; }
     else { stTxt = "Instalado v" + dInst; stCol = T.ok; }
-    A.style.card(L.x, statusY, L.w, statusH, { pad: 8,
+    A.style.card(storage.x, statusY, storage.w, statusH, { pad: 8,
         full: c.full, elev: 1, grad: true,
         draw: function (r) {
-            UI.badge(stTxt, r.x, r.y, { color: T.raised, textColor: stCol });
-            var ty = r.y + capH + 11;
+            var ty = r.y;
+            if (wide) ty += UI.text("Instalação", r.x, ty, { role: "title", bg: r.bg, w: r.w }) + 12;
+            ty += UI.text(stTxt, r.x, ty, { role: "caption", color: stCol, bg: r.bg, w: r.w, lines: wide ? 2 : 1 }) + 10;
             ty += UI.text(dest, r.x, ty,
                           { role: "caption", color: T.textDim, bg: r.bg, w: r.w, lines: 2 }) + 4;
             ty += UI.text("Pacote: " + kb(app.size), r.x, ty,
@@ -444,7 +449,7 @@ function desenhaDetalhe(c, app) {
 
     var lbl = "Instalar";
     if (dInst !== null) lbl = vcmp(app.version, dInst) > 0 ? "Atualizar" : "Reinstalar";
-    if (A.style.button(lbl, L.x, footerY, L.w, 40) && tryInstall(app)) {
+    if (A.style.button(lbl, storage.x, footerY, storage.w, 40) && tryInstall(app)) {
         detail = null;
         return A.BACK;
     }
@@ -461,7 +466,7 @@ A.run({
         if (scan) { rescan(); return; }
 
         // destino (toque no toggle alterna flash/SD)
-        A.style.card(L.x, L.y, L.w, summaryH, {
+        A.style.card(storage.x, L.y, storage.w, wide ? L.h : summaryH, {
             pad: 6,
             full: c.full, elev: 1, grad: true,
             draw: function (r) {
@@ -469,9 +474,16 @@ A.run({
                 UI.text("Instalar no SD", r.x, r.y + 1,
                         { color: T.text, bg: r.bg, w: r.w - 56, lines: 1 });
                 UI.text(apps.length + " app(s)  ·  " + (sd ? "/sd/apps" : "/local/apps"),
-                        r.x, r.y + bodyH + 3,
-                        { role: "caption", color: T.textDim, bg: r.bg, w: r.w - 56, lines: 1 });
-                if (UI.toggle(r.x + r.w - 46, r.y + (r.h - 24) / 2, sd) !== sd) toggleDest();
+                        r.x, r.y + (wide ? 32 : bodyH + 3),
+                        { role: "caption", color: T.textDim, bg: r.bg, w: wide ? r.w : r.w - 56, lines: 1 });
+                if (UI.toggle(r.x + r.w - 46, r.y + 1, sd) !== sd) toggleDest();
+                if (wide) {
+                    A.style.divider(r.x, r.y + 60, r.w);
+                    UI.text("Espaço livre", r.x, r.y + 76, { role: "caption", color: T.textDim, w: r.w, bg: r.bg });
+                    UI.text("Interno · " + kb(espacos.loc), r.x, r.y + 100, { w: r.w, bg: r.bg, lines: 1 });
+                    UI.text(sdOk ? "SD · " + kb(espacos.sd) : "SD indisponível", r.x, r.y + 130,
+                            { w: r.w, color: sdOk ? T.text : T.warn, bg: r.bg, lines: 1 });
+                }
             }
         });
 
@@ -482,7 +494,7 @@ A.run({
             var e1 = sdOk ? "Nenhum pacote em /sd/apps."
                           : "Cartão SD não encontrado ou sem a pasta apps.";
             var e2 = "Copie apps para o cartão ou use o celerctl / App Store.";
-            A.style.card(L.x, listY, L.w, footerY - listY - 5, {
+            A.style.card(packages.x, listY, packages.w, footerY - listY - 5, {
                 full: c.full, elev: 1, pad: 8,
                 draw: function (r) {
                     var contentH = 37 + UI.lineHeight("title") + UI.measureWrap(e1, r.w, "caption") +
@@ -500,19 +512,19 @@ A.run({
                     UI.scrollEnd();
                 }
             });
-            if (A.style.button("Procurar de novo", L.x, footerY, L.w, 40)) rescan();
+            if (A.style.button("Procurar de novo", packages.x, footerY, packages.w, 40)) rescan();
             return;
         }
 
         var rows = linhas.rows();
-        var lh = infoY - listY - 5;
-        var i = A.list.view("apps", L.x, listY, L.w, lh, rows, { row: 44 });
+        var lh = wide ? packages.h : infoY - listY - 5;
+        var i = A.list.view("apps", packages.x, listY, packages.w, lh, rows, { row: 44 });
         if (i >= 0) {
             var app = abrirApp(i);
             if (app !== null) { detail = app; UI.resetScroll("pacote-desc"); return "detalhe"; }
         }
         // espaco livre medido no scan/troca: nunca bloqueia o desenho do frame
-        UI.text("Livre: " + kb(espacos.loc) + (sdOk ? "  ·  SD: " + kb(espacos.sd) : ""),
+        if (!wide) UI.text("Livre: " + kb(espacos.loc) + (sdOk ? "  ·  SD: " + kb(espacos.sd) : ""),
                 cx, infoY, { role: "caption", align: "center", color: T.textDim, w: L.w, lines: 1 });
 
     },

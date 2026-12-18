@@ -7,14 +7,22 @@
 
 var A = require("celeros.app");
 require("celeros.app.style");
+require("celeros.app.board");
+require("celeros.app.panels");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.data");
 
 A.init();
 var T = A.style.preset("soft");
-var S = System;
-var L = A.L;
+// A fisica e a grade mantem as unidades originais. Somente o desenho
+// e a leitura dos toques passam pela transformacao do campo.
+var L = { x: 8, w: 224, bottom: 312 };
+var view = A.board.fit({ x: 18, y: 58, w: 204, h: 204 }, false);
+var S = view.gfx;
+var dialog = A.layout.constrain(view.area, 480);
+var pauseX = view.hud.x + view.hud.w - 32;
+var pauseY = view.hud.y + (view.side ? view.hud.h - 38 : 4);
 
 var CELL = Math.min(64, Math.floor((L.w - 16) / 3));
 var BW = CELL * 3;
@@ -33,8 +41,8 @@ var twoPlayers = false, difficulty = 1;
 var diffNames = ["Fácil", "Médio", "Impossível"];
 var score = { v: 0, d: 0, e: 0 };
 var paused = false, showResult = false, resultAt = 0, botAt = 0;
-var stamp = 1, nowMs = 0, fullFrame = false, wantNew = false;
-var wasOverlay = false, parts = [], sigs = {};
+var stamp = 1, nowMs = 0, wantNew = false;
+var wasOverlay = false, parts = [];
 
 (function () {
     var sc = A.data.loadState("placar", null);
@@ -62,19 +70,6 @@ function saveScore() { A.data.saveState("placar", score); }
 // som misturado quando o firmware tem (API 32); placa muda fica em silencio
 function sfx(mel) {
     if (typeof System.sfx === "function") System.sfx(mel);
-}
-
-// ---------------------------------------------------------- area pintada ----
-// A.custom (S3/local) ou frame total por assinatura no caminho base (CYD).
-function paint(id, x, y, w, h, sig, draw, bg) {
-    if (bg === undefined) bg = T.bg;
-    if (A.custom) return A.custom(id, x, y, w, h, sig, draw, { bg: bg });
-    var k = "p" + id;
-    if (!fullFrame && sigs[k] === sig) return false;
-    sigs[k] = sig;
-    if (!fullFrame) S.fillRect(x, y, w, h, bg);
-    draw(x, y, w, h);
-    return true;
 }
 
 // ------------------------------------------------------------------ regras ---
@@ -269,110 +264,52 @@ function drawBoard() {
 }
 
 // ------------------------------------------------------------------ telas ----
+function totals() {
+    return (twoPlayers ? "X " : "Você ") + score.v + " · E " + score.e +
+           (twoPlayers ? " · O " : " · Bot ") + score.d;
+}
+
+function emblem(cx, cy, size) {
+    var d = A.layout.widthForHeight(24);
+    A.icons.draw("close", cx - d - 14, cy - 14, 28, { color: T.accent });
+    System.drawCircle(cx + d, cy, 11, T.warn);
+    System.drawCircle(cx + d, cy, 10, T.warn);
+}
+
 function menu(c) {
-    fullFrame = c.full;
-    A.style.card(L.x, 16, L.w, 76, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("Jogo da Velha", cx, r.y, { role: "display", align: "center",
-                w: r.w, lines: 2, color: T.accent, bg: r.bg });
-        UI.text("Você contra a máquina ou um amigo", cx, r.y + 46,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg });
-    }});
-
-    A.style.card(L.x, 100, L.w, 58, { full: c.full, draw: function (r) {
-        var lab = twoPlayers ? ["X", "Empates", "O"] : ["Você", "Empates", "Bot"];
-        var val = [score.v, score.e, score.d];
-        var col = [T.ok, T.text, T.err];
-        var cols = [r.x + r.w / 6, r.x + r.w / 2, r.x + r.w * 5 / 6];
-        for (var i = 0; i < 3; i++) {
-            UI.text(lab[i], cols[i], r.y + 4,
-                    { role: "caption", align: "center", w: r.w / 3,
-                      color: T.textDim, bg: r.bg });
-            UI.text(String(val[i]), cols[i], r.y + 18,
-                    { role: "title", align: "center", w: r.w / 3,
-                      color: col[i], bg: r.bg });
-        }
-    }});
-
-    UI.text("Modo", L.x, 162, { role: "caption", color: T.textDim, id: 21 });
-    var sel = twoPlayers ? 1 : 0;
-    var mi = A.widgets.segmented(L.x, 172, L.w, 28,
-                                 ["1 jogador", "2 jogadores"], sel);
-    if ((mi === 1) !== twoPlayers) {
-        twoPlayers = (mi === 1);
-        UI.invalidate();
-    }
-
-    var diffLabel = twoPlayers ? "Só no modo 1 jogador"
-                               : ("Dificuldade: " + diffNames[difficulty]);
-    if (A.style.button(diffLabel, L.x, 206, L.w, 30,
-                       { variant: "secondary", disabled: twoPlayers })) {
+    var q = A.board.cover(view, c.full, "Jogo da Velha", twoPlayers ? "X · Empates · O" : "Você · Empates · Bot", totals(), 152, emblem);
+    var mi = A.widgets.segmented(q.x, q.y, q.w, 32, ["1 jogador", "2 jogadores"], twoPlayers ? 1 : 0);
+    if ((mi === 1) !== twoPlayers) { twoPlayers = mi === 1; UI.invalidate(); }
+    if (A.style.button(twoPlayers ? "Dois jogadores" : "Nível: " + diffNames[difficulty],
+                       q.x, q.y + 38, q.w, 32, { variant: "secondary", disabled: twoPlayers })) {
         difficulty = (difficulty + 1) % 3;
         UI.invalidate();
     }
-
-    if (A.style.button("JOGAR", L.x, 244, L.w, 36)) {
+    if (A.style.button("JOGAR", q.x, q.y + 76, q.w, 38)) {
         wantNew = true;
         return "jogo";
     }
-    if (A.style.button("Como jogar", L.x, 286, L.w, 28,
-                       { variant: "secondary" })) return "ajuda";
+    if (A.style.button("Como jogar", q.x, q.y + 120, q.w, 32, { variant: "secondary" })) return "ajuda";
 }
 menu.fps = 20;
 
 function ajuda(c) {
-    fullFrame = c.full;
-    A.style.card(12, 26, 216, 224, { full: c.full, draw: function (r) {
-        UI.text("Como jogar", r.x, r.y, { role: "title", color: T.text, bg: r.bg, w: r.w });
-        UI.text("Cada jogador marca uma casa vazia; X começa. Alinhe três na " +
-                "horizontal, vertical ou diagonal para vencer. Em 1 jogador, a " +
-                "dificuldade escolhe o bot: Fácil sorteia, Médio às vezes erra e " +
-                "Impossível nunca perde. Em 2 jogadores, X e O se revezam no " +
-                "mesmo aparelho. O placar fica salvo.",
-                r.x, r.y + 28, { role: "caption", color: T.textDim, bg: r.bg,
-                                 w: r.w, lines: 10 });
-    }});
-    if (A.style.button("Voltar", 70, 262, 100, 30)) return A.BACK;
-    if (UI.touch().tap) return A.BACK;
+    if (A.panels.detail("help", dialog, c.full, [
+        { s: "Como jogar", role: "title" },
+        { s: "Cada jogador marca uma casa vazia; X começa. Alinhe três na " + "horizontal, vertical ou diagonal para vencer. Em 1 jogador, a " + "dificuldade escolhe o bot: Fácil sorteia, Médio às vezes erra e " + "Impossível nunca perde. Em 2 jogadores, X e O se revezam no " + "mesmo aparelho. O placar fica salvo.", role: "caption" }
+    ])) return A.BACK;
 }
 ajuda.fps = 15;
 
 function drawPause(c) {
-    A.style.card(16, 76, 208, 170, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("PAUSA", cx, r.y, { role: "title", align: "center",
-                                     w: r.w, color: T.text, bg: r.bg });
-        UI.text("A partida está congelada.", cx, r.y + 24,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Continuar", 36, 132, 168, 30)) return "resume";
-    if (A.style.button("Recomeçar", 36, 168, 168, 30,
-                       { variant: "secondary" })) return "restart";
-    if (A.style.button("Menu", 36, 204, 168, 30,
-                       { variant: "secondary" })) return "quit";
-    return null;
+    return A.board.dialog(dialog, c.full, "Pausa", "Partida em pausa", T.accent, "pause");
 }
 
 function drawResult(c) {
-    A.style.card(16, 84, 208, 152, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text(resultText(), cx, r.y, { role: "title", align: "center",
-                w: r.w, color: resultColor(), bg: r.bg });
-        UI.text(twoPlayers ? ("X " + score.v + "  Empates " + score.e + "  O " + score.d)
-                           : ("Você " + score.v + "  Empates " + score.e + "  Bot " + score.d),
-                cx, r.y + 28, { role: "caption", align: "center", w: r.w,
-                                color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("De novo", 36, 148, 168, 30)) return "again";
-    if (A.style.button("Menu", 36, 186, 168, 30,
-                       { variant: "secondary" })) return "menu";
-    return null;
+    return A.board.dialog(dialog, c.full, resultText(), totals(), resultColor(), "end");
 }
 
 function jogo(c) {
-    fullFrame = c.full;
     nowMs = c.now;
     if (c.entered || wantNew) {
         wantNew = false;
@@ -402,9 +339,9 @@ function jogo(c) {
     // toque numa casa vazia (so na vez do humano)
     if (!overlay && !winner) {
         var t = UI.touch();
-        if (t.tap) {
-            var gx = Math.floor((t.x - BX) / CELL);
-            var gy = Math.floor((t.y - BY) / CELL);
+        if (t.tap && view.contains(t.x, t.y)) {
+            var gx = Math.floor((view.localX(t.x) - BX) / CELL);
+            var gy = Math.floor((view.localY(t.y) - BY) / CELL);
             if (gx >= 0 && gx < 3 && gy >= 0 && gy < 3) {
                 var idx = gy * 3 + gx;
                 var humano = twoPlayers || turn === 1;
@@ -423,7 +360,7 @@ function jogo(c) {
 
     var sig = stamp + (animating() ? ":" + nowMs : "");
     if (!overlay || c.full) {
-        paint("velha", 0, 44, 240, 222, sig, drawBoard, T.bg);
+        view.paint(sig, drawBoard);
     }
 
     // HUD
@@ -438,21 +375,14 @@ function jogo(c) {
         status = turn === 1 ? "Sua vez (X)" : "Bot pensando...";
         scol = turn === 1 ? T.accent : T.warn;
     }
-    UI.text(status, L.x + 32, 6, { role: "body", color: scol, id: 31 });
-    UI.text(twoPlayers ? ("X " + score.v + "  E " + score.e + "  O " + score.d)
-                       : ("V " + score.v + "  E " + score.e + "  D " + score.d),
-            L.x + 32, 22, { role: "caption", color: T.textDim, id: 32 });
-
+    A.board.hud(view, c.full, status, totals(), "Toque numa casa", scol);
     if (!overlay && !winner) {
-        if (A.widgets.iconButton("menu", L.x, 4, 26)) {
+        if (A.widgets.iconButton("menu", pauseX, pauseY, 28)) {
             paused = true;
             botAt = 0;
             UI.invalidate();
         }
     }
-    UI.text((!winner && !overlay) ? "toque numa casa" : "",
-            120, 270, { role: "caption", align: "center",
-                        color: T.textDim, bg: T.bg, id: 33 });
 
     if (paused) {
         var pa = drawPause(c);

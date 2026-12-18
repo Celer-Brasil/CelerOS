@@ -8,14 +8,22 @@
 
 var A = require("celeros.app");
 require("celeros.app.style");
+require("celeros.app.board");
+require("celeros.app.panels");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.data");
 
 A.init();
 var T = A.style.preset("soft");
-var S = System;
-var L = A.L;
+// A fisica e a grade mantem as unidades originais. Somente o desenho
+// e a leitura dos toques passam pela transformacao do campo.
+var L = { x: 8, w: 224, bottom: 312 };
+var view = A.board.fit({ x: 0, y: 44, w: 240, h: 240 }, true);
+var S = view.gfx;
+var dialog = A.layout.constrain(view.area, 480);
+var pauseX = view.hud.x + view.hud.w - 32;
+var pauseY = view.hud.y + (view.side ? view.hud.h - 38 : 4);
 
 var N = 4;
 var GAP = 5;
@@ -23,11 +31,7 @@ var CELL = Math.floor((L.w - (N - 1) * GAP) / N);
 var BW = N * CELL + (N - 1) * GAP;
 var BX = L.x + Math.floor((L.w - BW) / 2);
 var BY = 54;
-var PX = L.x + L.w - 26;                 // botao de pausa no HUD
-var RX = PX - 6;                         // placar alinhado a direita
-var BTN_Y = L.bottom - 26;
-var BTN_W = Math.floor((L.w - 8) / 2);
-var BTN_H = 24;
+var one = view.first, two = view.second;
 
 // cor/realce/frente por expoente (2, 4, 8...) — pre-calculado, uma vez
 var TILE_BG = [], TILE_LO = [], TILE_FG = [];
@@ -59,9 +63,8 @@ var NOTES = [0, 392, 440, 494, 523, 587, 659, 698, 784, 880, 988, 1047,
 var board = [], score = 0, hi = 0, won = false, over = false, paused = false;
 var prevBoard = null, prevScore = 0, novoRec = false;
 var anims = [], parts = [], HOLD = [];
-var stamp = 1, nowMs = 0, fullFrame = false, wantNew = false;
+var stamp = 1, nowMs = 0, wantNew = false;
 var wasOverlay = false, recAt = 0;
-var sigs = {};
 
 var hv = A.data.loadState("hi", 0);
 hi = (typeof hv === "number" && hv > 0) ? Math.floor(hv) : 0;
@@ -81,20 +84,6 @@ function playMerge(v) {
     var e = expOf(v);
     var n = NOTES[e] || 1047;
     sfx([[n, 30], [Math.round(n * 1.5), 45]]);
-}
-
-// ---------------------------------------------------------- area pintada ----
-// A.custom (S3/local) ou o mesmo contrato no caminho base: no frame total
-// pinta sempre; no parcial so quando a assinatura muda (e limpa a area).
-function paint(id, x, y, w, h, sig, draw, bg) {
-    if (bg === undefined) bg = T.bg;
-    if (A.custom) return A.custom(id, x, y, w, h, sig, draw, { bg: bg });
-    var k = "p" + id;
-    if (!fullFrame && sigs[k] === sig) return false;
-    sigs[k] = sig;
-    if (!fullFrame) S.fillRect(x, y, w, h, bg);
-    draw(x, y, w, h);
-    return true;
 }
 
 // -------------------------------------------------------------- tabuleiro ---
@@ -318,7 +307,7 @@ function drawTile(px, py, size, v) {
     S.setTextColor(TILE_FG[e]);
     S.setTextDatum(5);
     S.drawString(String(v), x + Math.round(sz / 2), y + Math.round(sz / 2),
-                 (v < 100 && sz > 34) ? 4 : 2);
+                 (v < 100 && sz > 34) ? 4 : 2, sz - 3);
     S.setTextDatum(0);
 }
 
@@ -370,29 +359,24 @@ function drawField() {
 }
 
 // ------------------------------------------------------------------ telas ----
-function menu(c) {
-    fullFrame = c.full;
-    A.style.card(L.x, 34, L.w, 118, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("2048", cx, r.y, { role: "display", align: "center",
-                                   w: r.w, color: T.accent, bg: r.bg });
-        UI.text("Junte as peças iguais e chegue ao 2048.", cx, r.y + 34,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg, lines: 2 });
-        UI.text("Recorde: " + hi, cx, r.y + 68,
-                { role: "body", align: "center", w: r.w,
-                  color: T.text, bg: r.bg });
-    }});
-    if (A.style.button("JOGAR", L.x + 24, 170, L.w - 48, 40)) {
-        wantNew = true;
-        return "jogo";
+function emblem(cx, cy, size) {
+    var cols = [T.accentD, T.accent, T.ok, T.warn];
+    var h = Math.min(40, size), w = A.layout.widthForHeight(h);
+    for (var i = 0; i < 4; i++) {
+        var x = cx - 2 * w - 6 + i * (w + 4);
+        System.fillSmoothRoundRect(x, cy - h / 2, w, h, 6, cols[i]);
+        System.setTextDatum(5);
+        System.setTextColor(T.bg);
+        System.drawString(String(2 << i), x + w / 2, cy, 2);
     }
-    if (A.style.button("Como jogar", L.x + 24, 220, L.w - 48, 32,
-                       { variant: "secondary" })) return "ajuda";
-    UI.text("deslize para mover", 120, 274,
-            { role: "caption", align: "center", color: T.textDim });
+    System.setTextDatum(0);
+}
+
+function menu(c) {
+    var q = A.board.cover(view, c.full, "2048", "Deslize para juntar peças iguais", "Recorde " + hi, 108, emblem);
+    if (A.style.button("Como jogar", q.x, q.y + 54, q.w, 38, { variant: "secondary" })) return "ajuda";
     var t = UI.touch();
-    if (t.tap || (t.released && t.moved)) {
+    if (A.style.button("JOGAR", q.x, q.y, q.w, 46) || t.tap || (t.released && t.moved)) {
         wantNew = true;
         return "jogo";
     }
@@ -400,70 +384,26 @@ function menu(c) {
 menu.fps = 20;
 
 function ajuda(c) {
-    fullFrame = c.full;
-    A.style.card(12, 28, 216, 232, { full: c.full, draw: function (r) {
-        UI.text("Como jogar", r.x, r.y, { role: "title", color: T.text, bg: r.bg,
-                                          w: r.w });
-        UI.text("Deslize para mover as peças. Iguais se juntam e dobram de valor. " +
-                "Chegue à peça 2048. O botão Desfazer volta a última jogada, uma " +
-                "vez por partida. Use Pausa para recomeçar ou sair.",
-                r.x, r.y + 28, { role: "caption", color: T.textDim, bg: r.bg,
-                                 w: r.w, lines: 9 });
-    }});
-    if (A.style.button("Voltar", 70, 274, 100, 32)) return A.BACK;
-    if (UI.touch().tap) return A.BACK;
+    if (A.panels.detail("help", dialog, c.full, [
+        { s: "Como jogar", role: "title" },
+        { s: "Deslize para mover as peças. Iguais se juntam e dobram de valor. " + "Chegue à peça 2048. O botão Desfazer volta a última jogada, uma " + "vez por partida. Use Pausa para recomeçar ou sair.", role: "caption" }
+    ])) return A.BACK;
 }
 ajuda.fps = 15;
 
 function drawPause(c) {
-    A.style.card(16, 78, 208, 178, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("PAUSA", cx, r.y, { role: "title", align: "center",
-                                    w: r.w, color: T.text, bg: r.bg });
-        UI.text("O jogo está congelado.", cx, r.y + 24,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Continuar", 36, 132, 168, 30)) return "resume";
-    if (A.style.button("Recomeçar", 36, 170, 168, 30,
-                       { variant: "secondary" })) return "restart";
-    if (A.style.button("Menu", 36, 208, 168, 30,
-                       { variant: "secondary" })) return "quit";
-    return null;
+    return A.board.dialog(dialog, c.full, "Pausa", "Partida em pausa", T.accent, "pause");
 }
 
 function drawWin(c) {
-    A.style.card(16, 72, 208, 190, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("Você chegou ao 2048!", cx, r.y, { role: "title",
-                align: "center", w: r.w, color: T.ok, bg: r.bg, lines: 2 });
-        UI.text("Pontos: " + score, cx, r.y + 46, { role: "body",
-                align: "center", w: r.w, color: T.text, bg: r.bg });
-        UI.text("Recorde: " + hi, cx, r.y + 64, { role: "caption",
-                align: "center", w: r.w, color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Continuar", 48, 196, 144, 34)) return "continue";
-    return null;
+    return A.board.dialog(dialog, c.full, "2048!", "Pontos " + score + " · Recorde " + hi, T.ok, "win");
 }
 
 function drawOver(c) {
-    A.style.card(16, 78, 208, 178, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("Sem movimentos!", cx, r.y, { role: "title",
-                align: "center", w: r.w, color: T.err, bg: r.bg });
-        UI.text("Pontos: " + score, cx, r.y + 30, { role: "body",
-                align: "center", w: r.w, color: T.text, bg: r.bg });
-        UI.text("Recorde: " + hi, cx, r.y + 50, { role: "caption",
-                align: "center", w: r.w, color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Jogar de novo", 36, 166, 168, 32)) return "again";
-    if (A.style.button("Menu", 36, 206, 168, 32,
-                       { variant: "secondary" })) return "menu";
-    return null;
+    return A.board.dialog(dialog, c.full, "Sem movimentos!", "Pontos " + score + " · Recorde " + hi, T.err, "end");
 }
 
 function jogo(c) {
-    fullFrame = c.full;
     nowMs = c.now;
     if (c.entered || wantNew) {
         wantNew = false;
@@ -475,7 +415,8 @@ function jogo(c) {
     if (!paused && !over && !won) {
         var t = UI.touch();
         if (t.released && t.moved) {
-            var dx = t.x - t.sx, dy = t.y - t.sy;
+            var dx = view.localX(t.x) - view.localX(t.sx);
+            var dy = view.localY(t.y) - view.localY(t.sy);
             var adx = dx < 0 ? -dx : dx;
             var ady = dy < 0 ? -dy : dy;
             if (adx > 22 || ady > 22) {
@@ -499,31 +440,22 @@ function jogo(c) {
     wasOverlay = overlay;
     var sig = stamp + (alive() ? ":" + nowMs : "");
     if (!overlay || c.full) {
-        paint("board", BX - 8, BY - 8, BW + 16, BW + 16, sig, drawField, T.bg);
+        view.paint(sig, drawField);
     }
 
-    // HUD
-    UI.text("2048", L.x, 2, { role: "title", color: T.text, id: 1 });
-    if (novoRec && nowMs - recAt < 1500) {
-        UI.text("NOVO RECORDE!", L.x, 28, { role: "caption", color: T.ok, id: 2 });
-    } else {
-        UI.text("Recorde " + hi, L.x, 28, { role: "caption", color: T.textDim, id: 2 });
-    }
-    UI.text("PONTOS", RX, 2, { role: "caption", align: "right",
-                               color: T.textDim, w: 100, id: 3 });
-    UI.text(String(score), RX, 12, { role: "title", align: "right",
-                                     color: T.text, w: 100, id: 4 });
-
+    var record = novoRec && nowMs - recAt < 1500 ? "NOVO RECORDE!" : "Recorde " + hi;
+    var points = "PONTOS " + score;
+    A.board.hud(view, c.full, view.side ? "2048" : points, record, points, T.accent);
     if (!overlay) {
-        if (A.widgets.iconButton("menu", PX, 4, 26)) {
+        if (A.widgets.iconButton("menu", pauseX, pauseY, 28)) {
             paused = true;
             UI.invalidate();
         }
-        if (A.style.button("Desfazer", L.x, BTN_Y, BTN_W, BTN_H,
+        if (A.style.button("Desfazer", one.x, one.y, one.w, one.h,
                            { variant: "secondary", disabled: !prevBoard })) {
             undo();
         }
-        if (A.style.button("Novo jogo", L.x + BTN_W + 8, BTN_Y, BTN_W, BTN_H,
+        if (A.style.button("Novo jogo", two.x, two.y, two.w, two.h,
                            { variant: "secondary" })) {
             saveHi();
             reset();

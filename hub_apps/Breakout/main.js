@@ -8,14 +8,22 @@
 
 var A = require("celeros.app");
 require("celeros.app.style");
+require("celeros.app.board");
+require("celeros.app.panels");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.data");
 
 A.init();
 var T = A.style.preset("soft");
-var S = System;
-var L = A.L;
+// A fisica e a grade mantem as unidades originais. Somente o desenho
+// e a leitura dos toques passam pela transformacao do campo.
+var L = { x: 8, w: 224, bottom: 312 };
+var view = A.board.fit({ x: 0, y: 42, w: 240, h: 278 }, false);
+var S = view.gfx;
+var dialog = A.layout.constrain(view.area, 480);
+var pauseX = view.hud.x + view.hud.w - 32;
+var pauseY = view.hud.y + (view.side ? view.hud.h - 38 : 4);
 
 var FX = L.x, FW = L.w, FY = 42;
 var PADDLE_W = 48, PADDLE_H = 8;
@@ -53,25 +61,12 @@ var paddleX = 0;
 var ball = { x: 0, y: 0, vx: 0, vy: 0 };
 var serving = true, over = false, paused = false, showResult = false;
 var overAt = 0, flashAt = 0, levelAt = 0, novoRec = false, hiBase = 0;
-var fieldVer = 1, nowMs = 0, fullFrame = false;
+var fieldVer = 1, nowMs = 0;
 var lastNow = 0, wantNew = false;
 var prevBall = { x: -1, y: -1 }, prevPad = -1;
-var sigs = {};
 
 function sfx(mel) {
     if (typeof System.sfx === "function") System.sfx(mel);
-}
-
-// ---------------------------------------------------------- area pintada ----
-function paint(id, x, y, w, h, sig, draw, bg) {
-    if (bg === undefined) bg = T.bg;
-    if (A.custom) return A.custom(id, x, y, w, h, sig, draw, { bg: bg });
-    var k = "p" + id;
-    if (!fullFrame && sigs[k] === sig) return false;
-    sigs[k] = sig;
-    if (!fullFrame) S.fillRect(x, y, w, h, bg);
-    draw(x, y, w, h);
-    return true;
 }
 
 // ------------------------------------------------------------------ estado ---
@@ -364,42 +359,21 @@ function drawObjects() {
 }
 
 // ------------------------------------------------------------------ telas ----
-function drawDeco() {
-    S.fillRect(0, 124, 240, 60, T.bg);
+function emblem(cx, cy, size) {
+    var unit = A.layout.widthForHeight(28);
     for (var r = 0; r < 3; r++) {
-        for (var c = 0; c < BRICK_COLS; c++) {
-            S.fillGradient(BRICK_X + c * BRICK_W, 132 + r * (BRICK_H + 3),
-                           BRICK_W - 2, BRICK_H,
-                           ROW_COLORS[(r + c) % ROW_COLORS.length],
-                           ROW_DARK[(r + c) % ROW_DARK.length], 3);
+        for (var j = 0; j < 6; j++) {
+            System.fillRoundRect(cx + (j - 3) * unit, cy - 17 + r * 12, unit - 2, 10, 2,
+                                 ROW_COLORS[(r + j) % 5]);
         }
     }
 }
 
 function menu(c) {
-    fullFrame = c.full;
-    A.style.card(L.x, 16, L.w, 94, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("BREAKOUT", cx, r.y, { role: "display", align: "center",
-                w: r.w, color: T.accent, bg: r.bg });
-        UI.text("Quebre os tijolos e não deixe a bola cair", cx, r.y + 30,
-                { role: "caption", align: "center", w: r.w, lines: 2,
-                  color: T.textDim, bg: r.bg });
-        UI.text("Recorde: " + hi, cx, r.y + 64, { role: "body",
-                align: "center", w: r.w, color: T.text, bg: r.bg });
-    }});
-    paint("deco", 0, 124, 240, 60, 1, drawDeco, T.bg);
-
-    if (A.style.button("JOGAR", L.x, 196, L.w, 40)) {
-        wantNew = true;
-        return "jogo";
-    }
-    if (A.style.button("Como jogar", L.x, 246, 100, 30,
-                       { variant: "secondary" })) return "ajuda";
-    UI.text("toque para lançar a bola", 120, 288,
-            { role: "caption", align: "center", color: T.textDim });
+    var q = A.board.cover(view, c.full, "Breakout", "Arraste para mover a raquete", "Recorde " + hi, 136, emblem);
+    if (A.style.button("Como jogar", q.x, q.y + 54, q.w, 38, { variant: "secondary" })) return "ajuda";
     var t = UI.touch();
-    if (t.tap || (t.released && t.moved)) {
+    if (A.style.button("JOGAR", q.x, q.y, q.w, 46) || t.tap || (t.released && t.moved)) {
         wantNew = true;
         return "jogo";
     }
@@ -407,60 +381,22 @@ function menu(c) {
 menu.fps = 20;
 
 function ajuda(c) {
-    fullFrame = c.full;
-    A.style.card(12, 26, 216, 224, { full: c.full, draw: function (r) {
-        UI.text("Como jogar", r.x, r.y, { role: "title", color: T.text, bg: r.bg, w: r.w });
-        UI.text("Arraste o dedo para mover a raquete. Toque para lançar a bola. " +
-                "Quebre todos os tijolos para subir de nível (a bola acelera). " +
-                "A cada 500 pontos você ganha uma vida, até cinco. Não deixe a " +
-                "bola cair: são três vidas. O recorde fica salvo.",
-                r.x, r.y + 28, { role: "caption", color: T.textDim, bg: r.bg,
-                                 w: r.w, lines: 10 });
-    }});
-    if (A.style.button("Voltar", 70, 262, 100, 30)) return A.BACK;
-    if (UI.touch().tap) return A.BACK;
+    if (A.panels.detail("help", dialog, c.full, [
+        { s: "Como jogar", role: "title" },
+        { s: "Arraste o dedo para mover a raquete. Toque para lançar a bola. " + "Quebre todos os tijolos para subir de nível (a bola acelera). " + "A cada 500 pontos você ganha uma vida, até cinco. Não deixe a " + "bola cair: são três vidas. O recorde fica salvo.", role: "caption" }
+    ])) return A.BACK;
 }
 ajuda.fps = 15;
 
 function drawPause(c) {
-    A.style.card(16, 76, 208, 170, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("PAUSA", cx, r.y, { role: "title", align: "center",
-                                     w: r.w, color: T.text, bg: r.bg });
-        UI.text("O jogo está congelado.", cx, r.y + 24,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Continuar", 36, 132, 168, 30)) return "resume";
-    if (A.style.button("Recomeçar", 36, 168, 168, 30,
-                       { variant: "secondary" })) return "restart";
-    if (A.style.button("Menu", 36, 204, 168, 30,
-                       { variant: "secondary" })) return "quit";
-    return null;
+    return A.board.dialog(dialog, c.full, "Pausa", "Partida em pausa", T.accent, "pause");
 }
 
 function drawResult(c) {
-    A.style.card(16, 78, 208, 184, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("FIM DE JOGO", cx, r.y, { role: "title", align: "center",
-                w: r.w, color: T.err, bg: r.bg });
-        UI.text("Pontos " + score, cx, r.y + 28, { role: "title",
-                align: "center", w: r.w, color: T.text, bg: r.bg });
-        UI.text("Recorde " + hi, cx, r.y + 48, { role: "caption",
-                align: "center", w: r.w, color: T.textDim, bg: r.bg });
-        if (novoRec) {
-            UI.text("NOVO RECORDE!", cx, r.y + 64, { role: "caption",
-                    align: "center", w: r.w, color: T.ok, bg: r.bg });
-        }
-    }});
-    if (A.style.button("Jogar de novo", 36, 166, 168, 32)) return "again";
-    if (A.style.button("Menu", 36, 206, 168, 32,
-                       { variant: "secondary" })) return "menu";
-    return null;
+    return A.board.dialog(dialog, c.full, novoRec ? "Novo recorde!" : "Fim de jogo", "Pontos " + score + " · Recorde " + hi, novoRec ? T.ok : T.err, "end");
 }
 
 function jogo(c) {
-    fullFrame = c.full;
     nowMs = c.now;
     if (c.entered || wantNew) {
         wantNew = false;
@@ -476,16 +412,11 @@ function jogo(c) {
     showResult = show;
     var overlay = paused || showResult;
 
-    // HUD
-    UI.text("Pontos " + score, L.x, 4, { role: "title", color: T.text, id: 71 });
-    UI.text("Nível " + level, L.x, 22, { role: "caption",
-                                         color: T.accent, id: 72 });
-    UI.text("Vidas " + lives + "  Rec " + hi, L.x + L.w - 32, 22,
-            { role: "caption", align: "right", w: 110,
-              color: T.textDim, id: 73 });
-
+    A.board.hud(view, c.full, "Pontos " + score,
+                "Nível " + level + " · Vidas " + lives + (view.side ? "" : " · Rec " + hi),
+                "Recorde " + hi, T.text);
     if (!overlay && !over) {
-        if (A.widgets.iconButton("menu", L.x + L.w - 26, 4, 26)) {
+        if (A.widgets.iconButton("menu", pauseX, pauseY, 28)) {
             paused = true;
             pops.length = 0;
             UI.invalidate();
@@ -496,14 +427,14 @@ function jogo(c) {
     // arrasto/launch (so no campo; nao roubar o toque do HUD)
     if (!overlay && !over) {
         var t = UI.touch();
-        if (t.down && t.y >= FY) {
-            clampPaddle(t.x);
+        if (t.down && view.contains(t.sx, t.sy)) {
+            clampPaddle(view.localX(t.x));
             if (serving) {
                 ball.x = paddleX + PADDLE_W / 2;
                 ball.y = PADDLE_Y - BALL_R - 1;
             }
         }
-        if (t.released && t.y >= FY && serving) {
+        if (t.released && view.contains(t.sx, t.sy) && serving) {
             launch();
             UI.invalidate();
         }
@@ -523,13 +454,13 @@ function jogo(c) {
                ((flash || levelFlash) ? ":" + nowMs : "");
     if (overlay) {
         if (c.full) {
-            paint("field", 0, FY, 240, 320 - FY, fsig, drawBg, T.bg);
+            view.paint(fsig, drawBg);
             prevBall.x = -1;
             prevPad = -1;
             drawObjects();
         }
     } else {
-        var bg = paint("field", 0, FY, 240, 320 - FY, fsig, drawBg, T.bg);
+        var bg = view.paint(fsig, drawBg);
         if (!bg && !c.full) erasePrev();
         drawObjects();
         if (flash) S.drawRect(FX + 1, FY + 1, FW - 2, L.bottom - FY - 2, T.err);

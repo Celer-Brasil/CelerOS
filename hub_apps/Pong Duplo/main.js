@@ -30,6 +30,18 @@ E.init({ dir: "Pong Duplo", fps: 60, save: "pong.", keepAwake: false,
 
 var T = E.theme, W = E.W, H = E.H, S = System, U = E.U;
 var TK = E.ui.preset("neon");
+var glass = S.getInfo() || {};
+var scaleX = Math.min(1, (glass.screenH || H) * W / ((glass.screenW || W) * H));
+var wide = (glass.screenW || W) >= 640;
+var edge = Math.max(8, E.inset || 0);
+var center = wide ? 58 : W / 2;
+var pageW = Math.min(W - 2 * edge, Math.round(620 * W / (glass.screenW || W)));
+var pageX = Math.floor((W - pageW) / 2);
+var floorY = H - Math.max(10, Math.ceil(edge / scaleX));
+// A rede transmite x normalizado. Mantenha a simulacao nas unidades
+// originais dos dois aparelhos, inclusive quando os vidros sao diferentes.
+function courtX(x) { return W / 2 + (x - W / 2) * scaleX; }
+function touchX(x) { return W / 2 + (x - W / 2) / scaleX; }
 var hasLink = typeof CelerLink !== "undefined";
 
 // campo na mesma proporcao do Pong original (240x320 de projeto)
@@ -47,11 +59,13 @@ var auto = E.save.get("auto", "0") === "1";
 
 var peers = [], peerList = null, scanning = false, sel = null, help = null;
 
-var R_HOST = { x: 35, y: 118, w: 170, h: 40 };
-var R_JOIN = { x: 35, y: 162, w: 170, h: 40 };
-var R_HELP = { x: 45, y: 206, w: 150, h: 28 };
-var R_AUTO = { x: 150, y: 238, w: 86, h: 28 };
-var R_QUIT = { x: 85, y: 274, w: 70, h: 24 };
+var menuX = wide ? 124 : 35, menuW = wide ? W - menuX - edge : 170;
+var menuY = wide ? 36 : Math.min(118, floorY - 180);
+var R_HOST = { x: menuX, y: menuY, w: menuW, h: 40 };
+var R_JOIN = { x: menuX, y: menuY + 44, w: menuW, h: 40 };
+var R_HELP = { x: menuX, y: menuY + 88, w: menuW, h: wide ? 38 : 28 };
+var R_AUTO = { x: wide ? menuX : W - edge - 86, y: menuY + (wide ? 134 : 120), w: wide ? menuW : 86, h: 28 };
+var R_QUIT = { x: menuX, y: menuY + (wide ? 176 : 154), w: menuW, h: wide ? 36 : 26 };
 
 var HELP = "Coloque dois CelerOS lado a lado. Um hospeda e mostra um código de 6 dígitos; " +
            "o outro entra e digita esse código. A bola sai pelo topo de uma tela e entra " +
@@ -139,7 +153,7 @@ var parts = E.pool(40, function () {
     };
 });
 function pPut(x, y, vx, vy, o) {
-    _seed.x = x; _seed.y = y; _seed.vx = vx; _seed.vy = vy;
+    _seed.x = courtX(x); _seed.y = y; _seed.vx = vx * scaleX; _seed.vy = vy;
     _seed.life = (o.life || 0.3) * (0.7 + Math.random() * 0.3);
     _seed.size = o.size || 2;
     _seed.color = o.color === undefined ? 0xFFFF : o.color;
@@ -161,7 +175,7 @@ function pRing(x, y, o) {
 }
 var FLO = [];
 function pText(x, y, str, color) {
-    FLO.push({ x: x, y: y, s: String(str), c: color, t: 0, life: 0.8 });
+    FLO.push({ x: courtX(x), y: y, s: String(str), c: color, t: 0, life: 0.8 });
     if (FLO.length > 6) FLO.shift();
 }
 function fxClear() { parts.clear(); FLO.length = 0; }
@@ -297,10 +311,14 @@ var _padO = { r: Math.max(2, Math.round(PAD_H / 2)) };
 var _ballO = { smooth: E.caps.smooth };
 var _waitO = { ts: "small", align: "center", color: TK.textDim, screen: true };
 function drawField() {
-    E.gfx.rect(padX - PAD_W / 2, PAD_Y, PAD_W, PAD_H, TK.accent, _padO);
+    if (scaleX < 1) {
+        E.gfx.rect(Math.round(courtX(0)) - 1, TOP, 1, BOT - TOP, TK.outline, _pO);
+        E.gfx.rect(Math.round(courtX(W)), TOP, 1, BOT - TOP, TK.outline, _pO);
+    }
+    E.gfx.rect(courtX(padX - PAD_W / 2), PAD_Y, PAD_W * scaleX, PAD_H, TK.accent, _padO);
     if (ball) {
-        E.gfx.circle(ball.x, ball.y, R, TK.text, _ballO);
-        E.gfx.circle(ball.x - R * 0.3, ball.y - R * 0.3,
+        E.gfx.circle(courtX(ball.x), ball.y, R, TK.text, _ballO);
+        E.gfx.circle(courtX(ball.x - R * 0.3), ball.y - R * 0.3,
                      Math.max(1, R * 0.35), TK.accent);
     } else if (waitT > 0.7) {
         E.gfx.text("aguardando a bola...", W / 2, H / 2, _waitO);
@@ -326,7 +344,7 @@ function drawHud() {
     HUD_L[2].text = theirs + " OPONENTE";
     HUD_L[2].color = TK.text;
     E.ui.hud(HUD_O);
-    return E.ui.iconButton("pause", W - 36, 8, 28, { variant: "primary" });
+    return E.ui.iconButton("pause", W - edge - 28, 8, 28, { variant: "primary" });
 }
 
 // ------------------------------------------------------------- acoes ------
@@ -362,7 +380,7 @@ function doScan() {
         var items = [];
         for (var i = 0; i < peers.length; i++) {
             items.push({ label: peers[i].name + "   " + peers[i].rssi + " dBm",
-                         value: peers[i].id, icon: "wifi" });
+                         value: peers[i].id, icon: wide ? null : "wifi" });
         }
         peerList = E.ui.list({ items: items, row: E.u(44) });
     } else peerList = null;
@@ -435,22 +453,25 @@ E.run({
         draw: function () {
             E.gfx.gradient(0, 0, W, H, TK.surface, TK.bg, { screen: true });
             if (help) {
-                if (!help.draw(18, 92, 204)) { help = null; this.static = true; E.redraw(); }
+                if (!help.draw(pageX, 72, pageW)) { help = null; this.static = true; E.redraw(); }
                 return;
             }
-            E.ui.title({ game: "PONG DUPLO", subtitle: "duas telas, um jogo",
-                         start: null, bg: false });
+            var tw = wide ? 98 : W - 2 * edge;
+            E.gfx.text("PONG DUPLO", center, wide ? 88 : 36,
+                       { ts: "title", align: "center", color: TK.accent, fit: tw, screen: true });
+            E.gfx.text("Duas telas, uma partida", center, wide ? 128 : 75,
+                       { ts: "small", align: "center", color: TK.text, fit: tw, screen: true });
             E.ui.button("Hospedar", R_HOST.x, R_HOST.y, R_HOST.w, R_HOST.h,
-                        { variant: "primary", icon: "wifi" });
+                        { variant: "primary", icon: wide ? null : "wifi" });
             E.ui.button("Entrar", R_JOIN.x, R_JOIN.y, R_JOIN.w, R_JOIN.h,
-                        { variant: "secondary", icon: "search" });
+                        { variant: "secondary", icon: wide ? null : "search" });
             E.ui.button("Como jogar", R_HELP.x, R_HELP.y, R_HELP.w, R_HELP.h,
                         { variant: "secondary" });
             E.ui.chip(auto ? "AUTO ON" : "AUTO OFF", R_AUTO.x, R_AUTO.y,
-                      { on: auto, w: R_AUTO.w, h: R_AUTO.h, icon: "play" });
+                      { on: auto, w: R_AUTO.w, h: R_AUTO.h, icon: wide ? null : "play" });
             E.gfx.text(hasLink ? "5 pontos vencem" : (note || "Sem Bluetooth"),
-                       10, 252, { ts: "small", color: hasLink ? TK.textDim : TK.warn,
-                                  fit: 130, screen: true });
+                       wide ? 20 : edge, wide ? 166 : R_AUTO.y + 6, { ts: "small", color: hasLink ? TK.textDim : TK.warn,
+                                  fit: wide ? 88 : R_AUTO.x - edge - 4, screen: true });
             E.ui.button("Sair", R_QUIT.x, R_QUIT.y, R_QUIT.w, R_QUIT.h,
                         { variant: "ghost" });
         }
@@ -463,7 +484,7 @@ E.run({
             role = ROLE_HOST;
             resetMatch();
             E.dirty.off();
-            this.data = { key: "", btn: null };
+            this.data = { key: "", btn: { x: pageX, y: floorY - 44, w: pageW, h: 40 } };
             if (hasLink) CelerLink.start(null, { pairing: true });
         },
         update: function () {
@@ -492,7 +513,7 @@ E.run({
             E.gfx.text("Visível como " + (st.name || "CelerOS"), W / 2, E.u(90),
                        { ts: "small", align: "center", color: TK.textDim, fit: W - 24, screen: true });
             if (st.pairing && st.code) {
-                var c = E.ui.card(W / 2 - E.u(80), E.u(122), E.u(160), E.u(96), { pad: 10 });
+                var c = E.ui.card(pageX, E.u(122), pageW, E.u(96), { pad: 10 });
                 E.gfx.text("CÓDIGO", W / 2, c.y,
                            { ts: "small", align: "center", color: TK.accent, screen: true });
                 E.gfx.text(st.code, W / 2, c.y + E.u(18),
@@ -504,8 +525,8 @@ E.run({
                 E.gfx.text("Aguardando o outro lado...", W / 2, E.u(160),
                            { ts: "body", align: "center", color: TK.textDim, screen: true });
             }
-            this.data.btn = E.ui.button("Cancelar", W / 2 - E.u(85), H - E.u(64),
-                                        E.u(170), E.u(40), { variant: "secondary" });
+            E.ui.button("Cancelar", pageX, floorY - 44,
+                                        pageW, 40, { variant: "secondary" });
         }
     },
 
@@ -539,18 +560,17 @@ E.run({
                 E.gfx.text("Ninguém hospedando por perto.", W / 2, E.u(120),
                            { ts: "body", align: "center", color: TK.textDim, fit: W - 30, screen: true });
             } else if (peerList) {
-                var picked = peerList.draw(E.u(12), E.u(50), W - E.u(24),
-                                           H - E.u(50) - E.u(58));
+                var picked = peerList.draw(pageX, 50, pageW, floorY - 98);
                 if (picked !== null) sel = picked;
             }
-            if (E.ui.button("Procurar", E.u(12), H - E.u(50), E.u(100), E.u(36),
+            if (E.ui.button("Procurar", pageX, floorY - 38, (pageW - 6) / 2, 36,
                             { variant: "secondary", icon: "refresh" })) {
                 peers = [];
                 peerList = null;
                 scanning = true;
                 E.after(250, doScan);
             }
-            if (E.ui.button("Voltar", W - E.u(112), H - E.u(50), E.u(100), E.u(36),
+            if (E.ui.button("Voltar", pageX + (pageW + 6) / 2, floorY - 38, (pageW - 6) / 2, 36,
                             { variant: "secondary", icon: "back" })) {
                 leaveLink();
                 E.audio.sfx("back");
@@ -586,8 +606,8 @@ E.run({
             for (i = 0; i < ts.length; i++) {
                 if (ts[i].down && ts[i].y > TOP) { f = ts[i]; break; }
             }
-            if (f) padX = f.x;
-            else if (E.input.down && E.input.y > TOP) padX = E.input.x;
+            if (f) padX = touchX(f.x);
+            else if (E.input.down && E.input.y > TOP) padX = touchX(E.input.x);
             physics(dt);
             for (i = FLO.length - 1; i >= 0; i--) {
                 FLO[i].t += dt;

@@ -8,6 +8,8 @@
 
 var A = require("celeros.app");
 require("celeros.app.style");
+require("celeros.app.board");
+require("celeros.app.panels");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.data");
@@ -15,8 +17,14 @@ var createBoard = require("board");
 
 A.init();
 var T = A.style.preset("soft");
-var S = System;
-var L = A.L;
+// A fisica e a grade mantem as unidades originais. Somente o desenho
+// e a leitura dos toques passam pela transformacao do campo.
+var L = { x: 8, w: 224, bottom: 312 };
+var view = A.board.fit({ x: 0, y: 32, w: 240, h: 252 }, true);
+var S = view.gfx;
+var dialog = A.layout.constrain(view.area, 480);
+var pauseX = view.hud.x + view.hud.w - 32;
+var pauseY = view.hud.y + (view.side ? view.hud.h - 38 : 4);
 
 var MODES = [
     { name: "facil", label: "Fácil 9x11", cols: 9, rows: 11, mines: 10 },
@@ -51,29 +59,15 @@ var flagMode = false;
 var started = false, running = false, finished = false, won = false;
 var startStamp = 0, elapsed = 0, resultAt = 0;
 var paused = false, showResult = false, wantNew = false;
-var wasOverlay = false, stamp = 1, nowMs = 0, fullFrame = false;
+var wasOverlay = false, stamp = 1, nowMs = 0;
 var boomX = -1, boomY = -1;
-var sigs = {};
 
 var holdX = -1, holdY = -1, holdT0 = 0, holdDone = false, wasDown = false;
 
-var BW = Math.floor((L.w - 8) / 2);
-var BTN_Y = L.bottom - 26;
+var one = view.first, two = view.second;
 
 function sfx(mel) {
     if (typeof System.sfx === "function") System.sfx(mel);
-}
-
-// ---------------------------------------------------------- area pintada ----
-function paint(id, x, y, w, h, sig, draw, bg) {
-    if (bg === undefined) bg = T.bg;
-    if (A.custom) return A.custom(id, x, y, w, h, sig, draw, { bg: bg });
-    var k = "p" + id;
-    if (!fullFrame && sigs[k] === sig) return false;
-    sigs[k] = sig;
-    if (!fullFrame) S.fillRect(x, y, w, h, bg);
-    draw(x, y, w, h);
-    return true;
 }
 
 function fmtTime(ms) {
@@ -113,6 +107,9 @@ function newGame() {
 }
 
 function cellAt(x, y) {
+    if (!view.contains(x, y)) return null;
+    x = view.localX(x);
+    y = view.localY(y);
     var cx = Math.floor((x - gx) / cell);
     var cy = Math.floor((y - gy) / cell);
     if (cx < 0 || cy < 0 || cx >= MODES[modeIdx].cols || cy >= MODES[modeIdx].rows) {
@@ -236,7 +233,7 @@ function drawCell(x, y) {
     } else if (c.n > 0) {
         S.setTextColor(NUMCOL[c.n]);
         S.setTextDatum(5);
-        S.drawString(String(c.n), Math.round(cx), Math.round(cy), 2);
+        S.drawString(String(c.n), Math.round(cx), Math.round(cy), cell < 22 ? 1 : 2, cell - 2);
         S.setTextDatum(0);
     }
 }
@@ -280,99 +277,47 @@ function drawField() {
 }
 
 // ------------------------------------------------------------------ telas ----
+function emblem(cx, cy, size) {
+    var step = A.layout.widthForHeight(28);
+    for (var i = -2; i <= 2; i++) {
+        A.icons.draw(i === 0 ? "alert" : "dot", cx + i * step - 10, cy - 10, 20,
+                     { color: i === 0 ? T.warn : T.accent });
+    }
+}
+
 function menu(c) {
-    fullFrame = c.full;
-    A.style.card(L.x, 16, L.w, 78, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("Campo Minado", cx, r.y, { role: "display", align: "center",
-                w: r.w, lines: 2, color: T.accent, bg: r.bg });
-        UI.text("Abra todas as casas sem pisar nas minas", cx, r.y + 42,
-                { role: "caption", align: "center", w: r.w, lines: 2,
-                  color: T.textDim, bg: r.bg });
-    }});
-
-    if (A.widgets.button("Fácil 9x11", L.x, 108, L.w, 36,
-                         { icon: "play" })) {
-        modeIdx = 0;
-        wantNew = true;
-        return "jogo";
+    var q = A.board.cover(view, c.full, "Campo Minado", "A primeira jogada é segura", "Escolha o campo", 164, emblem);
+    for (var i = 0; i < MODES.length; i++) {
+        var m = MODES[i], y = q.y + i * 64;
+        if (A.style.button(m.label, q.x, y, q.w, 36)) {
+            modeIdx = i;
+            wantNew = true;
+            return "jogo";
+        }
+        UI.text("Melhor tempo: " + (best[m.name] ? fmtTime(best[m.name]) : "--:--"),
+                q.x + q.w / 2, y + 39, { role: "caption", align: "center", w: q.w, color: T.textDim });
     }
-    UI.text("Melhor tempo: " + (best.facil ? fmtTime(best.facil) : "--:--"),
-            L.x + L.w / 2, 148, { role: "caption", align: "center",
-                                  color: best.facil ? T.text : T.textDim, id: 41 });
-
-    if (A.widgets.button("Duro 12x14", L.x, 166, L.w, 36,
-                         { icon: "play" })) {
-        modeIdx = 1;
-        wantNew = true;
-        return "jogo";
-    }
-    UI.text("Melhor tempo: " + (best.duro ? fmtTime(best.duro) : "--:--"),
-            L.x + L.w / 2, 206, { role: "caption", align: "center",
-                                  color: best.duro ? T.text : T.textDim, id: 42 });
-
-    if (A.style.button("Como jogar", L.x, 238, L.w, 30,
-                       { variant: "secondary" })) return "ajuda";
-    UI.text("a primeira jogada é sempre segura", L.x + L.w / 2, 282,
-            { role: "caption", align: "center", w: L.w,
-              color: T.textDim, id: 43 });
+    if (A.style.button("Como jogar", q.x, q.y + 128, q.w, 36, { variant: "secondary" })) return "ajuda";
 }
 menu.fps = 20;
 
 function ajuda(c) {
-    fullFrame = c.full;
-    A.style.card(12, 26, 216, 224, { full: c.full, draw: function (r) {
-        UI.text("Como jogar", r.x, r.y, { role: "title", color: T.text, bg: r.bg, w: r.w });
-        UI.text("Toque para abrir uma casa: a primeira jogada nunca é mina. " +
-                "Segure uma casa fechada (ou use o modo bandeira) para marcar. " +
-                "Tocar num número com as bandeiras certas abre os vizinhos. " +
-                "Abra todas as casas sem mina para vencer. O melhor tempo fica " +
-                "salvo por dificuldade.",
-                r.x, r.y + 28, { role: "caption", color: T.textDim, bg: r.bg,
-                                 w: r.w, lines: 10 });
-    }});
-    if (A.style.button("Voltar", 70, 262, 100, 30)) return A.BACK;
-    if (UI.touch().tap) return A.BACK;
+    if (A.panels.detail("help", dialog, c.full, [
+        { s: "Como jogar", role: "title" },
+        { s: "Toque para abrir uma casa: a primeira jogada nunca é mina. " + "Segure uma casa fechada (ou use o modo bandeira) para marcar. " + "Tocar num número com as bandeiras certas abre os vizinhos. " + "Abra todas as casas sem mina para vencer. O melhor tempo fica " + "salvo por dificuldade.", role: "caption" }
+    ])) return A.BACK;
 }
 ajuda.fps = 15;
 
 function drawPause(c) {
-    A.style.card(16, 76, 208, 170, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text("PAUSA", cx, r.y, { role: "title", align: "center",
-                                     w: r.w, color: T.text, bg: r.bg });
-        UI.text("O cronômetro está parado.", cx, r.y + 24,
-                { role: "caption", align: "center", w: r.w,
-                  color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Continuar", 36, 132, 168, 30)) return "resume";
-    if (A.style.button("Recomeçar", 36, 168, 168, 30,
-                       { variant: "secondary" })) return "restart";
-    if (A.style.button("Menu", 36, 204, 168, 30,
-                       { variant: "secondary" })) return "quit";
-    return null;
+    return A.board.dialog(dialog, c.full, "Pausa", "Partida em pausa", T.accent, "pause");
 }
 
 function drawResult(c) {
-    A.style.card(16, 78, 208, 184, { full: c.full, draw: function (r) {
-        var cx = r.x + r.w / 2;
-        UI.text(won ? "VITÓRIA!" : "BOOM!", cx, r.y, { role: "title",
-                align: "center", w: r.w, color: won ? T.ok : T.err, bg: r.bg });
-        UI.text("Tempo " + fmtTime(elapsed), cx, r.y + 30, { role: "body",
-                align: "center", w: r.w, color: T.text, bg: r.bg });
-        UI.text("Melhor " + (best[MODES[modeIdx].name]
-                             ? fmtTime(best[MODES[modeIdx].name]) : "--:--"),
-                cx, r.y + 48, { role: "caption", align: "center",
-                w: r.w, color: T.textDim, bg: r.bg });
-    }});
-    if (A.style.button("Jogar de novo", 36, 166, 168, 32)) return "again";
-    if (A.style.button("Menu", 36, 206, 168, 32,
-                       { variant: "secondary" })) return "menu";
-    return null;
+    return A.board.dialog(dialog, c.full, won ? "Vitória!" : "BOOM!", "Tempo " + fmtTime(elapsed) + " · Melhor " + (best[MODES[modeIdx].name] ? fmtTime(best[MODES[modeIdx].name]) : "--:--"), won ? T.ok : T.err, "end");
 }
 
 function jogo(c) {
-    fullFrame = c.full;
     nowMs = c.now;
     if (c.entered || wantNew) {
         wantNew = false;
@@ -422,36 +367,29 @@ function jogo(c) {
 
     var sig = stamp + ((finished && nowMs - resultAt < 600) ? ":" + nowMs : "");
     if (!overlay || c.full) {
-        paint("campo", 0, 32, 240, L.bottom - 62, sig, drawField, T.bg);
+        view.paint(sig, drawField);
     }
 
     // HUD: minas, cronometro e melhor tempo
     var m = MODES[modeIdx];
     var rem = board.remaining();
     var remS = (rem < 0 ? "-" + (-rem) : String(rem)) + " minas";
-    UI.text(remS, L.x + 32, 6, { role: "body",
-                                 color: rem === 0 ? T.ok : T.text, id: 51 });
-    UI.text(fmtTime(elapsed), L.x + L.w, 4,
-            { role: "title", align: "right", w: 90, color: T.text, id: 52 });
-    if (best[m.name]) {
-        UI.text("rec " + fmtTime(best[m.name]), L.x + L.w, 22,
-                { role: "caption", align: "right", w: 90,
-                  color: T.textDim, id: 53 });
-    }
-
+    var record = best[m.name] ? "Recorde " + fmtTime(best[m.name]) : "Sem recorde";
+    A.board.hud(view, c.full, remS, fmtTime(elapsed) + (view.side ? "" : " · " + record),
+                record, rem === 0 ? T.ok : T.text);
     if (!overlay && !finished) {
-        if (A.widgets.iconButton("menu", L.x, 2, 26)) {
+        if (A.widgets.iconButton("menu", pauseX, pauseY, 28)) {
             paused = true;
             pauseClock();
             UI.invalidate();
         }
         if (A.style.button(flagMode ? "Bandeira ON" : "Modo cavar",
-                           L.x, BTN_Y, BW, 26,
+                           one.x, one.y, one.w, one.h,
                            { variant: flagMode ? "primary" : "secondary" })) {
             flagMode = !flagMode;
             UI.invalidate();
         }
-        if (A.style.button("Novo", L.x + BW + 8, BTN_Y, L.w - BW - 8, 26,
+        if (A.style.button("Novo", two.x, two.y, two.w, two.h,
                            { variant: "secondary" })) {
             newGame();
             UI.invalidate();

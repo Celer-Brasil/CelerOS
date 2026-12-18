@@ -47,9 +47,12 @@ var A = require("celeros.app"); require("celeros.app.style"); require("celeros.a
 A.init();
 var T = A.style.preset("soft"); var L = A.layout.bounds({ top: 40 });
 var bottom = L.y + L.h, cx = L.x + L.w / 2; var CAP = A.caps.probe(); var PS = !!CAP.psram; var NP = !PS; var SM = !!CAP.small;
-var storeCols = Math.min(2, A.layout.columns(L, 200, 4));
+var storeCols = Math.min(3, A.layout.columns(L, 228, 4));
+var wide = A.layout.columns(L, 320, 6) >= 2;
+var summary = wide ? A.layout.cell(L, 2, 1, 0, 6) : L;
+var notes = wide ? A.layout.cell(L, 2, 1, 1, 6) : L;
 var tabH = Math.max(26, UI.lineHeight("body") + 8);
-var API = System.getAPILevel(); var IS = Math.max(32, UI.lineHeight("title") + 8);
+var API = System.getAPILevel(); var IS = Math.max(32, UI.lineHeight("title") + 8), IW = A.layout.widthForHeight(IS);
 
 // requires psram declarado vence; catalogo sem o campo cai na heuristica
 // calibrada na CYD (61 KB roda, 82 KB nao compila).
@@ -233,7 +236,7 @@ function PKC() { for (;;) { UI.invalidate(); UI.begin(T.bg); if (UI.header("Cate
 // frame de download: COMPOE uma vez; pg() so atualiza barra/texto (o toolkit
 // compara assinatura e redesenha so esses slots — sem piscar no vidro).
 function dl(name, sub, bar) { UI.invalidate(); UI.begin(T.bg); UI.header("Baixando " + name, { back: false });
-    A.style.card(24, 84, L.w - 32, 112, { full: true, draw: function (q) {
+    A.style.card(L.x + 16, 84, L.w - 32, 112, { full: true, draw: function (q) {
         UI.text(sub || "", q.x + (q.w >> 1), q.y + 8, { align: "center", role: "caption", color: T.textDim, w: q.w, lines: 1, bg: T.card });
         if (bar !== false) UI.progress(L.x + 24, 136, L.w - 48, 10, 0);
         UI.text("", 120, 154, { align: "center", role: "caption", color: T.textDim, id: "dlpct", bg: T.card });
@@ -281,21 +284,29 @@ function DT(c) { var j = si; if (!j) return RT("home");
     if (c.entered && j.metaUrl && !j.fetched && Net.isConnected()) { A.busy("Abrindo " + j.name); FIM(j); UI.invalidate(); return; }
     if (UI.header(j.name, { back: true })) return A.BACK;
     var lo = lm2[j.pkg], st = SI(j), conf = !!(lo && cmpV(j.ver, lo.ver) < 0), fy = FTY();
-    var sx = L.x, sw = L.w, top = L.y, bh = fy - 6 - top;
-    A.style.card(sx, top, sw, bh, { full: c.full, r: 14, pad: 12, draw: function (q) {
+    var sx = summary.x, sw = summary.w, top = L.y, bh = fy - 6 - top;
+    A.style.card(sx, top, sw, bh, { full: c.full, r: 14, pad: 8, draw: function (q) {
         System.fillRoundRect(sx + (sw >> 1) - 16, top + 5, 32, 4, 2, T.stroke);
         var yy = q.y + 8;
-        if (c.full) System.fillGradient(q.x, yy, IS, IS, T.accent, T.accentD, 12);
-        UI.text(String(j.name || "?").charAt(0).toUpperCase(), q.x + (IS >> 1), yy + ((IS - UI.lineHeight("title")) >> 1), { align: "center", role: "title", color: T.onAccent, bg: T.accentD });
-        var tw = q.w - IS - 8;
+        if (c.full) System.fillGradient(q.x, yy, IW, IS, T.accent, T.accentD, 12);
+        UI.text(String(j.name || "?").charAt(0).toUpperCase(), q.x + (IW >> 1), yy + ((IS - UI.lineHeight("title")) >> 1), { align: "center", role: "title", color: T.onAccent, bg: T.accentD });
+        var nameX = wide ? q.x : q.x + IW + 6;
+        var tw = q.x + q.w - nameX;
+        if (wide) yy += IS + 10;
         // EMPILHADO pela altura devolvida: o titulo mede 28-29 px e a legenda
         // em +21 fixo caia dentro dele
         var hy = yy + 1;
-        hy += UI.text(j.name, q.x + IS + 8, yy + 1, { role: "title", color: T.text, w: tw, lines: 2, bg: T.card }) + 2;
-        hy += UI.text((j.author || "Desconhecido") + (j.size ? " · " + fk(j.size) : "") + (j.deps ? " · deps" : ""), q.x + IS + 8, hy, { role: "caption", color: T.textDim, w: tw, lines: 1, bg: T.card }) + 3;
-        hy += UI.text("v" + j.ver + (lo && lo.ver !== j.ver ? " · instalado v" + lo.ver : ""), q.x + IS + 8, hy, { role: "caption", color: T.text, w: tw, lines: 1, bg: T.card });
-        UI.badge(st.bd, q.x + IS + 8, hy + 3, { color: st.col, textColor: T.bg });
-        var sy = Math.max(yy + IS, hy + UI.lineHeight("caption") + 9) + 6, sh = top + bh - 16 - sy;
+        hy += UI.text(j.name, nameX, yy + 1, { role: "title", color: T.text, w: tw, lines: 2, bg: T.card }) + 2;
+        hy += UI.text((j.author || "Desconhecido") + (j.size ? " · " + fk(j.size) : "") + (j.deps ? " · deps" : ""), nameX, hy, { role: "caption", color: T.textDim, w: tw, lines: 1, bg: T.card }) + 3;
+        hy += UI.text("v" + j.ver + (lo && lo.ver !== j.ver ? " · instalado v" + lo.ver : ""), nameX, hy, { role: "caption", color: T.text, w: tw, lines: 1, bg: T.card });
+        UI.badge(st.bd, nameX, hy + 3, { color: st.col, textColor: T.bg });
+        var sy = Math.max(yy + IS, hy + UI.lineHeight("caption") + 9) + 6;
+        if (!wide) drawNotes(q, sy, Math.max(1, top + bh - 8 - sy));
+    }});
+    if (wide) A.style.card(notes.x, notes.y, notes.w, notes.h, {
+        full: c.full, pad: 7, draw: function (q) { drawNotes(q, q.y, q.h); }
+    });
+    function drawNotes(q, sy, sh) {
         var off = UI.scrollBegin("det:" + j.pkg, q.x, sy, q.w, sh, Math.max(sh, detailH)), x = q.x, w = q.w, y = sy - off + 2;
         // trava de versao (so faz sentido com o app instalado): desligada, o
         // app nao entra na rotina das 02:00 nem no "Atualizar tudo"; o botao
@@ -309,25 +320,26 @@ function DT(c) { var j = si; if (!j) return RT("home");
         y += tx("Permissões", x, y, T.accent, "caption", w, 1, T.card) + 2;
         y += tx(pmt(j.perms), x, y, T.text, "caption", w, 4, T.card) + 6;
         y += tx("Descrição", x, y, T.accent, "caption", w, 1, T.card) + 2;
-        y += UI.text(String(j.desc || "Sem descrição.").replace(/\n/g, " "), x, y, { role: "caption", color: T.textDim, w: w, lines: 4, bg: T.card }) + 6;
+        y += UI.text(String(j.desc || "Sem descrição.").replace(/\n/g, " "), x, y, { role: "caption", color: T.textDim, w: w, lines: 32, bg: T.card }) + 6;
         y += tx("Novidades", x, y, T.accent, "caption", w, 1, T.card) + 2;
-        y += UI.text(String(j.changelog || "Sem notas.").replace(/\n/g, " "), x, y, { role: "caption", color: T.textDim, w: w, lines: 8, bg: T.card });
+        y += UI.text(String(j.changelog || "Sem notas.").replace(/\n/g, " "), x, y, { role: "caption", color: T.textDim, w: w, lines: 32, bg: T.card });
         if (conf) { y += 8; y += tx("Instalado v" + lo.ver + " é mais novo que o hub (v" + j.ver + ").", x, y, T.warn, "caption", w, 2, T.card); }
         else if ((j.api || 1) > API) { y += 8; y += tx("Requer API " + j.api + " (aqui: " + API + ").", x, y, T.warn, "caption", w, 2, T.card); }
         else if (st.code === "hw") { y += 8; y += tx("Exige PSRAM: a RAM interna não basta.", x, y, T.warn, "caption", w, 2, T.card); }
         else if (st.code === "nat") { y += 8; y += tx("Requer ESP32-S3 com PSRAM: o app carrega código nativo.", x, y, T.warn, "caption", w, 2, T.card); }
         detailH = y + off - sy + 6;
-        UI.scrollEnd(); } });
+        UI.scrollEnd();
+    }
 
-    var half = Math.floor((L.w - 6) / 2);
+    var half = Math.floor((sw - 6) / 2);
     var can = !!j.appUrl && st.code !== "api" && st.code !== "hw" && st.code !== "nat";
     if (can) { var lbl = (st.code === "upd" || st.code === "pin") ? "Atualizar" : st.code === "dep" ? "Atualizar engine" : st.code === "inst" ? "Reinstalar" : "Instalar";
-        if (A.style.button(lbl, L.x, fy, lo ? half : L.w, 30, { variant: "primary" })) {
+        if (A.style.button(lbl, sx, fy, lo ? half : sw, 30, { variant: "primary" })) {
             if (conf && st.code === "inst" && !UI.confirm("Versão", "Local v" + lo.ver + " > hub v" + j.ver + ". Reinstalar a do hub?", { yes: "Reinstalar" })) return;
             if (!lo && !CNS(j)) return; return st.code === "dep" ? "deps" : "install"; }
-        if (lo && A.style.button("Desinstalar", L.x + L.w - half, fy, half, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
-    } else if (lo && A.style.button("Desinstalar", L.x, fy, L.w, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
-    else if (!lo) A.style.button("Indisponível", L.x, fy, L.w, 30, { variant: "ghost", disabled: true }); }
+        if (lo && A.style.button("Desinstalar", sx + sw - half, fy, half, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
+    } else if (lo && A.style.button("Desinstalar", sx, fy, sw, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
+    else if (!lo) A.style.button("Indisponível", sx, fy, sw, 30, { variant: "ghost", disabled: true }); }
 
 // erro de rede/instalacao: overlay padrao do kit (OK) e tenta de novo; o X
 // da topbar do sistema continua saindo do app.

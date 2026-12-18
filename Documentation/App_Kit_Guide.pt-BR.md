@@ -32,6 +32,7 @@ A.run({ main: function (c) { /* ... */ } }, "main");
 | `celeros.ui.icons` | 2.6 KB | **tabela de ícones vetoriais compartilhada** (dot + 12 comuns), usada pelos apps **e** pelo `celeros.game.ui`; depende só de `System.*` |
 | `celeros.app.layout` | ~2 KB | área útil, colunas por largura física e células de grade |
 | `celeros.app.panels` | ~2 KB | resumo, lista e ação responsivos, leitura com rolagem |
+| `celeros.app.board` | ~6 KB | campo proporcional com desenho e toque na mesma escala |
 | `celeros.app.widgets` | 4.7 KB | **header com ações**, botão com ícone, iconButton, anel/medidor, sheet inferior, segmented |
 | `celeros.app.rows` | 2.0 KB | pintor de linha rico do form no `A.list.view` (toggle/gauge/stepper/choice/picker/info) |
 | `celeros.app.launch` | 1.6 KB | scan dos apps instalados (1ª vista vence), linhas de estado contra o catálogo do hub, abrir app |
@@ -43,7 +44,7 @@ A.run({ main: function (c) { /* ... */ } }, "main");
 | `celeros.app.mesh` | 1.8 KB | protocolo de app sobre a CelerNet: prefixo de família, req/resp com nonce, dedup de replay, cache TTL |
 | `celeros.app.kit` | 0.3 KB | pacote dos 8 módulos comuns (contorna o teto de 8 deps do hub) |
 
-A família inteira tem ~50 KB stripped; o fecho do `kit`, ~15,4 KB. Todo
+A família inteira tem ~70 KB stripped; o fecho do `kit`, ~15,4 KB. Todo
 módulo declara o próprio `version` e registra um nome único em `A._mods`.
 
 ## Layout adaptável dos apps
@@ -64,6 +65,8 @@ var laps = A.layout.cell(body, cols, 2 / cols, 1, 6);
 ```
 
 Com `require("celeros.app.panels")`, use `A.panels.split(A.layout.bounds({top:40}), 96, 40)` ao montar a tela. O resultado contém `summary`, `list`, `action` e `wide`. Quando cabem duas colunas de 320 pixels físicos, a ação fica sob o resumo e a lista ocupa a direita. `A.panels.scale()` converte deslocamentos de círculos em x e y virtuais. `A.panels.article(id, rect, c.full, [{s: texto}])` mede e rola o conteúdo. `detail` aceita os mesmos argumentos e devolve verdadeiro ao fechar.
+
+Com `require("celeros.app.board")`, calcule `var b = A.board.fit({x:0, y:0, w:200, h:200}, true)` uma vez. Desenhe com `b.gfx` dentro de `b.paint(assinatura, desenho)`. Para toques dentro de `b.contains(x, y)`, use `b.localX(x)` e `b.localY(y)`. `hud`, `first` e `second` estão no espaço dos widgets. O segundo argumento reserva os dois botões.
 
 ## Kit de UI 2.0 (`celeros.app.style`, `.icons`, `.widgets`, `.rows`)
 

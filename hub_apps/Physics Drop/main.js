@@ -30,7 +30,22 @@ E.init({ dir: "Physics Drop", fps: 50, save: "drop.", keepAwake: false,
 
 var T = E.theme, W = E.W, H = E.H, S = System;
 var TK = E.ui.preset("soft");
-var BAR_Y = 236;
+var glass = S.getInfo() || {};
+var panelW = glass.screenW || W, panelH = glass.screenH || H;
+var wide = panelW >= 640 && panelW > panelH;
+var inset = E.inset || 0;
+var scaleX = Math.min(1, panelH * W / (panelW * H));
+var edgeY = Math.ceil(inset / scaleX);
+var BAR_Y = wide ? H : 230 - edgeY;
+// O motor calcula distancias em unidades quadradas. A barra fica fora
+// do recorte de redesenho do mundo e da regiao de toque da simulacao.
+var worldRight = wide ? W - 88 : W;
+var worldWidth = worldRight / scaleX;
+var menuW = wide ? 98 : Math.min(166, W - inset * 2);
+var menuX = wide ? W - menuW - 12 : Math.round((W - menuW) / 2);
+var menuY = wide ? 82 : Math.min(160, H - edgeY - 132);
+var textW = Math.min(W - 2 * Math.max(inset, 12), Math.floor(W * 650 / panelW));
+var textX = Math.floor((W - textW) / 2);
 
 // sons proprios da cena (a tabela do core ganha as entradas do sandbox)
 E.audio.sfxTable.cut = [[1600, 18], [900, 30]];
@@ -54,16 +69,25 @@ var TOOLS = [
 var tool = E.save.num("tool", 0) % TOOLS.length;
 if (tool < 0) tool += TOOLS.length;
 
-var BTN_STAT = { x: 10, y: BAR_Y + 2, w: 182, h: 20 };
-var BTN_PAUSE = { x: 198, y: BAR_Y + 2, w: 34, h: 20 };
-var BTN_TOOL = [];
-for (var bi = 0, bx = 10; bi < TOOLS.length; bi++) {
-    BTN_TOOL.push({ x: bx, y: BAR_Y + 26, w: TOOLS[bi].w, h: 26 });
-    bx += TOOLS[bi].w + 2;
+var left = Math.max(10, inset), barW = W - left * 2;
+function sideCell(i) {
+    return { x: worldRight + 4, y: 4 + 35 * i, w: W - worldRight - 8, h: 31 };
 }
-var BTN_CORDA = { x: 10, y: BAR_Y + 56, w: 70, h: 28 };
-var BTN_PANO = { x: 84, y: BAR_Y + 56, w: 70, h: 28 };
-var BTN_LIMPAR = { x: 158, y: BAR_Y + 56, w: 72, h: 28 };
+function barCell(i, count, rowY, rowH) {
+    var a = Math.floor(i * (barW + 2) / count), b = Math.floor((i + 1) * (barW + 2) / count);
+    return { x: left + a, y: BAR_Y + rowY, w: b - a - 2, h: rowH };
+}
+var BTN_STAT = wide ? sideCell(0) : { x: left, y: BAR_Y + 2, w: barW - 40, h: 20 };
+var BTN_PAUSE = wide ? { x: W - 23, y: 4, w: 20, h: 31 } :
+                       { x: W - left - 34, y: BAR_Y + 2, w: 34, h: 20 };
+if (wide) BTN_STAT.w -= 22;
+var BTN_TOOL = [];
+for (var bi = 0; bi < TOOLS.length; bi++) {
+    BTN_TOOL.push(wide ? sideCell(bi + 1) : barCell(bi, 5, 26, 26));
+}
+var BTN_CORDA = wide ? sideCell(6) : barCell(0, 3, 56, 28);
+var BTN_PANO = wide ? sideCell(7) : barCell(1, 3, 56, 28);
+var BTN_LIMPAR = wide ? sideCell(8) : barCell(2, 3, 56, 28);
 
 var MAX_POINTS = 120;
 var GRAB_R = 22;
@@ -139,7 +163,7 @@ var parts = E.pool(48, function () {
     };
 });
 function pPut(x, y, vx, vy, o) {
-    _seed.x = x; _seed.y = y; _seed.vx = vx; _seed.vy = vy;
+    _seed.x = x * scaleX; _seed.y = y; _seed.vx = vx * scaleX; _seed.vy = vy;
     _seed.life = (o.life || 0.4) * (0.7 + Math.random() * 0.3);
     _seed.size = o.size || 2;
     _seed.color = o.colors ? o.colors[(Math.random() * o.colors.length) | 0] :
@@ -189,7 +213,7 @@ function novoMundo(silent) {
 }
 function spawnRope() {
     var n = 14, step = 13;
-    var x0 = 36 + Math.random() * (W - 72);
+    var x0 = 36 + Math.random() * (worldWidth - 72);
     var prev = -1;
     for (var i = 0; i < n; i++) {
         if (world.count() >= MAX_POINTS) break;
@@ -202,7 +226,7 @@ function spawnRope() {
 }
 function spawnCloth() {
     var cols = 8, rows = 6, step = 15;
-    var x0 = (W - cols * step) / 2;
+    var x0 = (worldWidth - cols * step) / 2;
     for (var r = 0; r < rows; r++) {
         for (var c = 0; c < cols; c++) {
             if (world.count() >= MAX_POINTS) return;
@@ -234,8 +258,8 @@ function cenaTorre() {
     for (lv = 0; lv <= levels; lv++) {
         half = 26 - lv * 3;
         y = baseY - lv * stepY;
-        a = addPt(120 - half, y);
-        b = addPt(120 + half, y);
+        a = addPt(worldWidth / 2 - half, y);
+        b = addPt(worldWidth / 2 + half, y);
         if (a < 0 || b < 0) return;
         left.push(a);
         right.push(b);
@@ -252,7 +276,7 @@ function cenaTorre() {
 }
 // ponte: deck e corrimao presos nas duas margens, montantes verticais
 function cenaPonte() {
-    var n = 12, x0 = 22, x1 = W - 22, yDeck = 156, yRail = 136;
+    var n = 12, x0 = 22, x1 = worldWidth - 22, yDeck = 156, yRail = 136;
     var deck = [], rail = [], i, x, a, b;
     for (i = 0; i < n; i++) {
         x = x0 + (x1 - x0) * i / (n - 1);
@@ -302,8 +326,8 @@ function cenaBlocos() {
         E.ui.toast("Blocos rigidos so neste firmware (API 33)", { type: "warn" });
         return;
     }
-    var g = rigid.box(W / 2, BAR_Y - 8, W - 8, 12, { static: true, friction: 0.9 });
-    rigBodies.push({ i: g, w: W - 8, h: 12, color: TK.outline });
+    var g = rigid.box(worldWidth / 2, BAR_Y - 8, worldWidth - 8, 12, { static: true, friction: 0.9 });
+    rigBodies.push({ i: g, w: worldWidth - 8, h: 12, color: TK.outline });
     var i, b;
     for (i = 0; i < 7; i++) {
         b = rigid.box(72 + (i % 3) * 44, 38 + ((i / 3) | 0) * 34, 34, 20,
@@ -509,16 +533,18 @@ function drawBar(force) {
     barKey = k;
     var mute = E.dirty.on;
     if (mute) E.dirty._mute++;
-    S.fillRect(0, BAR_Y, W, H - BAR_Y, TK.surface);
-    S.drawFastHLine(0, BAR_Y, W, TK.outline);
-
+    if (wide) S.fillRect(worldRight, 0, W - worldRight, H, TK.surface);
+    else {
+        S.fillRect(0, BAR_Y, W, H - BAR_Y, TK.surface);
+        S.drawFastHLine(0, BAR_Y, W, TK.outline);
+    }
     _BO.variant = "secondary";
-    _BO.ts = "small";
-    E.ui.button((rigidOn ? "rigidos" : "g: " + GRAVS[gravIdx][1]) +
+    _BO.ts = wide || inset ? "tiny" : "small";
+    E.ui.button(wide ? (GRAVS[gravIdx][1] + " · " + (rigidOn ? rigBodies.length : world.count())) : (rigidOn ? "rigidos" : "g: " + GRAVS[gravIdx][1]) +
                 "  ·  " + (rigidOn ? rigBodies.length : world.count() + "/" + MAX_POINTS + " nós"),
                 BTN_STAT.x, BTN_STAT.y, BTN_STAT.w, BTN_STAT.h, _BO);
-    // icone de pausa centrado no alvo de 34x20 (o hit continua o rect cheio)
-    E.ui.iconButton("pause", BTN_PAUSE.x + 7, BTN_PAUSE.y, 20, { variant: "secondary" });
+    if (wide) E.ui.button("II", BTN_PAUSE.x, BTN_PAUSE.y, BTN_PAUSE.w, BTN_PAUSE.h, _BO);
+    else E.ui.iconButton("pause", BTN_PAUSE.x + 7, BTN_PAUSE.y, 20, { variant: "secondary" });
 
     for (var ti = 0; ti < TOOLS.length; ti++) {
         _BT.variant = ti === tool ? "primary" : "secondary";
@@ -528,11 +554,11 @@ function drawBar(force) {
     _BT.variant = "secondary";
     _BO.variant = "secondary";
     E.ui.button("Corda", BTN_CORDA.x, BTN_CORDA.y, BTN_CORDA.w, BTN_CORDA.h,
-                { variant: "secondary", ts: "tiny", icon: "plus" });
+                { variant: "secondary", ts: wide ? "small" : "tiny", icon: wide || inset ? null : "plus" });
     E.ui.button("Pano", BTN_PANO.x, BTN_PANO.y, BTN_PANO.w, BTN_PANO.h,
-                { variant: "secondary", ts: "tiny", icon: "menu" });
+                { variant: "secondary", ts: wide ? "small" : "tiny", icon: wide || inset ? null : "menu" });
     E.ui.button("Limpar", BTN_LIMPAR.x, BTN_LIMPAR.y, BTN_LIMPAR.w, BTN_LIMPAR.h,
-                { variant: "danger", ts: "tiny", icon: "trash" });
+                { variant: "danger", ts: wide ? "small" : "tiny", icon: wide || inset ? null : "trash" });
     if (mute) E.dirty._mute--;
 }
 
@@ -541,8 +567,8 @@ function paintWorld(x, y, w, h) {
     if (!desenhaFundo(x, y, w, h)) S.fillRect(x, y, w, h, T.bg);
 }
 var _lnO = { w: 2 }, _ndO = { smooth: true }, _cutO = { w: 2 };
-var _hintBig = { ts: "big", align: "center", color: 0, fit: W - 24 };
-var _hintSm = { ts: "small", align: "center", color: 0 };
+var _hintBig = { ts: "big", align: "center", color: 0, fit: worldRight - 20 };
+var _hintSm = { ts: "small", align: "center", color: 0, fit: worldRight - 20 };
 
 function drawRigid() {
     var st = rigid.state();
@@ -552,10 +578,10 @@ function drawRigid() {
         if (!rigid.alive(b.i, st)) continue;
         x = rigid.x(b.i, st);
         y = rigid.y(b.i, st);
-        if (x < -40 || x > W + 40 || y < -40 || y > BAR_Y + 40) continue;   // cull
+        if (x < -40 || x > worldWidth + 40 || y < -40 || y > BAR_Y + 40) continue;   // cull
         a = rigid.angle(b.i, st);
         if (b.circle) {
-            E.gfx.circle(Math.round(x), Math.round(y), b.r, b.color,
+            E.gfx.circle(Math.round(x * scaleX), Math.round(y), b.r, b.color,
                          { smooth: true, screen: true });
             continue;
         }
@@ -565,16 +591,19 @@ function drawRigid() {
         RIGP[2] = x - co * hw - si * hh; RIGP[3] = y - si * hw + co * hh;
         RIGP[4] = x - co * hw + si * hh; RIGP[5] = y - si * hw - co * hh;
         RIGP[6] = x + co * hw + si * hh; RIGP[7] = y + si * hw - co * hh;
+        for (var k = 0; k < 8; k += 2) RIGP[k] *= scaleX;
         E.gfx.poly(RIGP, b.color, { screen: true, fill: true, center: true });
     }
 }
 function drawWorld() {
     var xy = world.xy();
     if (!rigidOn && !xy.length) {
-        _hintBig.color = _hintSm.color = T.textDim;
-        E.gfx.text("Pinte, ou solte Corda/Pano", W / 2, 108, _hintBig);
-        E.gfx.text("Pegar arrasta e arremessa;", W / 2, 132, _hintSm);
-        E.gfx.text("Cortar fatia; Pino fixa no ar", W / 2, 146, _hintSm);
+        E.gfx.rect(6, 96, worldRight - 12, 84, TK.surface, { screen: true });
+        _hintBig.color = TK.text;
+        _hintSm.color = TK.textDim;
+        E.gfx.text("Pinte, ou solte Corda/Pano", worldRight / 2, 108, _hintBig);
+        E.gfx.text("Pegar arrasta e arremessa;", worldRight / 2, 132, _hintSm);
+        E.gfx.text("Cortar fatia; Pino fixa no ar", worldRight / 2, 154, _hintSm);
     }
     if (rigidOn) {
         drawRigid();
@@ -583,29 +612,29 @@ function drawWorld() {
         var st = world.sticks();
         for (var i = 0; i < st.length; i += 2) {
             var ia = st[i] * 2, ib = st[i + 1] * 2;
-            var ax = xy[ia], ay = xy[ia + 1], bx = xy[ib], by = xy[ib + 1];
+            var ax = xy[ia] * scaleX, ay = xy[ia + 1], bx = xy[ib] * scaleX, by = xy[ib + 1];
             // culling: vinculo fora da area do mundo nao chama a primitiva
-            if ((ax < 0 && bx < 0) || (ax > W && bx > W) ||
+            if ((ax < 0 && bx < 0) || (ax > worldRight && bx > worldRight) ||
                 (ay < 0 && by < 0) || (ay > BAR_Y && by > BAR_Y)) continue;
             E.gfx.line(Math.floor(ax), Math.floor(ay), Math.floor(bx), Math.floor(by),
                        T.text, _lnO);
         }
         for (var j = 0; j < xy.length; j += 2) {
             var idx = j / 2;
-            var px = xy[j], py = xy[j + 1];
-            if (px < -8 || px > W + 8 || py < -8 || py > BAR_Y + 8) continue;  // cull
+            var px = xy[j] * scaleX, py = xy[j + 1];
+            if (px < -8 || px > worldRight + 8 || py < -8 || py > BAR_Y + 8) continue;  // cull
             var col = pins[idx] ? T.warn : T.accent;
             var r = (tool === 1 && idx === grabbed) ? 4 : 2;
             _ndO.smooth = r > 2;
             E.gfx.circle(Math.floor(px), Math.floor(py), r, col, _ndO);
         }
         if (tool === 3 && cutPrev && E.input.down && !paused) {
-            E.gfx.line(Math.floor(cutPrev.x), Math.floor(cutPrev.y),
+            E.gfx.line(Math.floor(cutPrev.x * scaleX), Math.floor(cutPrev.y),
                        Math.floor(E.input.x), Math.floor(E.input.y), T.err, _cutO);
         }
     }
     parts.draw({ cull: true, pad: 8 });
-    S.drawFastHLine(0, BAR_Y - 1, W, T.stroke);
+    S.drawFastHLine(0, BAR_Y - 1, worldRight, T.stroke);
 }
 
 // ------------------------------------------------------------ pause ------
@@ -658,7 +687,7 @@ E.run({
             if (cenasOpen) {
                 var close = E.ui.sheet("cenas", { open: true, title: "CENAS", h: 214 },
                     function (c) {
-                        var g = E.ui.segmented(c.x, c.y, c.w,
+                        var g = E.ui.segmented(textX, c.y, textW,
                                                ["normal", "leve", "lua", "forte", "inv"],
                                                gravIdx, { h: 30, ts: "tiny" });
                         if (g !== gravIdx) {
@@ -666,7 +695,7 @@ E.run({
                             E.save.set("grav", g);
                             E.audio.sfx("grav");
                         }
-                        var grid = E.ui.grid(c.x, c.y + 44, c.w, 3, { rowH: 34, gap: 6 });
+                        var grid = E.ui.grid(textX, c.y + 44, textW, 3, { rowH: wide ? 42 : 34, gap: 6 });
                         for (var i = 0; i < CENAS.length; i++) {
                             var cell = grid.cell(i);
                             var it = CENAS[i];
@@ -687,12 +716,16 @@ E.run({
                 return;
             }
             if (help) {
-                if (!help.draw(18, 96, 204)) { help = null; this.static = true; E.redraw(); }
+                if (!help.draw(textX, 76, textW)) { help = null; this.static = true; E.redraw(); }
                 return;
             }
-            var act = E.ui.title({ game: "PHYSICS DROP",
-                                   subtitle: "areia, corda e pano em verlet",
-                                   extra: "Cenas", bg: false });
+            var mid = wide ? 63 : W / 2;
+            E.gfx.text("PHYSICS DROP", mid, wide ? 106 : 56,
+                       { ts: "title", align: "center", color: TK.accent, fit: wide ? 108 : textW, screen: true });
+            E.gfx.text("Cordas, tecidos e blocos", mid, wide ? 148 : 98,
+                       { ts: "small", align: "center", color: TK.text, fit: wide ? 108 : textW, screen: true });
+            var act = E.ui.button("JOGAR", menuX, menuY, menuW, 44) ? "start" :
+                      E.ui.button("Cenas", menuX, menuY + 50, menuW, 36, { variant: "secondary" }) ? "extra" : "";
             if (act === "start") {
                 E.audio.sfx("ok");
                 entrarJogo();
@@ -705,7 +738,7 @@ E.run({
                 this.static = false;
                 return;
             }
-            if (E.ui.button("Como jogar", W / 2 - 75, 258, 150, 30, { variant: "secondary" })) {
+            if (E.ui.button("Como jogar", menuX, menuY + 92, menuW, 36, { variant: "secondary" })) {
                 help = E.ui.dialog(HELP, { name: "COMO JOGAR", speed: 45 });
                 this.static = false;
                 E.audio.sfx("ui");
@@ -717,8 +750,7 @@ E.run({
         enter: function () {
             entrarJogo();
             E.dirty.enable(paintWorld);
-            E.dirty.clip(0, 0, W, BAR_Y);
-            drawBar(true);
+            E.dirty.clip(0, 0, worldRight, BAR_Y);
         },
         exit: function () {
             E.dirty.off();
@@ -726,9 +758,6 @@ E.run({
             paused = false;
         },
         update: function (dt) {
-            // o fim do veu de transicao repinta a faixa FORA do recorte com o
-            // painter do mundo: a barra (memoizada) precisa voltar
-            if (E.transitioning) barKey = "";
             if (paused) return;
             var i = E.input;
 
@@ -753,14 +782,15 @@ E.run({
             if (E.hit(BTN_PANO)) { sairRigid(); spawnCloth(); E.audio.sfx("ui"); }
             if (E.hit(BTN_LIMPAR)) { novoMundo(); E.audio.sfx("back"); }
 
-            var inWorld = i.down && i.y < BAR_Y - 6;
-            if (rigidOn && i.justUp && !i.moved && i.y < BAR_Y - 6) {
-                var nb = rigid.box(i.x, i.y, 30, 18, { density: 1, friction: 0.6, bounce: 0.25 });
+            var inField = i.x < worldRight && i.y < BAR_Y - 6;
+            var inWorld = i.down && inField, wx = i.x / scaleX;
+            if (rigidOn && i.justUp && !i.moved && inField) {
+                var nb = rigid.box(wx, i.y, 30, 18, { density: 1, friction: 0.6, bounce: 0.25 });
                 rigBodies.push({ i: nb, w: 30, h: 18, color: TK.accent });
             }
-            if (i.down && !touchDown) { touchDown = true; if (inWorld) press(i.x, i.y); }
+            if (i.down && !touchDown) { touchDown = true; if (inWorld) press(wx, i.y); }
             else if (!i.down && touchDown) { touchDown = false; release(); }
-            if (inWorld) drag(i.x, i.y);
+            if (inWorld) drag(wx, i.y);
 
             if (rigidOn && rigid) {
                 rigid.step(1 / 25, { gravity: { x: 0, y: GRAVS[gravIdx][0] * 900 }, maxSub: 8 });
@@ -769,7 +799,7 @@ E.run({
                 for (var stp = 0; stp < 2; stp++) {
                     world.step(1, { gravity: { x: 0, y: GRAVS[gravIdx][0] },
                                     damp: 0.999,
-                                    bounds: { x: 0, y: 0, w: W, h: BAR_Y - 4 },
+                                    bounds: { x: 0, y: 0, w: worldWidth, h: BAR_Y - 4 },
                                     bounce: 0.8 });
                 }
             }
@@ -782,10 +812,13 @@ E.run({
                 }
             }
             parts.update(dt);
-            drawBar(false);
         },
         draw: function () {
             drawWorld();
+            // O fim da transicao limpa tambem a faixa fora do mundo.
+            // Solte o recorte da engine antes de recompor a barra ou a pausa.
+            S.clearClip();
+            if (!paused) drawBar(E.dirty.touches(BTN_STAT.x, BTN_STAT.y, BTN_STAT.w, BTN_STAT.h));
             if (paused) {
                 var act = E.ui.pause({ title: "PAUSA", clear: true,
                                        labels: ["Continuar", "Limpar", "Sair"] });

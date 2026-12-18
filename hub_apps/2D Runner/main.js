@@ -41,9 +41,18 @@ E.init({ dir: "2D Runner", fps: 60, save: "surfer.", keepAwake: false,
 
 var T = E.theme, W = E.W, H = E.H, S = System;
 var TK = E.ui.preset("neon");
+var glass = S.getInfo() || {}, panelW = glass.screenW || W;
+var scaleX = Math.min(1, (glass.screenH || H) * W / (panelW * H));
+var wide = panelW >= 640 && scaleX < 0.75;
+var inset = E.inset || 0, edgeY = Math.ceil(inset / scaleX);
+var menuW = wide ? 98 : Math.min(166, W - inset * 2);
+var menuX = wide ? W - menuW - 12 : Math.round((W - menuW) / 2);
+var menuY = wide ? 88 : Math.min(160, H - edgeY - 136);
+var boxW = Math.min(W - 2 * Math.max(inset, 10), Math.floor(W * 620 / panelW));
+var boxX = Math.round((W - boxW) / 2);
 var ROAD_X = 20, ROAD_W = 200, LANE_W = ROAD_W / 3;
 var LANES = [ROAD_X + LANE_W / 2, ROAD_X + 3 * LANE_W / 2, ROAD_X + 5 * LANE_W / 2];
-var HUD_H = 34, AI_KEY = 0xF81F;
+var HUD_H = 34 + edgeY, AI_KEY = 0xF81F;
 var ROAD_BG = E.color.mix(T.bg, T.raised, 0.45);
 
 // power-ups (timers em segundos; DUR = duracao da ativacao)
@@ -93,7 +102,12 @@ var AREA_DRONE = { x: ROAD_X + 4, y: HUD_H + 4, w: ROAD_W - 8, h: H - HUD_H - 8 
 var stk = { finger: null, active: false, cx: W / 2, cy: H - 12,
             x: 0, y: 0, r: 18 };
 var STK_PASSO = 30;
-var PAUSE_B = { x: W - 36, y: 4, w: 26, h: 26 };
+function option(label, c, row, on) {
+    var hit = E.ui.button(label + (on ? " · ON" : " · OFF"), c.x, c.y + row * 46,
+                          c.w, 40, { variant: on ? "primary" : "secondary" });
+    return hit ? !on : on;
+}
+var PAUSE_B = { x: W - inset - 34, y: 4 + edgeY, w: 26, h: 26 };
 
 var COMO_JOGAR = "Deslize o dedo na pista para trocar de faixa (o stick segue o " +
                  "traco). Toque num drone para derruba-lo antes que ele te alcance. " +
@@ -134,7 +148,11 @@ var AN_MOEDA = E.spr.animOf("atlas", "moeda") || E.anim(["ai2"], 8, true);
 // trem/moeda/heroi JA na escala da tela (prescale, 1 slot): o stamp com
 // escala por quadro era drawSprite afim por entidade (~1,25 ms cada)
 var _TREM_O = { key: AI_KEY, ax: 0.5, ay: 0 };
-var _CENTRO_O = { key: AI_KEY, cx: 1 };
+var _CENTRO_O = { key: AI_KEY, ax: 0.5, ay: 0.5 };
+if (scaleX < 0.99) {
+    _CENTRO_O.scaleX = _TREM_O.scaleX = scaleX;
+    _CENTRO_O.scaleY = _TREM_O.scaleY = 1;
+}
 if (temAtlas && E.spr.prescale) {
     if (E.spr.prescale([["ai1", 1.25, "@trem"], ["ai2", 0.35, "@moeda"],
                         ["ai0", 0.75, "@heroi"]], { key: AI_KEY, name: "runner_ps" })) {
@@ -280,10 +298,10 @@ function drawTrem() {
     var x = Math.round(LANES[this.lane]);
     if (temAtlas) AN_TREM.draw(x, Math.round(this.y), _TREM_O);
     else {
-        S.fillRect(x - 28, Math.round(this.y), 56, 80, T.err);
-        S.fillRect(x - 20, Math.round(this.y) + 6, 40, 16, T.onAccent);
-        S.fillRect(x - 22, Math.round(this.y) + 64, 12, 8, T.warn);
-        S.fillRect(x + 10, Math.round(this.y) + 64, 12, 8, T.warn);
+        S.fillRect(x - 28 * scaleX, Math.round(this.y), 56 * scaleX, 80, T.err);
+        S.fillRect(x - 20 * scaleX, Math.round(this.y) + 6, 40 * scaleX, 16, T.onAccent);
+        S.fillRect(x - 22 * scaleX, Math.round(this.y) + 64, 12 * scaleX, 8, T.warn);
+        S.fillRect(x + 10 * scaleX, Math.round(this.y) + 64, 12 * scaleX, 8, T.warn);
     }
 }
 function updTrem() {
@@ -621,7 +639,7 @@ function leStick() {
         }
     }
     if (!f) { stk.x = 0; stk.y = 0; return; }
-    var dx = f.x - stk.cx, dy = f.y - stk.cy;
+    var dx = (f.x - stk.cx) / scaleX, dy = f.y - stk.cy;
     if (Math.abs(dx) >= STK_PASSO) {
         move(dx > 0 ? 1 : -1);
         stk.cx = f.x;                    // re-ancora: traco continuo = faixas seguidas
@@ -636,7 +654,7 @@ var _knobO = { fill: true, smooth: true };
 function desenhaStick() {
     if (!stk.active) return;             // o stick so existe enquanto o dedo desliza
     E.gfx.circle(stk.cx, stk.cy, stk.r, T.accent, _ringO);
-    E.gfx.circle(stk.cx + stk.x * stk.r * 0.7, stk.cy + stk.y * stk.r * 0.7,
+    E.gfx.circle(stk.cx + stk.x * scaleX * stk.r * 0.7, stk.cy + stk.y * stk.r * 0.7,
                  Math.round(stk.r * 0.38), T.accent, _knobO);
 }
 
@@ -724,10 +742,10 @@ function desenhaDrone() {
     if (!drone) return;
     var d = drone;
     var y = d.y + Math.sin(d.t * 9) * 2;
-    E.gfx.line(d.x - 13, y - 9, d.x - 5, y - 9, T.textDim, { w: 2 });
-    E.gfx.line(d.x + 5, y - 9, d.x + 13, y - 9, T.textDim, { w: 2 });
-    E.gfx.circle(d.x - 13, y - 9, 3, T.accentD, { smooth: true });
-    E.gfx.circle(d.x + 13, y - 9, 3, T.accentD, { smooth: true });
+    E.gfx.line(d.x - 13 * scaleX, y - 9, d.x - 5 * scaleX, y - 9, T.textDim, { w: 2 });
+    E.gfx.line(d.x + 5 * scaleX, y - 9, d.x + 13 * scaleX, y - 9, T.textDim, { w: 2 });
+    E.gfx.circle(d.x - 13 * scaleX, y - 9, 3, T.accentD, { smooth: true });
+    E.gfx.circle(d.x + 13 * scaleX, y - 9, 3, T.accentD, { smooth: true });
     E.gfx.circle(d.x, y, 8, T.err, { smooth: true });
     E.gfx.circle(d.x, y, 4, T.warn, { smooth: true });
     if (Math.floor(d.t * 6) % 4 !== 0) E.gfx.circle(d.x, y, 2, T.text, { smooth: true });
@@ -794,7 +812,7 @@ var LI = [{ icon: "star", text: "0", color: 0 },
           { icon: null, text: "", color: 0 },
           { icon: null, text: "", color: 0 }];
 var HL = [[LI[0]], [LI[0], LI[1]], [LI[0], LI[2]], [LI[0], LI[1], LI[2]], [LI[0], LI[3]]];
-var HUD_O = { x: 0, y: 0, w: W - 42, h: HUD_H, bg: TK.surface, key: "runner",
+var HUD_O = { x: inset, y: edgeY, w: PAUSE_B.x - inset - 4, h: HUD_H - edgeY, bg: TK.surface, key: "runner",
               best: 0, score: 0, left: HL[0] };
 var tempTxt = "";
 function drawHud() {
@@ -902,28 +920,32 @@ E.run({
                     E.gfx.rect(i * 30, H - alt[i], 26, alt[i], T.accentD, { screen: true });
                 }
             }
-            E.ui.badge("v3.1", 6, 6, { color: TK.accent2 });
+            E.ui.badge("v3.2", Math.max(inset, 6), edgeY + 6, { color: TK.accent2 });
             if (dlg) {
-                if (!dlg.draw(18, 72, 204)) {
+                if (!dlg.draw(boxX, 72, boxW)) {
                     dlg = null;
                     this.static = true;
                     E.redraw();
                 }
                 return;
             }
-            var act = E.ui.title({ game: "NEON SURFER", subtitle: "corra, desvie, colete",
-                                   best: hi, extra: "Como jogar", bg: false });
-            if (act === "start") {
+            var cx = wide ? Math.round(menuX / 2) : W / 2;
+            var ty = wide ? 98 : 42 + edgeY, tw = (cx - Math.max(10, inset)) * 2;
+            if (wide) E.gfx.rect(6, ty - 16, menuX - 12, 112, TK.surface, { screen: true });
+            E.gfx.text("NEON SURFER", cx, ty, { ts: "title", align: "center", fit: tw, color: TK.accent, screen: true });
+            E.gfx.text("Corra, desvie, colete", cx, ty + 36, { ts: "small", align: "center", fit: tw, color: TK.text, screen: true });
+            E.gfx.text("Recorde " + hi, cx, ty + 64, { ts: "body", align: "center", fit: tw, color: TK.accent2, screen: true });
+            if (E.ui.button("JOGAR", menuX, menuY, menuW, 44)) {
                 E.goto("jogo", { transition: "fade", ms: 400 });
                 return;
             }
-            if (act === "extra") {
+            if (E.ui.button("Como jogar", menuX, menuY + 50, menuW, 36, { variant: "secondary" })) {
                 dlg = E.ui.dialog(COMO_JOGAR, { name: "COMO JOGAR", speed: 45, sound: true });
                 this.static = false;
                 sfx("ui");
                 return;
             }
-            if (E.ui.button("Ajustes", W / 2 - 60, 258, 120, 30, { variant: "secondary" })) {
+            if (E.ui.button("Ajustes", menuX, menuY + 92, menuW, 36, { variant: "secondary" })) {
                 E.goto("ajustes", { transition: "wipe", ms: 250 });
             }
         }
@@ -937,24 +959,19 @@ E.run({
         },
         draw: function () {
             E.gfx.gradient(0, 0, W, H, TK.surface, TK.bg, { screen: true });
-            if (E.ui.iconButton("back", 4, 4, 32, { variant: "secondary" })) {
+            if (E.ui.iconButton("back", boxX, edgeY + 12, 32, { variant: "secondary" })) {
                 E.goto("menu", { transition: "wipe", ms: 250 });
                 return;
             }
-            E.gfx.text("AJUSTES", 46, 9, { ts: "title", color: TK.text, screen: true });
+            E.gfx.text("AJUSTES", boxX + 38, edgeY + 16, { ts: "title", color: TK.text, screen: true });
 
-            var c = E.ui.card(8, 52, W - 16, 152, { pad: 12 });
-            var y = c.y;
+            var c = E.ui.card(boxX, edgeY + 58, boxW, 190, { pad: 10 });
             var f0 = showFPS, t0 = showTemp, p0 = showProf;
-            showFPS = E.ui.toggle(c.x, y, showFPS, { label: "contador de FPS" });
-            y += 36;
-            showTemp = E.ui.toggle(c.x, y, showTemp, { label: "temperatura" });
-            y += 36;
-            showProf = E.ui.toggle(c.x, y, showProf, { label: "perfil E.prof" });
-            y += 38;
-            E.ui.divider(c.x, y - 8, c.w);
-            E.gfx.text("engine " + E.version + "  UI " + E.ui.version,
-                       c.x, y, { ts: "tiny", color: TK.textDim, fit: c.w, screen: true });
+            showFPS = option("Contador de FPS", c, 0, f0);
+            showTemp = option("Temperatura", c, 1, t0);
+            showProf = option("Perfil E.prof", c, 2, p0);
+            E.gfx.text("Engine " + E.version + "  UI " + E.ui.version,
+                       c.x, c.y + 146, { ts: "tiny", color: TK.textDim, fit: c.w, screen: true });
 
             if (f0 !== showFPS) E.save.set("aj.fps", showFPS ? 1 : 0);
             if (t0 !== showTemp) E.save.set("aj.tmp", showTemp ? 1 : 0);
@@ -963,7 +980,7 @@ E.run({
             // a cena static ficaria com o switch velho no vidro
             if (f0 !== showFPS || t0 !== showTemp || p0 !== showProf) E.redraw();
 
-            E.gfx.text("ajustes salvos no aparelho", W / 2, 300,
+            E.gfx.text("ajustes salvos no aparelho", W / 2, H - edgeY - 32,
                        { ts: "small", align: "center", color: TK.textDim, screen: true });
         }
     },

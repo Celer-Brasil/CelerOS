@@ -22,10 +22,15 @@ A.init();
 var T = A.style.preset("soft");
 var C = A.caps.probe();
 var area = A.layout.bounds({ top: 40 });
-var X = area.x, W = area.w, TOP = area.y, BOT = area.y + area.h;
+var wide = A.layout.columns(area, 320, 6) >= 2;
+var info = wide ? A.layout.cell(area, 2, 1, 0, 6) : area;
+var list = wide ? A.layout.cell(area, 2, 1, 1, 6) : area;
+var page = A.layout.constrain(area, 600);
+var ratio = C.h * System.screenWidth() / (C.w * System.screenHeight());
+var X = info.x, W = info.w, TOP = area.y, BOT = area.y + area.h;
 
 var capH = UI.lineHeight("caption"), bodyH = UI.lineHeight("body");
-var statusH = Math.max(62, bodyH + 2 * capH + 20);
+var statusH = wide ? area.h - 46 : Math.max(62, bodyH + 2 * capH + 20);
 var footer = { x: X, y: BOT - 34, w: W, h: 34 };
 var searchButton = A.layout.cell(footer, 2, 1, 0, 5), portalButton = A.layout.cell(footer, 2, 1, 1, 5);
 var nets = null;                  // null = ainda nao escaneou nesta sessao
@@ -152,9 +157,9 @@ function statusCard(c) {
             dot(q.x + 4, q.y + 9, scanning ? T.accent : (conn ? T.ok : T.warn));
             var sy = q.y + 2;
             sy += UI.text(scanning ? "Buscando redes..." : (conn ? "Conectado" : "Desconectado"),
-                          q.x + 14, sy, { color: T.text, bg: T.card, id: "st", w: q.w - (scanning ? 62 : 16) }) + 2;
+                          q.x + 14, sy, { color: T.text, bg: T.card, id: "st", w: q.w - (scanning && !wide ? 62 : 16), lines: 1 }) + 2;
             if (conn && !scanning &&
-                A.style.button("Desconectar", q.x + q.w - 84, sy, 84, Math.max(22, capH + 6),
+                A.style.button("Desconectar", wide ? q.x : q.x + q.w - 84, wide ? q.y + q.h - 36 : sy, wide ? q.w : 84, wide ? 36 : Math.max(22, capH + 6),
                                { variant: "ghost", role: "caption" })) {
                 try { Net.wifiDisconnect(); } catch (e) {}
                 msg = "Desconectado. Rede salva.";
@@ -162,24 +167,29 @@ function statusCard(c) {
                 refresh();
                 UI.invalidate();
             }
+            if (wide) {
+                sy += 16;
+                if (conn && st.ssid && !scanning) sy += UI.text(st.ssid, q.x, sy,
+                    { role: "body", color: T.accent, w: q.w, lines: 2, bg: T.card }) + 8;
+            }
             sy += UI.text(scanning ? "a varredura roda no rádio"
                : (conn ? (st.ip || "sem IP")
                        : (st.savedNetworks ? "reconexão automática armada"
                                            : "toque numa rede para conectar")),
                q.x, sy, { role: "caption", color: T.textDim, bg: T.card,
-                          id: "sub", w: q.w - (scanning ? 45 : conn ? 86 : 0) }) + 2;
+                          id: "sub", w: wide ? q.w : q.w - (scanning ? 45 : conn ? 86 : 0), lines: wide ? 2 : 1 }) + 2;
             if (msg) UI.text(msg, q.x, sy,
                 { role: "caption", color: fail ? T.err : T.textDim, bg: T.card,
-                  id: "msg", w: conn ? q.w - 86 : q.w, lines: 1 });
+                  id: "msg", w: !wide && conn ? q.w - 86 : q.w, lines: wide ? 3 : 1 });
             if (scanning) {
-                var rx = q.x + q.w - 44, ry = q.y + 10;
+                var rx = wide ? q.x + (q.w - 38) / 2 : q.x + q.w - 44, ry = q.y + (wide ? 110 : 10);
                 var rd = function (px, py, w, h) {
                     var cx = px + w / 2, cy = py + h / 2, r = w / 2 - 2;
                     System.drawCircle(cx, cy, r, T.stroke);
                     System.drawCircle(cx, cy, Math.round(r * .6), T.stroke);
                     var a = (A.now() % 1000) / 1000 * 6.283 - 1.57;
-                    System.drawLine(cx, cy, cx + Math.cos(a) * r, cy + Math.sin(a) * r, T.accent);
-                    System.fillCircle(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 2, T.accent);
+                    System.drawLine(cx, cy, cx + Math.cos(a) * r * Math.min(1, ratio), cy + Math.sin(a) * r * Math.min(1, 1 / ratio), T.accent);
+                    System.fillCircle(cx + Math.cos(a) * r * Math.min(1, ratio), cy + Math.sin(a) * r * Math.min(1, 1 / ratio), 2, T.accent);
                 };
                 if (A.style.custom) A.style.custom("radar", rx, ry, 38, 38,
                     Math.floor(A.now() / 80), rd, { bg: T.card });
@@ -216,7 +226,7 @@ function bars(x, y, lvl) {
 function netSheet(c) {
     var n = nets && nets[sel];
     if (!n) { sheet = false; return; }
-    var H = Math.min(area.h, 105 + UI.lineHeight("title") + bodyH + capH), Y = BOT - H;
+    var H = wide ? area.h : Math.min(area.h, 105 + UI.lineHeight("title") + bodyH + capH), Y = BOT - H;
     A.style.card(X, Y, W, H, { full: c.full, pad: 12, r: T.radius, grad: false,
         draw: function (q) {
             // EMPILHADO pela altura devolvida: no vidro grande o titulo mede
@@ -224,7 +234,7 @@ function netSheet(c) {
             // desenhou por cima do titulo)
             var sy = q.y;
             sy += UI.text(n.ssid, q.x, q.y, { role: "title", color: T.text, bg: q.bg,
-                                             w: q.w, lines: 1, id: "nt" }) + 4;
+                                             w: q.w, lines: wide ? 3 : 1, id: "nt" }) + 4;
             A.style.divider(q.x, sy, q.w);
             sy += 5;
             sy += UI.text("Sinal: " + n.rssi + " dBm", q.x, sy,
@@ -234,14 +244,14 @@ function netSheet(c) {
             sy += UI.text(n.secure ? "Protegida por senha" : "Rede aberta",
                           q.x, sy, { role: "caption", color: n.secure ? T.warn : T.ok,
                                      bg: T.card, w: q.w, lines: 1, id: "sec" }) + 8;
-            if (A.style.button("Conectar", q.x, BOT - 44, Math.floor((q.w - 5) / 2), 32,
+            if (A.style.button("Conectar", q.x, BOT - (wide ? 84 : 44), wide ? q.w : Math.floor((q.w - 5) / 2), 32,
                                { variant: "primary" })) {
                 sheet = false;
                 connect(n);
                 return;
             }
 
-            if (A.style.button("Fechar", q.x + Math.floor((q.w - 5) / 2) + 5, BOT - 44, Math.ceil((q.w - 5) / 2), 32,
+            if (A.style.button("Fechar", wide ? q.x : q.x + Math.floor((q.w - 5) / 2) + 5, BOT - 44, wide ? q.w : Math.ceil((q.w - 5) / 2), 32,
                                { variant: "ghost" })) {
                 sheet = false;
                 UI.invalidate();
@@ -253,7 +263,12 @@ function netSheet(c) {
 
 // ---- telas -----------------------------------------------------------------
 function home(c) {
-    if (!sheet && A.header("WiFi")) return A.BACK;
+    if (A.header("WiFi")) {
+        if (!sheet) return A.BACK;
+        sheet = false;
+        UI.invalidate();
+        return;
+    }
     if (c.entered) refresh();
     else if (A.every(900, "wifi")) refresh();
     if (!sheet && !scanAt && (rescan || (c.entered && nets === null))) {
@@ -264,17 +279,23 @@ function home(c) {
         if (A.now() - scanAt < 360) { statusCard(c); return; }
         doScan();
     }
-    if (sheet) { netSheet(c); return; }
-    statusCard(c);
+    var showing = sheet;
+    if (showing) {
+        netSheet(c);
+        if (!wide) return;
+    } else statusCard(c);
 
     var rs = rows.rows();
-    var i = A.list.view("nets", X, TOP + statusH + 5, W, footer.y - TOP - statusH - 10, rs, { row: 40 });
+    var y = wide ? TOP : TOP + statusH + 5;
+    var i = A.list.view("nets", list.x, y, list.w, wide ? list.h : footer.y - y - 5,
+                        rs, { row: wide ? 46 : 40, selected: showing ? sel : -1 });
     if (i >= 0) {
         var v = rs[i].value;
         if (v >= 0) { sel = v; sheet = true; UI.invalidate(); }
         else if (v === -1) hidden();
     }
 
+    if (showing) return;
     if (A.style.button("Buscar", searchButton.x, footer.y, searchButton.w, footer.h,
                        { variant: "primary" })) startScan();
     if (A.style.button(portalAvail ? "Portal" : "Sem portal",
@@ -311,7 +332,7 @@ function portal(c) {
     var ap = "";
     try { if (System.wifiPortalSsid) ap = System.wifiPortalSsid(); } catch (e) {}
 
-    A.style.card(X, TOP, W, footer.y - TOP - 5, { full: c.full, elev: C.small ? 1 : 2, grad: false,
+    A.style.card(page.x, TOP, page.w, footer.y - TOP - 5, { full: c.full, elev: C.small ? 1 : 2, grad: false,
         draw: function (q) {
             // EMPILHADO pela altura devolvida: no vidro grande a legenda mede
             // 15 px e o rotulo em +14/+56 fixo encostava nela
@@ -334,7 +355,7 @@ function portal(c) {
             if (pdet) UI.text(pdet, q.x, sy,
                               { role: "caption", color: T.textDim, bg: T.card, id: "det" });
         } });
-    if (A.style.button("Cancelar", X, footer.y, W, footer.h, { variant: "ghost" })) {
+    if (A.style.button("Cancelar", page.x, footer.y, page.w, footer.h, { variant: "ghost" })) {
         stopPortal();
         return A.BACK;
     }

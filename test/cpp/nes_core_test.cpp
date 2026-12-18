@@ -258,8 +258,39 @@ int testBankMask()
     return 0;
 }
 
+// A casca do Anemoia usa a duracao do PCM como relogio. Uma ROM de
+// teste com JMP $8000 e os tres vetores em $8000 dispensa o cartucho real.
+static void testFrameAudioClock()
+{
+    auto rom = makeRom(2, 1, 0, 0, 32768, 8192);
+    uint8_t* prg = rom.data() + 16;
+    prg[0] = 0x4C; prg[1] = 0; prg[2] = 0x80;
+    for (int i = 32762; i < 32768; i += 2) {
+        prg[i] = 0;
+        prg[i + 1] = 0x80;
+    }
+    static size_t samples;
+    size_t full = 0;
+    for (int period : {1, 2, 3}) {
+        nes::Nes n;
+        if (!n.load(rom.data(), rom.size(), nullptr, nullptr, nullptr) || !n.openScreen()) {
+            CHECK(false, "iniciar ROM de teste do relogio");
+            return;
+        }
+        n.setAudioSink([](const uint8_t*, uint32_t bytes) { samples += bytes / 2; });
+        n.reset();
+        samples = 0;
+        for (int i = 0; i < 600; i++) n.frame(0, i % period == 0);
+        if (period == 1) full = samples;
+        printf("  (desenha 1/%d) %zu amostras em 600 quadros\n", period, samples);
+        CHECK(samples == full, "pular o desenho preserva a duracao do audio");
+        CHECK(samples >= 441000 - 4410 && samples <= 441000 + 4410, "600 quadros em 10 s +/- 1%");
+    }
+}
+
 int main()
 {
+    testFrameAudioClock();
     testMapperDecode();
     testTruncatedRom();
     testBatteryReset();

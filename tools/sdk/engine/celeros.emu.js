@@ -56,7 +56,9 @@ function run(cfg)
     var title = cfg.title || "Emulador";
 
     // ---- acelerador nativo presente? --------------------------------------
-    if (!(S.getInfo().hasNative === true &&
+    var info = S.getInfo();
+    var s31 = info.board === "guition-s31" || info.chipModel === "ESP32-S31";
+    if (!(info.hasNative === true &&
           typeof S.nativeLoad === "function" && typeof S.nativeCall === "function")) {
         S.fillScreen(0);
         S.setTextColor(0xFFFF, 0);
@@ -310,13 +312,16 @@ function run(cfg)
         return {
             ctl: function (cmd, arg) { return h > 0 ? ctl(cmd, arg) : 0; },
             load: function (path, rom) {
-                if (h > 0) S.nativeFree(h);
+                if (h > 0) { S.nativeFree(h); h = 0; }
                 var romBytes = rom.size || 1;
-                var kb = cfg.scratchKB ? cfg.scratchKB(romBytes)
+                var kb = cfg.scratchKB ? cfg.scratchKB(romBytes, s31)
                                        : 600 + Math.ceil(romBytes / 1024);
                 // firmware < API 60 corta a scratch em 1664 KB sem avisar
                 if (S.getAPILevel() < 60 && kb > 1664) kb = 1664;
-                h = S.nativeLoad(S.appDir() + "/" + cfg.coreFile, kb);
+                // Mesmo pacote para as duas ISAs. O loader valida o chip do CLRN.
+                var file = s31 ? cfg.coreFile.replace(/\.bin$/, "_s31.bin") : cfg.coreFile;
+                if (kb > 6144) return false;  // limite real de nativeLoad (API 62)
+                h = S.nativeLoad(S.appDir() + "/" + file, kb);
                 slotArg = [];
                 direct = false;
                 if (h <= 0) return false;
@@ -394,8 +399,12 @@ function run(cfg)
             },
             // slot 0..7 recebe o carimbo id em (x, y) do vidro; id < 0 esvazia
             place: function (slot, id, x, y) {
+                // x+256 passa de 1023 na direita do S31. Leva o bit alto
+                // no bit 30, sem invadir o y nem mudar o pacote do S3.
+                var xx = x + 256;
                 var a = id < 0 ? (slot | (63 << 4))
-                               : (slot | (id << 4) | ((x + 256) << 10) | ((y + 256) << 20));
+                               : (slot | (id << 4) | ((xx & 1023) << 10) |
+                                  ((y + 256) << 20) | ((xx & 1024) << 20));
                 if (slotArg[slot] === a) return;
                 slotArg[slot] = a;
                 ctl(18, a);
@@ -1472,7 +1481,8 @@ function run(cfg)
 }
 
 module.exports = {
-    version: "0.4.0",  // 0.4.0: botoes X/Y/L/R opcionais (losango + ombros; bits
+    version: "0.4.1",  // S31: blob RV32 e controles em paineis de 1024 px.
+                       // 0.4.0: botoes X/Y/L/R opcionais (losango + ombros; bits
                        // 8-15 do controle no FRAME em arg >> 16), SRAM com bateria
                        // (cfg.sram: .srm ao abrir, na pausa/troca/saida e a cada
                        // 10 s se mudou), lista com "Continuar", nomes sem

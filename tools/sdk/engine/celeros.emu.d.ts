@@ -34,8 +34,9 @@ interface EmuMenuExtra {
 
 interface EmuConfig {
     title: string;
+    /** Nome do blob .bin do S3. No S31 a casca usa o irmao _s31.bin. */
     coreFile: string;
-    scratchKB?: (romBytes: number) => number;
+    scratchKB?: (romBytes: number, s31: boolean) => number;
     romDirs: string[];
     romExts: string[];
     screenW: number;

@@ -68,11 +68,26 @@ function fetchJson(u) {
 function N(u, p, cb) { var ok = false; try { ok = Net.download(hubUrl(u), p, cb); } catch (e) { ok = false; } return ok; }
 
 // ---- indice de deps (/store/deps.json) -------------------------------------
-// 16 KB e crescendo: vem por get/request, nunca por download streaming (o
-// JSON quebrado em 32 KB fazia todo install com deps falhar - 2.9.2).
-function depsIndex() { var b = fetchText(HUB + "/store/deps.json"); if (!b) return null;
-    var t = String(b).replace(/\s+$/, ""); if (t.charAt(t.length - 1) !== "}") return null; var d = null;
-    try { d = JSON.parse(t); } catch (e) { d = null; } return (d && d.deps) ? d.deps : null; }
+// Hub antigo ignora compact=1. Se get/request cortar em 32 KiB, o
+// download em arquivo tambem funciona no svchost e nao usa esse limite.
+function parseIndex(b) {
+    if (!b) return null;
+    try { var d = JSON.parse(b);
+        if (d && d.deps && typeof d.deps === "object" && !Array.isArray(d.deps)) return d.deps;
+    } catch (e) {}
+    return null;
+}
+function depsIndex(batch) {
+    if (batch && batch.index) return batch.index;
+    var url = HUB + "/store/deps.json?compact=1", ix = parseIndex(fetchText(url));
+    if (!ix) {
+        var path = typeof System.delay === "function" ? "/local/appstore_deps.json" : "/local/appstore_svc_deps.json";
+        try { if (N(url, path)) ix = parseIndex(readText(path)); }
+        finally { D(path); }
+    }
+    if (batch) batch.index = ix;
+    return ix;
+}
 
 // ---- catalogo compacto (/store/all.txt) ------------------------------------
 // TSV: 14 campos e rodape "#end N". A contagem no rodape e o detector de
@@ -81,6 +96,7 @@ function depsIndex() { var b = fetchText(HUB + "/store/deps.json"); if (!b) retu
 function parseDepsField(s) { if (!s) return null; var o = {}, p = String(s).split(";"), i, k; for (i = 0; i < p.length; i++) { k = p[i].split("=");
         if (k[1]) o[k[0]] = k[1]; } return o; }
 function parseCompactCatalog(b) { if (!b) return null; var l = String(b).split("\n"), i, f, e, o = [];
+    if (l[l.length - 1] === "") l.pop(); // o hub termina a linha #end com LF
     if (l.length < 3 || l[0].indexOf("#pkg\tname\tversion\tapi\tcategory") !== 0) return null; var z = l[l.length - 1];
     if (z.indexOf("#end\t") !== 0) return null; var n = parseInt(z.substring(5), 10); if (!(n >= 0)) return null;
     for (i = 1; i < l.length - 1; i++) { f = l[i].split("\t"); if (f.length < 14 || !f[0] || f[0].charAt(0) === "#") continue;
@@ -121,15 +137,20 @@ function resolveDeps(want, index) { var dir = {}, k, n2; if (!index) return null
         for (k in dir) if (dir.hasOwnProperty(k)) { if (!sem[k]) sem[k] = []; if (sem[k].indexOf(dir[k]) < 0) sem[k].push(dir[k]); } } return null; }
 
 // ---- cache de deps compartilhadas: /local/modules/<nome>/<versao> ----------
+function cached(nm, ver, d) {
+    var dst = "/local/modules/" + nm + "/" + ver + "/" + nm + ".js";
+    try { return d.size ? FS.getFileSize(dst) === d.size : FS.exists(dst); }
+    catch (e) { return false; }
+}
 // ui = {step(nomeApp, sub), progress(g,t)} opcional (o app passa o frame de
 // download; o servico nao tem vidro). Devolve "" ou a mensagem de erro.
 function installModules(item, resolved, index, ui) {
     var appName = (item && item.name) || "";
     for (var nm in resolved) if (resolved.hasOwnProperty(nm)) { var ver = resolved[nm], d = (index[nm] || {})[ver];
         if (!d || !d.url) return "Dep indisponível (" + nm + ")";
-        var d2 = "/local/modules/" + nm + "/" + ver, dst = d2 + "/" + nm + ".js"; if (FS.exists(dst)) { var sz = -1;
-            try { sz = FS.getFileSize(dst); } catch (e0) { sz = -1; } if (!d.size || sz === d.size) continue; }   // modulo sao
+        var d2 = "/local/modules/" + nm + "/" + ver, dst = d2 + "/" + nm + ".js";
         if (d.minApi && d.minApi > apiLevel()) return nm + " exige API " + d.minApi;
+        if (cached(nm, ver, d) && (!d.md5 || M(dst) === d.md5)) continue;
         if (!MK("/local/modules") || !MK("/local/modules/" + nm) || !MK(d2)) return "Erro no disco";
         if (ui && ui.step) ui.step(appName, nm + " " + ver);
         if (typeof System.delay === "function") System.delay(30);
@@ -237,7 +258,7 @@ function planUpdates(inst, c, maxApps) { inst = inst || {}; var lim = maxApps ||
 // Ordem: deps (o erro aqui nao troca o app) -> zip com MD5 -> installZip ->
 // deps.json (o zip nao carrega o fecho; sem ele o require cai em modulo
 // errado) -> sombras. Devolve {ok, version, skipped} ou {ok:false, err}.
-function updateOne(cand, ui) {
+function updateOne(cand, ui, batch) {
     var pkg = cand.pkg, dir = cand.dir || dirOf(pkg);
     if (!dir) return { ok: false, err: "nao instalado" };
     if (dir.indexOf("/sd/") === 0) return { ok: false, err: "app no cartao SD" };
@@ -249,22 +270,21 @@ function updateOne(cand, ui) {
     if ((meta.api || 1) > apiLevel()) return { ok: false, err: "exige API " + (meta.api || 1) };
     if (!hasPs() && nps(meta)) return { ok: false, err: "exige PSRAM" };
     if (natReq(meta) && !hasNat()) return { ok: false, err: "exige ESP32-S3 (nativo)" };
-    var zip = meta.zip || null;
-    if ((!zip || !zip.md5) && cand.zip && cand.zip.md5)
-        zip = { url: HUB + "/store/apps/" + pkg + "/app.zip", md5: cand.zip.md5, size: cand.zip.size || 0 };
-    if (!zip || !zip.md5 || !zip.url) return { ok: false, err: "hub sem app.zip" };
+    // O app.json publicado traz tamanho e MD5. A URL so vem no catalogo.
+    var zip = meta.zip && meta.zip.md5 ? meta.zip : cand.zip;
+    if (!zip || !zip.md5) return { ok: false, err: "hub sem app.zip" };
     // espaco: zip + pacote novo + copia ativa (o staging .install convive com
     // as duas) + folga do app.json/icone.
     var need = (zip.size || 0) + pktSize(meta) * 2 + 16384, free = 0;
     try { free = FS.getFreeSpace("/local"); } catch (e) { free = 0; }
     if (free > 0 && free < need) return { ok: false, err: "sem espaço em /local" };
     var dep = null;
-    if (meta.deps && K(meta.deps)) { var ix = depsIndex(); if (!ix) return { ok: false, err: "índice de deps indisponível" };
+    if (meta.deps && K(meta.deps)) { var ix = depsIndex(batch); if (!ix) return { ok: false, err: "índice de deps indisponível" };
         dep = resolveDeps(meta.deps, ix); if (!dep) return { ok: false, err: "dep indisponível" };
         var de = installModules(meta, dep, ix, ui); if (de) return { ok: false, err: de }; }
     var tmp = "/local/appstore_update.zip"; D(tmp);
     if (ui && ui.step) ui.step(cand.name || pkg, "pacote");
-    var ok = N(zip.url, tmp, ui && ui.progress ? ui.progress : undefined);
+    var ok = N(zip.url || HUB + "/store/apps/" + pkg + "/app.zip", tmp, ui && ui.progress ? ui.progress : undefined);
     if (!ok) { D(tmp); return { ok: false, err: "download falhou" }; }
     if (String(M(tmp)).toLowerCase() !== String(zip.md5).toLowerCase()) { D(tmp); return { ok: false, err: "MD5 divergente" }; }
     var folder = bn(dir), r = null;
@@ -280,12 +300,12 @@ function updateOne(cand, ui) {
 // aplica o lote da proxima vez) continua inteira. Devolve os nomes que
 // mudaram e os que falharam (com motivo).
 function runBatch(list, ui) {
-    var ord = [], done = [], fail = [], i;
+    var ord = [], done = [], fail = [], batch = {}, i;
     for (i = 0; i < list.length; i++) if (list[i].pkg !== SELF_PKG) ord.push(list[i]);
     for (i = 0; i < list.length; i++) if (list[i].pkg === SELF_PKG) ord.push(list[i]);
     for (i = 0; i < ord.length; i++) { var item = ord[i], res = null;
         if (ui && ui.step) ui.step(item.name || item.pkg, "");
-        try { res = updateOne(item, ui); } catch (e) { res = { ok: false, err: String(e) }; }
+        try { res = updateOne(item, ui, batch); } catch (e) { res = { ok: false, err: String(e) }; }
         if (res && res.ok) { if (!res.skipped) done.push(String(item.name || item.pkg) + " " + String(res.version || item.to)); }
         else fail.push(String(item.name || item.pkg) + (res && res.err ? " (" + res.err + ")" : "")); }
     return { done: done, fail: fail }; }
@@ -298,7 +318,7 @@ module.exports = {
     fetchText: fetchText, fetchJson: fetchJson, depsIndex: depsIndex,
     parseDepsField: parseDepsField, parseCompactCatalog: parseCompactCatalog,
     cmpV: cmpV, depRangeOk: depRangeOk, depPick: depPick, resolveDeps: resolveDeps,
-    installModules: installModules,
+    installModules: installModules, cached: cached,
     scanInstalled: scanInstalled, dirOf: dirOf, removeShadows: removeShadows, pktSize: pktSize,
     cfgLoad: cfgLoad, cfgSave: cfgSave, pinned: pinned, setPin: setPin, prunePins: prunePins,
     hourOf: hourOf, dueNow: dueNow,

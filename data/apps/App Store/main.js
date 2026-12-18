@@ -2,14 +2,11 @@
 // Refeita no CelerKit UI 2.0 (celeros.app/style/icons/list/caps): abas e
 // categorias segmentadas, linhas ricas (icone, versao, badge de estado,
 // barras de tamanho), detalhe em folha com descricao/changelog/permissoes e
-// os overlays de busy/progresso/ok/erro do kit. CYD-f0: sem PSRAM o
-// catalogo vem por getJSON/categoria (o all.json de ~106 KB so por
-// Net.download em placa com PSRAM), o cache gravado e compacto e o indice de
-// deps vem por Net.get (o download streaming e so em placa com PSRAM).
+// os overlays de busy/progresso/ok/erro do kit. O indice de deps compacto
+// tem fallback por arquivo no store.js (get/request cortam em 32 KiB).
 //
 // Catalogo: /store/index.json (categorias) -> all.json (PSRAM, 1 download)
-// -> uma request por categoria (CYD). all.txt (TSV compacto) continua
-// aceito pelo parser exposto ao harness, mas o hub de hoje responde 404.
+// -> all.txt (TSV compacto) -> uma request por categoria.
 // Instalacao por arquivos com staging .new, MD5 do catalogo por arquivo e
 // rename em lote (a versao nova so aparece junto; nada de meia versao) e
 // app.json no mesmo lote; pacote unico (System.installZip, API 42) quando o
@@ -147,10 +144,12 @@ function LCA() { ap = []; cc = "Todos"; si = null; rm = "load"; cw = ""; ls = fa
     // sai antes do download (o caminho custa ~2x o catalogo em /local).
     if (ci["Todos"] && PS) { ls = fsl(200 * 1024); if (ls) { D(CA); ls = fsl(128 * 1024); } A.busy("Baixando catálogo...");
         var apath = "/local/appstore_all.json", aj = null, ok = false; ok = N(ci["Todos"], apath); if (ok) {
-            var b = FS.readTextFile(apath); D(apath); System.delay(1); if (b) { try { aj = JSON.parse(b); } catch (e3) { aj = null; } }
+            var b = null; try { b = FS.readTextFile(apath); } catch (e2) {}
+            D(apath); System.delay(1); if (b) { try { aj = JSON.parse(b); } catch (e3) { aj = null; } }
         } else { D(apath); } if (aj && aj.apps) { all = true;
             for (var pk in aj.apps) if (aj.apps.hasOwnProperty(pk) && aj.apps[pk] && aj.apps[pk].app) en.push({ pkg: pk, e: aj.apps[pk] }); } aj = null; }
-    // CYD: uma request por categoria; category >32 KB volta truncada e ganha
+    if (!all) { var rows = PCC(gt(HB + "/store/all.txt")); if (rows) { en = rows; all = true; } }
+    // Hub antigo: uma request por categoria; category >32 KB volta truncada e ganha
     // o aviso "Catalogo incompleto" em vez de sumir em silencio.
     if (!all) { var tot = 0, okc = 0, fail = []; for (var cn in ci) { if (!ci.hasOwnProperty(cn) || cn === "Todos") continue; tot++; A.busy("Categoria: " + cn);
             var c = gj(ci[cn]); if (!c || !c.apps) { fail.push(cn); continue; } okc++;
@@ -163,7 +162,20 @@ function LCA() { ap = []; cc = "Todos"; si = null; rm = "load"; cw = ""; ls = fa
         var blob = JSON.stringify(arr), f = 0; arr = null; try { f = FS.getFreeSpace("/local"); } catch (e5) { f = 0; }
         if ((f <= 0 || f > blob.length + 16384) && (!SM || blob.length < 32768)) FS.writeTextFile(CA, blob); blob = null; } return "list"; }
 function LCC() { var b = FS.readTextFile(CA); if (!b) return false; var a = null; try { a = JSON.parse(b); } catch (e) { a = null; }
-    if (!a || !a.length) return false; ap = a; System.delay(1); nc = Net.isConnected(); if (nc) { A.busy("Atualizações..."); FDI(); }
+    if (!a || !a.length) return false; ap = a; System.delay(1); nc = Net.isConnected(); if (nc) { A.busy("Atualizações...");
+        // O cache pode apontar para um zip ja substituido no hub.
+        var rows = PCC(gt(HB + "/store/all.txt"));
+        if (rows) {
+            var old = {}, i;
+            for (i = 0; i < a.length; i++) old[a[i].pkg] = a[i];
+            ap = [];
+            for (i = 0; i < rows.length; i++) {
+                var j = ETI(rows[i].pkg, rows[i].e), prev = old[j.pkg];
+                if (prev && prev.ver === j.ver) { j.desc = prev.desc; j.author = prev.author; }
+                ap.push(j);
+            }
+        }
+        FDI(); }
     RFS(); si = null; return true; }
 
 // ---- listas ----------------------------------------------------------------
@@ -177,8 +189,11 @@ var IC = { Apps: "menu", Arcade: "play", Aventura: "play", Estrategia: "play",
            Jogos: "play", Simulation: "star", System: "gear", Utility: "star",
            Utilidades: "star", Audio: "play" };
 function SZB(n) { if (!n || n <= 0) return 0; return n <= 8192 ? 1 : n <= 16384 ? 2 : n <= 32768 ? 3 : 4; }
-function ROF(j) { var st = SI(j), lo = lm2[j.pkg], sub; if (tb === 1) { var d = du[j.pkg]; if (d) sub = "engine " + d.names[0] + " " + (d.have[d.names[0]] || "?") + " > " +
-                      d.resolved[d.names[0]] + (d.names.length > 1 ? "  (+" + (d.names.length - 1) + ")" : ""); else sub = "v" + (lo ? lo.ver : "?") + " > v" + j.ver;
+function ROF(j) { var st = SI(j), lo = lm2[j.pkg], sub; if (tb === 1) { var d = du[j.pkg];
+        if (d) { var nm = d.names[0], from = d.have[nm], to = d.resolved[nm];
+            sub = from && from !== to ? nm + " " + from + " > " + to : "Sincronizar " + nm + " " + to;
+            if (d.names.length > 1) sub += "  (+" + (d.names.length - 1) + ")";
+        } else sub = "v" + (lo ? lo.ver : "?") + " > v" + j.ver;
     } else if (tb === 2) { sub = "v" + (lo ? lo.ver : j.ver) + (lo && lo.sd ? " · SD" : "") + (lo && lo.system ? " · sistema" : "") +
                       (PIN(j.pkg) ? " · travado" : ""); } else {
         sub = "v" + j.ver + (j.size ? " · " + fk(j.size) : "") + (j.deps ? " · deps" : ""); }
@@ -336,7 +351,7 @@ function DT(c) { var j = si; if (!j) return RT("home");
     if (can) { var lbl = (st.code === "upd" || st.code === "pin") ? "Atualizar" : st.code === "dep" ? "Atualizar engine" : st.code === "inst" ? "Reinstalar" : "Instalar";
         if (A.style.button(lbl, sx, fy, lo ? half : sw, 30, { variant: "primary" })) {
             if (conf && st.code === "inst" && !UI.confirm("Versão", "Local v" + lo.ver + " > hub v" + j.ver + ". Reinstalar a do hub?", { yes: "Reinstalar" })) return;
-            if (!lo && !CNS(j)) return; return st.code === "dep" ? "deps" : "install"; }
+            if (!lo && !CNS(j)) return; return du[j.pkg] ? "deps" : "install"; }
         if (lo && A.style.button("Desinstalar", sx + sw - half, fy, half, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
     } else if (lo && A.style.button("Desinstalar", sx, fy, sw, 30, { variant: "danger" })) { if (uf(j)) return A.BACK; }
     else if (!lo) A.style.button("Indisponível", sx, fy, sw, 30, { variant: "ghost", disabled: true }); }
@@ -358,33 +373,43 @@ function ZIPI(j) { if (!j || !j.zip || !j.zip.url || !j.zip.md5) return null; if
 function ZIPN(n) { n = String(n || ""); return n.length > 0 && n.length <= 40 && n.indexOf("/") < 0 && n.indexOf("..") < 0; }
 
 // ---- atualizacao de engine -------------------------------------------------
-function SDU() { du = {}; if (!di) return; System.delay(1); for (var pk in lm2) if (lm2.hasOwnProperty(pk)) { var j = CBP(pk);
-        if (!j || !j.deps) continue; var have = null; try { have = JSON.parse(FS.readTextFile(lm2[pk].dir + "/deps.json")); } catch (e) { have = null; }
-        if (!have) continue; var fresh = resolveDeps(j.deps, di); if (!fresh) continue; var names = [], nm;
-        for (nm in fresh) if (fresh.hasOwnProperty(nm)) if (String(have[nm] || "") !== fresh[nm]) names.push(nm);
+function SDU() { du = {}; if (!di) return; System.delay(1); var checked = {};
+    for (var pk in lm2) if (lm2.hasOwnProperty(pk)) { var j = CBP(pk), lo = lm2[pk];
+        if (!j || cmpV(j.ver, lo.ver) > 0 || !(lo.deps || j.deps)) continue;
+        var have = null; try { have = JSON.parse(FS.readTextFile(lo.dir + "/deps.json")); } catch (e) {}
+        if (!have) have = {};
+        var fresh = resolveDeps(lo.deps || j.deps, di); if (!fresh) continue; var names = [], nm;
+        for (nm in fresh) if (fresh.hasOwnProperty(nm)) {
+            var v = fresh[nm], key = nm + "/" + v;
+            if (checked[key] === undefined) checked[key] = U.cached(nm, v, di[nm][v]);
+            if (have[nm] !== v || !checked[key]) names.push(nm);
+        }
         if (names.length) { names.sort(); du[pk] = { names: names, resolved: fresh, have: have }; } } }
-function DBO(res, ix) { var n = 0, nm; for (nm in res) if (res.hasOwnProperty(nm)) n += (ix[nm] && ix[nm][res[nm]] && ix[nm][res[nm]].size) || 0; return n; }
-function UD() { var j = si; if (!j) return "err"; em = ""; eh = ""; rm = "install"; wu = true; su = false;
+function DBO(res, ix) { var n = 0, nm; for (nm in res) if (res.hasOwnProperty(nm)) {
+    var d = ix[nm][res[nm]]; if (!U.cached(nm, res[nm], d)) n += d.size || 0; } return n; }
+function UD(batch) { var j = si; if (!j) return "err"; em = ""; eh = ""; rm = "install"; wu = true; su = false;
     if (!Net.isConnected()) { em = "Sem conexão WiFi"; return "err"; } dl(j.name, "dependências", false); System.delay(30);
     // resolucao FRESCA: o snapshot do SDU pode ter ficado para tras
-    var ix = gd() || di; if (!ix) { em = "Índice de deps indisponível"; eh = j.name; return "err"; }
-    var res = resolveDeps(j.deps || {}, ix); if (!res) { em = "Dep indisponível"; eh = j.name; return "err"; }
+    var ix = gd(batch) || di; if (!ix) { em = "Índice de deps indisponível"; eh = j.name; return "err"; }
+    di = ix;
+    var res = resolveDeps((lm2[j.pkg] && lm2[j.pkg].deps) || j.deps || {}, ix); if (!res) { em = "Dep indisponível"; eh = j.name; return "err"; }
     var fl = 0; try { fl = FS.getFreeSpace("/local"); } catch (e) { fl = 0; } if (fl > 0 && fl < DBO(res, ix) + 8192) { em = "Sem espaço p/ deps"; eh = j.name; return "err"; }
     var fail = idp(j, res, ix); if (fail) { em = fail; eh = j.name; return "err"; }
     var d = lm2[j.pkg] ? lm2[j.pkg].dir : RID(j.pkg); if (!d || !FS.writeTextFile(d + "/deps.json", JSON.stringify(res))) {
         em = "Erro no deps.json"; eh = j.name; return "err"; } System.rescanApps(); RFS(); return "done"; }
 
-function IA() { var j = si; if (!j) return "err"; if (SI(j).code === "hw") { em = "Incompatível com esta placa"; eh = "Este app exige PSRAM."; return "err"; }
+function IA(batch) { var j = si; if (!j) return "err"; if (SI(j).code === "hw") { em = "Incompatível com esta placa"; eh = "Este app exige PSRAM."; return "err"; }
     rm = "install"; wu = SI(j).code === "upd"; su = false; var d = RID(j.pkg); if (!d) d = (ios() ? "/sd/apps" : "/local/apps") + "/" + j.pkg;
     var RT = d.substring(0, d.lastIndexOf("/")), zip = ZIPI(j), fail = "", json = "", meta = null; if (!Net.isConnected()) fail = "Sem conexão WiFi";
-    if (!fail && ios() && sf === 0) fail = "Sem cartão SD";
+    if (!fail && RT === "/sd/apps" && sf === 0) fail = "Sem cartão SD";
     // espaco antes do download: novo + copia ativa (staging .new convive) + zip
     var need = PKT(j) + 16384 + (zip ? (zip.size || 0) + 8192 : 0); if (FS.isDirectory(d)) need += PKT(j);
     var free = 0; try { free = FS.getFreeSpace(RT); } catch (e) { free = 0; } if (!fail && free > 0 && free < need) fail = "Sem espaço no disco";
     // app.json primeiro: fonte de files/requires/permissoes no install (o
     // catalogo compacto nao traz). Multi-arquivo sem meta = falha clara.
     if (!fail && j.metaUrl) { dl(j.name, "app.json", false); System.delay(30); json = gt(j.metaUrl); if (!json) fail = "Erro no app.json";
-        else { try { meta = JSON.parse(json); } catch (e) { meta = null; } } }
+        else { try { meta = JSON.parse(json); } catch (e) { meta = null; }
+            if (!meta || meta.packageName !== j.pkg || !meta.version) fail = "app.json inválido"; } }
     var hadFiles = !!j.files; if (!fail && meta) { if (!j.files && meta.files) j.files = meta.files; if ((!j.req || !j.req.length) && meta.requires) j.req = meta.requires;
         if (meta.permissions) j.perms = meta.permissions; if (j.nfiles > 0 && !j.files) fail = "app.json inválido";
         if (!lm2[j.pkg] && !j.consented && !CNS(j)) fail = "Instalação cancelada";
@@ -392,14 +417,14 @@ function IA() { var j = si; if (!j) return "err"; if (SI(j).code === "hw") { em 
             if (free < need + extra) fail = "Sem espaço no disco"; } }
     // deps primeiro: falha no meio so deixa modulo orfao no cache (o GC do
     // launcher recolhe); deps vivem no /local, mesmo com app no SD.
-    var ix = null, dep = null; if (!fail && meta && meta.deps) { dl(j.name, "dependências", false); System.delay(30); ix = gd() || di;
+    var ix = null, dep = null; if (!fail && meta && meta.deps) { dl(j.name, "dependências", false); System.delay(30); ix = gd(batch) || di;
         if (!ix) fail = "Índice de deps indisponível"; else if (!(dep = resolveDeps(meta.deps, ix))) fail = "Dep indisponível";
-        if (dep) { var fl = 0; try { fl = FS.getFreeSpace("/local"); } catch (e) { fl = 0; }
+        if (dep) { di = ix; var fl = 0; try { fl = FS.getFreeSpace("/local"); } catch (e) { fl = 0; }
             if (fl > 0 && fl < DBO(dep, ix) + 8192) fail = "Sem espaço p/ deps"; } }
     if (!fail && dep) fail = idp(j, dep, ix); if (!fail && !FS.isDirectory(RT) && !FS.mkdir(RT)) fail = "Erro no disco";
     // pacote unico: so no /local (o installZip nao escreve no SD), nome valido
     // e livre; falha do zip cai no caminho por arquivo.
-    if (!fail && PS && zip && !ios() && d.indexOf("/local/apps/") === 0 && ZIPN(j.name)) { var zdir = "/local/apps/" + j.name, zBusy = false;
+    if (!fail && PS && zip && d.indexOf("/local/apps/") === 0 && ZIPN(j.name)) { var zdir = "/local/apps/" + j.name, zBusy = false;
         if (FS.isDirectory(zdir)) { var zj = null; try { zj = JSON.parse(FS.readTextFile(zdir + "/app.json")); } catch (e0) { zj = null; }
             zBusy = !!(zj && zj.packageName && zj.packageName !== j.pkg); }
         if (!zBusy) { var zpath = "/local/appstore_install.zip"; dl(j.name, "pacote", true); System.delay(30); var zok = false;
@@ -434,11 +459,13 @@ function IA() { var j = si; if (!j) return "err"; if (SI(j).code === "hw") { em 
 
 // "Atualizar tudo": sequencial; a propria loja (self-update) vai por ultimo.
 // Guarda ITENS (nao indices): IA -> RFS() reordena ap[].
-function UA() { var ord = []; for (var i = 0; i < ap.length; i++) { var c = SI(ap[i]).code; if (c === "upd" || c === "dep") ord.push(ap[i]); }
+function UA() { var ord = [], batch = {}; for (var i = 0; i < ap.length; i++) { var c = SI(ap[i]).code; if (c === "upd" || c === "dep") ord.push(ap[i]); }
     ord.sort(function (a, b) { return (a.pkg === SP ? 1 : 0) - (b.pkg === SP ? 1 : 0); }); bo = 0; bf = []; su = false; for (var k = 0; k < ord.length; k++) {
         si = ord[k]; A.progress(Math.round(k * 100 / ord.length), "Atualizando " + (k + 1) + "/" + ord.length + ": " + si.name);
         System.delay(20); em = "";
-        var r = SI(si).code === "dep" ? UD() : IA(); if (r === "done") bo++; else bf.push(si.name + (em ? " (" + em + ")" : "")); }
+        c = SI(si).code;
+        if (c !== "dep" && c !== "upd") continue; // modulo compartilhado ja reparado
+        var r = c === "dep" ? UD(batch) : IA(batch); if (r === "done") bo++; else bf.push(si.name + (em ? " (" + em + ")" : "")); }
     return "batchDone"; }
 
 // ---- telas de fluxo --------------------------------------------------------
@@ -458,7 +485,7 @@ if (typeof __harness !== "undefined" && __harness.storeTest) { __harness.storeTe
         resolveInstalledDir: RID, uninstallApp: UN, updateAll: UA, setDepIndex: function (x) { di = x; },
         depUpdates: function () { return du; }, updateDepsFlow: UD, updCount: function () { return uc; }, refresh: RFS,
         setCatalog: function (a) { ap = a; si = a.length ? a[0] : null; RFS(); }, catalog: function () { return ap; }, installApp: IA, fmtKB: fk,
-        parseCompactCatalog: PCC, parseDepsField: PDF, cats: function () { return ct; }, setCat: function (c) { cc = c; BVW(); },
+        parseCompactCatalog: PCC, parseDepsField: PDF, loadCache: LCC, cats: function () { return ct; }, setCat: function (c) { cc = c; BVW(); },
         filtered: FAP, installed: IIS, selfUpdatedFlag: function () { return su; }, batchStats: function () { return { ok: bo, fails: bf }; },
         // rotina automatica e trava de versao (o mesmo motor do service.js)
         cfg: function () { return CFG(); }, pinned: PIN, setPin: SETPIN, setAuto: SETAUTO, auto: function () { return CFG().auto !== false; },

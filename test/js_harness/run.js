@@ -2621,7 +2621,8 @@ function runInline(src, env) {
         env.Net.get = function(url) {
             // app.json do hub: versao nova do pacote em atualizacao
             if (String(url).indexOf('app.json') >= 0) {
-                return JSON.stringify({ packageName: 'celeros.beta', name: 'Beta',
+                var pkg = { 'h/ic/app.json': 'celeros.ic', 'h/z/app.json': 'celeros.zeta' }[url];
+                return JSON.stringify({ packageName: pkg || 'celeros.beta', name: 'Beta',
                                         version: '2.0.0' });
             }
             return null;
@@ -2646,6 +2647,7 @@ function runInline(src, env) {
               '#end\t2';
     var compact = api.parseCompactCatalog(tsv);
     check('compacto: 2 entradas', compact && compact.length === 2);
+    check('compacto: aceita o LF final do hub', api.parseCompactCatalog(tsv + '\n').length === 2);
     if (compact) {
         var ca = compact[0].e, cb = compact[1].e;
         check('compacto: campos',
@@ -2855,13 +2857,16 @@ function runInline(src, env) {
     check('scanDepUpdates aponta a dep certa',
           !!du && du.names.join(',') === 'celeros.game' &&
           du.resolved['celeros.game'] === '1.0.2');
-    // o fluxo resolve FRESCA contra o hub — pela 2.9.2 o deps.json vem por
-    // Net.download (sem o teto de 32 KB do Net.get); os DEMAIS downloads
-    // (modulo 1.0.2) seguem servindo NOVO-CODIGO com o md5 do stub
+    // O indice em memoria nao pode mascarar a falha no download real.
+    var bigIndex = JSON.stringify({ padding: 'x'.repeat(48000), deps: { 'celeros.game': {
+        '1.0.2': { url: 'h/mod/1.0.2', md5: MD5, size: 'NOVO-CODIGO'.length } } } });
+    var indexFile, indexUrl;
+    env.Net.get = function() { return bigIndex.slice(0, 32768); };
+    api.setDepIndex(null);
     env.Net.download = function(url, p, cb) {
         if (String(url).indexOf('deps.json') >= 0) {
-            return env.FS.writeTextFile(p, JSON.stringify({ deps: { 'celeros.game': {
-                '1.0.2': { url: 'h/mod/1.0.2', md5: MD5, size: 100 } } } }));
+            indexFile = p; indexUrl = url;
+            return env.FS.writeTextFile(p, bigIndex);
         }
         if (!env.FS.writeTextFile(p, 'NOVO-CODIGO')) return false;
         if (cb) { cb(1024, 4000); cb(4096, 4000); }
@@ -2869,11 +2874,32 @@ function runInline(src, env) {
     };
     check('select da engine', !!api.select('celeros.eng'));
     check('updateDeps instala e regrava', api.updateDepsFlow() === 'done');
+    check('indice truncado usa arquivo e limpa', indexUrl.indexOf('compact=1') > 0 && !env.FS.exists(indexFile));
     check('deps.json atualizado p/ 1.0.2',
           env.FS.readTextFile('/local/apps/celeros.eng/deps.json').indexOf('1.0.2') >= 0);
     check('modulo novo no cache',
           env.FS.exists('/local/modules/celeros.game/1.0.2/celeros.game.js'));
     check('estado volta a inst', st('celeros.eng') === 'inst');
+    var mod = '/local/modules/celeros.game/1.0.2/celeros.game.js';
+    env.FS.deleteFile(mod);
+    api.refresh();
+    check('modulo ausente com versao atual pede reparo', st('celeros.eng') === 'dep');
+    api.updateAll();
+    check('lote repoe modulo sem reinstalar o app', env.FS.readTextFile(mod) === 'NOVO-CODIGO' &&
+          env.FS.readTextFile('/local/apps/celeros.eng/main.js') === 'EEE' && api.updCount() === 0);
+    env.FS.writeTextFile(mod, 'X');
+    api.refresh();
+    check('modulo truncado pede reparo', st('celeros.eng') === 'dep');
+    bigIndex = '{"deps":';
+    check('indice invalido descartado sem temporario', api.engine.depsIndex() === null && !env.FS.exists(indexFile));
+    env.FS.writeTextFile('/local/appstore_cache.json', JSON.stringify([
+        { pkg: 'celeros.a', ver: '0.9.0', name: 'Alpha' },
+        { pkg: 'celeros.b', ver: '2.0.0', name: 'Beta', desc: 'Busca em cache' }
+    ]));
+    env.Net.get = function(url) { return url.indexOf('all.txt') >= 0 ? tsv + '\n' : '{"deps":{}}'; };
+    check('catalogo em cache atualiza versao e preserva descricao da mesma versao',
+          api.loadCache() && api.select('celeros.a').ver === '1.0.0' &&
+          api.select('celeros.b').desc === 'Busca em cache');
 })();
 
 // --- App Store v3: pasta por packageName, desinstalar, atualizar tudo -------
@@ -3117,7 +3143,7 @@ function runInline(src, env) {
         env.Net.getJSON = function(url) {
             var u = String(url);
             if (u.indexOf('celeros.a/app.json') >= 0) return { packageName: 'celeros.a', name: 'A',
-                version: '2.0.0', api: 3, zip: { url: 'h/celeros.a/app.zip', md5: 'za', size: 900 } };
+                version: '2.0.0', api: 3, zip: { md5: 'za', size: 900 } };
             if (u.indexOf('celeros.b/app.json') >= 0) return { packageName: 'celeros.b', name: 'B',
                 version: '2.0.0', api: 3, zip: { url: 'h/celeros.b/app.zip', md5: 'zb', size: 900 } };
             return null;
@@ -3205,9 +3231,25 @@ function runInline(src, env) {
     dl = []; zips = [];
     var res = api.updateOne(plano[0]);
     check('updateOne instala', res.ok === true && res.version === '2.0.0', JSON.stringify(res));
-    check('updateOne baixa o app.zip', dl.length === 1 && dl[0].indexOf('/app.zip') >= 0, dl.join(','));
+    check('updateOne monta URL do zip do app.json', dl.length === 1 &&
+          dl[0] === 'https://os.celer.tec.br/store/apps/celeros.a/app.zip', dl.join(','));
     check('updateOne usa a pasta existente', zips.length === 1 && zips[0] === 'celeros.a', zips.join(','));
     check('updateOne grava a versao nova', env.FS.readTextFile('/local/apps/celeros.a/main.js') === 'NOVO-ZIP');
+
+    // Svchost expoe request/download, sem Net.get nem System.delay.
+    var get = env.Net.get, request = env.Net.request, download = env.Net.download, delay = env.System.delay;
+    var reads = 0, tmpIndex, batch = {};
+    env.Net.get = undefined;
+    env.System.delay = undefined;
+    env.Net.request = function() { reads++; return { status: 200, error: 'TRUNCATED' }; };
+    env.Net.download = function(url, p) {
+        tmpIndex = p;
+        return env.FS.writeTextFile(p, '{"deps":{"mod":{}}}');
+    };
+    check('servico recupera indice, limpa e reutiliza no lote',
+          api.engine.depsIndex(batch).mod && api.engine.depsIndex(batch).mod &&
+          reads === 1 && tmpIndex === '/local/appstore_svc_deps.json' && !env.FS.exists(tmpIndex));
+    env.Net.get = get; env.Net.request = request; env.Net.download = download; env.System.delay = delay;
 
     // MD5 divergente: nada instalado
     env.FS.getFileMD5 = function() { return 'md5-errado'; };

@@ -145,19 +145,6 @@ function conectado() {
 }
 function btLigado() { return btOn("bt_on", true); }
 
-function btEstadoTxt() {
-    if (!HAS_HID) return "sem rádio BT HID nesta placa";
-    try {
-        var s = BT.state();
-        if (s.phase === "ready") return (s.name || s.addr) + " · " + kindName(s.kind);
-        if (s.phase === "connecting") return "conectando...";
-        if (s.phase === "scanning") return "procurando dispositivos...";
-        if (s.phase === "error") return "erro: " + (s.err || "?");
-    } catch (e) {}
-    var alvo = btPref("bt_dev", "");
-    return alvo ? "alvo: " + alvo + " (fora de alcance?)" : "nenhum dispositivo conectado";
-}
-
 // O servico fica pausado enquanto o Ajustes usa o radio (BT.scan/connect
 // sao bloqueantes e nao podem correr junto com a tentativa de reconexao).
 function btBusy() {
@@ -1202,86 +1189,164 @@ function scrInput(c) {
 var BT_PARES = [];   // cache de BT.paired() (NVS: nao consultar por quadro)
 
 function recarregaPares() {
-    BT_PARES = [];
     if (!HAS_HID) return;
+    var antes = BT_PARES.length;
     try { BT_PARES = BT.paired() || []; } catch (e) { BT_PARES = []; }
+    if (BT_PARES.length !== antes) UI.invalidate();
+}
+
+// Cartoes lado a lado apenas se o texto couber em ambas as colunas.
+// A altura dos botoes e vertical, a margem horizontal e proporcional ao vidro.
+var btWide = CAP.w > CAP.h && A.layout.columns(area, 380, 6) >= 2;
+var btBox = A.layout.bounds({ top: 40, pad: btWide ? 6 : 4 });
+var btPad = btWide ? 5 : 8;
+var btIconW = A.layout.widthForHeight(42);
+var btSwitchW = Math.min(44, A.layout.widthForHeight(46));
+var btBottom = btBox.y + btBox.h - (btWide ? 6 : 0);
+var btBody = UI.lineHeight("body"), btCap = UI.lineHeight("caption");
+var btRow = Math.max(42, btBody + btCap + 8);
+
+function btIcon(x, y, fone) {
+    var k = A.layout.widthForHeight(40) / 40;
+    function dx(n) { return Math.round(n * k); }
+    var cor = T.accent, fundo = System.mixColor(T.card, cor, 14);
+    System.fillSmoothCircle(x, y, 21, fundo);
+    if (fone) {
+        System.fillArc(x, y, 12, 10, 180, 360, cor);
+        System.fillSmoothRoundRect(x - dx(12), y - 1, dx(6), 11, 2, cor);
+        System.fillSmoothRoundRect(x + dx(12) - dx(6), y - 1, dx(6), 11, 2, cor);
+    } else {
+        System.fillSmoothRoundRect(x - dx(14), y - 9, 2 * dx(14), 18, 3, cor);
+        System.fillSmoothRoundRect(x - dx(12), y - 7, 2 * dx(12), 14, 2, fundo);
+        for (var i = -2; i <= 2; i++) {
+            System.fillRect(x + dx(4 * i) - 1, y - 5, 1, 2, cor);
+            System.fillRect(x + dx(4 * i) - 1, y - 1, 1, 2, cor);
+        }
+        System.fillRoundRect(x - dx(7), y + 3, 2 * dx(7), 2, 1, cor);
+    }
+}
+
+function btStatus(s, fone, ligado) {
+    if (fone ? !HAS_FONES : !HAS_HID) return "Indisponível";
+    if (!fone && !ligado) return "Entrada desligada";
+    if (s.phase === "ready") return s.name || s.addr;
+    if (s.phase === "connecting") return "Conectando...";
+    if (s.phase === "disconnecting") return "Desconectando...";
+    if (s.phase === "scanning") return "Procurando...";
+    if (s.phase === "error") return s.err || "Falha na conexão";
+    return fone ? "Nenhum fone conectado" : "Entrada ligada";
+}
+
+function btCard(c, box, fone, ligado, s) {
+    var x = box.x + btPad, w = box.w - 2 * btPad, y = box.y;
+    var title = fone ? "Fones de ouvido" : "Entrada HID";
+    var sub = fone ? "Áudio Bluetooth Classic" : "Teclado, mouse e gamepad";
+    var status = btStatus(s, fone, ligado);
+    var ativo = s.phase === "ready";
+    var toggle = !fone && HAS_HID;
+    var ret = "";
+    UI.card(box.x, y, box.w, box.h, { stroke: true, radius: 11 });
+    if (btWide) {
+        var tx = x + btIconW + 4;
+        if (c.full) btIcon(x + Math.floor(btIconW / 2), y + 34, fone);
+        var tw = x + w - tx;
+        var role = UI.measure(title, "title") <= tw ? "title" : "body";
+        var ty = y + 34 - Math.floor((UI.lineHeight(role) + btCap + 3) / 2);
+        UI.text(title, tx, ty, { role: role, w: tw });
+        UI.text(sub, tx, ty + UI.lineHeight(role) + 3, { role: "caption", color: T.textDim, w: tw });
+        var mid = y + 82;
+        UI.text(status, x, mid - Math.floor(btBody / 2),
+                { w: w - (toggle ? btSwitchW + 7 : 18), color: ativo ? T.ok : T.text });
+        if (fone && HAS_FONES)
+            UI.text("A2DP", x + w, mid - Math.floor(btCap / 2),
+                    { role: "caption", align: "right", color: T.textDim });
+    } else {
+        var room = w - (toggle ? 52 : 0);
+        UI.text(title, x, y + 6, { role: UI.measure(title, "body") <= room ? "body" : "caption", w: room });
+        var idle = (!s.phase || s.phase === "idle") && (fone ? HAS_FONES : ligado);
+        UI.text(idle ? sub : status, x, y + 8 + btBody, { role: "caption", w: room, color: ativo ? T.ok : T.textDim });
+    }
+    if (toggle) {
+        // UI.toggle centraliza a pilula 2:1 em 44x24. Recortar tambem o
+        // toque na margem direita para nao alcancar o cartao vizinho.
+        var shift = btWide ? Math.floor((44 - btSwitchW) / 2) : 0;
+        if (shift) UI.scrollBegin("btSwitch", x + w - 44, y + 64, 44, 36, 36);
+        if (UI.toggle(x + w - 44 + shift, y + (btWide ? 70 : 11), ligado) !== ligado) ret = "toggle";
+        if (shift) UI.scrollEnd();
+    }
+    var bh = btWide ? 38 : 34;
+    var label = fone ? (HAS_FONES ? "Gerenciar fones" : "Sobre o áudio") : "Adicionar HID";
+    if (A.style.button(label, x, y + box.h - bh - (btWide ? 11 : 6), w, bh,
+                       { variant: "secondary", textColor: T.accent, disabled: !fone && !HAS_HID }))
+        ret = fone ? "fones" : "add";
+    UI.cardEnd();
+    return ret;
+}
+
+// Somente os dispositivos rolam. A lista nativa recorta a ultima linha e
+// reserva a margem do indicador quando ha mais itens do que espaco.
+function btDevices(id, y, title, rows, empty, hint) {
+    var x = btBox.x, w = btBox.w;
+    UI.text(title, x, y, { role: btWide ? "body" : "caption", color: T.textDim, w: w });
+    y += btWide ? btBody + 8 : btCap + 4;
+    var h = btBottom - y;
+    if (rows.length) {
+        // Dividir o espaco entre linhas inteiras sem cortar a ultima legenda.
+        var visible = Math.max(1, Math.floor(h / btRow));
+        var row = Math.floor(h / visible);
+        return UI.list(id, x, y, w, Math.min(visible, rows.length) * row, rows, { rowH: row });
+    }
+    h = Math.min(h, btWide ? 80 : 58);
+    UI.card(x, y, w, h, { radius: 10 });
+    var line = btWide ? btBody : btCap, showHint = hint && h >= line + btCap + 10;
+    var ty = y + Math.floor((h - line - (showHint ? btCap + 4 : 0)) / 2);
+    if (btWide) {
+        var ix = x + btPad + Math.floor(btIconW / 2);
+        if (A.full) A.icons.draw("bluetooth", ix - 14, y + h / 2 - 14, 28, { color: T.accent, w: 2 });
+        x += btIconW + 4; w -= btIconW + 4;
+    }
+    UI.text(empty, x + btPad, ty, { role: btWide ? "body" : "caption", w: w - 2 * btPad });
+    if (showHint) UI.text(hint, x + btPad, ty + line + 4, { role: "caption", color: T.textDim, w: w - 2 * btPad });
+    UI.cardEnd();
+    return -1;
 }
 
 function scrBt(c) {
-    if (c.entered) {
-        recarregaPares();
-        UI.resetScroll("btlist");
-    } else if (A.every(2000, "btpares")) {
-        recarregaPares();
-    }
     if (A.header("Bluetooth")) return A.BACK;
-
-    var ligado = HAS_HID && btLigado();
-    var st = conectado();
-    // legenda EMPILHADA pela altura devolvida (mesmo conserto do card da
-    // atualizacao): o titulo mede 28-29 px e o +26 fixo desenhava por cima
-    // dele; o card de 58 (interno de 38) nao cabia o par titulo+legenda (44)
-    A.style.card(LX, TOP, LW, 68, {
-        full: c.full,
-        draw: function (q) {
-            var sy = q.y;
-            sy += UI.text(!HAS_HID ? "HID indisponível" : ligado ? "Entrada BLE" : "HID desligado",
-                          q.x, sy, { role: "title", bg: q.bg, w: q.w, id: "btst" }) + 4;
-            UI.text(!HAS_HID ? "Verifique o firmware e a permissão de entrada" : ligado ? btEstadoTxt() : "Ligue para usar teclado, mouse ou controle", q.x, sy,
-                    { role: "caption", color: T.textDim, bg: q.bg, w: q.w,
-                      lines: 1, id: "btsb" });
-        }
-    });
-
-    var alvo = btPref("bt_dev", "");
-    var rows = [];
-    rows.push({ label: "Entrada HID", sub: "teclado, mouse e gamepad",
-                right: !HAS_HID ? "--" : ligado ? "Ligada" : "Desligada",
-                rightColor: ligado ? T.ok : T.textDim, disabled: !HAS_HID, a: "toggle" });
-    rows.push({ label: "Fones de ouvido", icon: "speaker",
-                sub: HAS_FONES ? "áudio Bluetooth Classic" : "A2DP indisponível",
-                right: HAS_FONES ? "A2DP" : "?", a: "fones" });
+    if (c.entered) UI.resetScroll("btlist");
+    if (c.entered || A.every(2000, "btpares")) recarregaPares();
+    if (HAS_FONES && (c.entered || A.every(600, "btfone"))) audioBt = System.btAudio("state");
+    var ligado = HAS_HID && btLigado(), st = {};
+    if (HAS_HID) try { st = BT.state() || {}; } catch (e) {}
+    var h = btWide ? 154 : Math.min(90, Math.floor((btBox.h - btCap - 60) / 2));
+    var grid = { x: btBox.x, y: btBox.y + (btWide ? 6 : 0), w: btBox.w, h: btWide ? h : 2 * h + 6 };
+    var n = btWide ? 2 : 1, lines = btWide ? 1 : 2;
+    var hid = btCard(c, A.layout.cell(grid, n, lines, 0, 6), false, ligado, st);
+    var fone = btCard(c, A.layout.cell(grid, n, lines, 1, 6), true, ligado, audioBt || {});
     if (HAS_HID) {
-        rows.push({ label: "Adicionar HID", sub: "teclado, mouse ou gamepad BLE",
-                    right: "+", a: "add" });
-        rows.push({ label: "Pareados", k: "secao" });
+        var rows = [], alvo = btPref("bt_dev", "");
+        for (var i = 0; i < BT_PARES.length; i++) {
+            var p = BT_PARES[i], at = st.phase === "ready" && st.addr === p.addr;
+            rows.push({ label: p.name || p.addr, sub: kindName(p.kind),
+                        right: at ? "Conectado" : alvo === p.addr ? "Preferido" : "Detalhes",
+                        rightColor: at ? T.ok : T.textDim });
+        }
+        var j = btDevices("btlist", grid.y + grid.h + (btWide ? 14 : 6),
+                          btWide ? "Dispositivos de entrada pareados" : "Entradas pareadas", rows,
+                          "Nenhum dispositivo pareado", btWide ? "Toque em Adicionar HID para buscar dispositivos próximos." : "");
+        if (j >= 0) detailDev(BT_PARES[j]);
     }
-    var i;
-    if (HAS_HID && !BT_PARES.length) {
-        rows.push({ label: "Nenhum HID pareado",
-                    sub: "use Adicionar HID", disabled: true });
-    }
-    for (i = 0; i < BT_PARES.length; i++) {
-        var p = BT_PARES[i];
-        var at = st && st.addr === p.addr;
-        rows.push({
-            label: p.name || p.addr,
-            sub: kindName(p.kind) + (at ? " · conectado" : ""),
-            right: at ? "ativo" : "",
-            rightColor: at ? T.ok : T.textDim,
-            a: "dev", arg: i
-        });
-    }
-    if (HAS_HID && alvo && !st) rows.push({ label: "Salvo: " + alvo, sub: "escolhido no pareamento",
-                          disabled: true });
-
-    var j = A.list.view("btlist", LX, TOP + 76, LW, BOT - TOP - 80, rows, { row: 40 });
-    if (j < 0) return;
-    var r = rows[j];
-    if (!r || !r.a) return;
-    if (r.a === "toggle" && HAS_HID) {
+    if (hid === "toggle") {
         btSet("bt_on", !ligado);
-        if (ligado && st) BT.disconnect();
+        if (ligado && st.phase === "ready") BT.disconnect();
         UI.invalidate();
-    } else if (r.a === "add") {
+    } else if (hid === "add") {
         parear("");
-    } else if (r.a === "fones") {
+    } else if (fone) {
         if (HAS_FONES) return "fones";
         UI.alert("Áudio Bluetooth", "Fones A2DP precisam de Bluetooth Classic. " +
                  (info().board === "guition-s31" ? "Use o firmware de áudio da Guition S31." :
                   "Esta versão do sistema não oferece essa saída."));
-    } else if (r.a === "dev") {
-        detailDev(BT_PARES[r.arg]);
     }
 }
 
@@ -1357,35 +1422,60 @@ function scrFones(c) {
         audioBt = novo;
         if (c.entered) UI.resetScroll("fones");
     }
-    var s = audioBt, rows = [], nome = s.name || s.addr;
+    var s = audioBt, rows = [];
+    var ready = s.phase === "ready";
     var espera = s.phase === "scanning" || s.phase === "connecting" || s.phase === "disconnecting";
-    if (s.phase === "ready") {
-        rows.push({ label: nome, sub: "Saída de áudio ativa", right: "A2DP", rightColor: T.ok });
-        rows.push({ label: "Testar som", icon: "speaker", sub: "Confira o volume do fone", a: "test" });
-        rows.push({ label: "Desconectar", a: "disconnect" });
-    } else if (espera) {
-        rows.push({ label: s.phase === "scanning" ? "Procurando fones..." :
-                    s.phase === "connecting" ? "Conectando..." : "Desconectando...",
-                    sub: nome || "Deixe o fone em modo de pareamento", disabled: true });
-    } else {
-        rows.push({ label: "Procurar fones", icon: "search", sub: "Ative o pareamento no fone", a: "scan" });
-        rows.push({ label: "Fones pareados", icon: "bluetooth", a: "paired" });
-        if (s.err) rows.push({ label: s.err, sub: "Tente novamente", disabled: true });
-        if (buscouFone && !s.peers.length)
-            rows.push({ label: listaSalva ? "Nenhum fone salvo" : "Nenhum fone encontrado", disabled: true });
-        for (var i = 0; i < s.peers.length; i++) {
-            var p = s.peers[i];
-            rows.push({ label: p.name || p.addr, sub: p.name ? p.addr : "Bluetooth Classic",
-                        right: "Conectar", a: "connect", addr: p.addr });
-            if (listaSalva) rows.push({ label: "Esquecer", sub: p.addr, a: "forget", addr: p.addr });
-        }
+    var x = btBox.x, y = btBox.y + (btWide ? 6 : 0), w = btBox.w;
+    var h = btWide ? 78 : 62;
+    var title = ready || espera ? btStatus(s, true, true) : "Áudio Bluetooth";
+    var hint = ready ? "Confira o volume antes de testar o som" :
+               espera && s.phase !== "scanning" ? s.name || s.addr :
+               "Ative o modo de pareamento no fone";
+    UI.card(x, y, w, h, { stroke: true, radius: 11 });
+    var tx = x + btPad;
+    if (btWide) {
+        if (c.full) btIcon(tx + Math.floor(btIconW / 2), y + h / 2, true);
+        tx += btIconW + 4;
     }
-    var j = A.list.view("fones", LX, TOP, LW, BOT - TOP, rows, { row: 44 });
+    var tw = x + w - btPad - tx;
+    var ty = y + Math.floor((h - btBody - btCap - 4) / 2);
+    UI.text(title, tx, ty, { role: "body", w: tw, color: ready ? T.ok : T.text });
+    UI.text(hint, tx, ty + btBody + 4, { role: "caption", color: T.textDim, w: tw });
+    UI.cardEnd();
+
+    y += h + (btWide ? 12 : 6);
+    var bh = btWide ? 40 : 38, gap = 6, bw = Math.floor((w - gap) / 2);
+    var role = btWide ? "body" : "caption";
+    if (A.style.button(ready ? "Testar som" : "Procurar fones", x, y, bw, bh,
+                       { role: role, disabled: espera })) {
+        if (ready) testTone();
+        else audioCmd("scan");
+        return;
+    }
+    if (A.style.button(ready ? "Desconectar" : btWide ? "Fones pareados" : "Pareados", x + w - bw, y, bw, bh,
+                       { variant: "secondary", role: role, disabled: espera })) {
+        audioCmd(ready ? "disconnect" : "paired");
+        return;
+    }
+    if (ready || espera) return;
+
+    for (var i = 0; buscouFone && i < s.peers.length; i++) {
+        var p = s.peers[i];
+        rows.push({ label: p.name || p.addr, sub: p.name ? p.addr : "Bluetooth Classic",
+                    right: listaSalva ? "Opções" : "Conectar", rightColor: T.accent, addr: p.addr });
+    }
+    var empty = !buscouFone ? "Inicie a busca por fones" :
+                listaSalva ? "Nenhum fone salvo" : "Nenhum fone encontrado";
+    if (s.err) rows.unshift({ label: s.err, sub: "Tente novamente", enabled: false });
+    var j = btDevices("fones", y + bh + (btWide ? 16 : 10),
+                      listaSalva ? "Fones salvos" : "Dispositivos próximos", rows, empty,
+                      btWide && buscouFone ? "Toque em Procurar fones para buscar novamente." : "");
     var r = rows[j];
-    if (!r || !r.a) return;
-    if (r.a === "test") { testTone(); return; }
-    if (r.a === "forget" && !UI.confirm("Esquecer fone?", r.addr, { yes: "Remover", danger: true })) return;
-    audioCmd(r.a, r.addr);
+    if (!r || !r.addr) return;
+    var op = listaSalva ? A.form.pick(r.label, ["Conectar", "Esquecer"]) : 0;
+    if (op === 0) audioCmd("connect", r.addr);
+    if (op === 1 && UI.confirm("Esquecer fone?", r.addr, { yes: "Remover", danger: true }))
+        audioCmd("forget", r.addr);
 }
 
 // ---- laco principal (A.run e dono do UI.begin/UI.end) ----------------------

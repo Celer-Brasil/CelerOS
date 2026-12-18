@@ -4663,8 +4663,8 @@ function holdFrames(x, y, n) {
         env.UI.alert = function(t, m) { alerts.push(t + ': ' + m); return true; };
         // "Bluetooth" vem depois de Wi-Fi
         env.__harness.tap(120, 102);
-        // lista comeca em TOP+76, linha de 40: "Fones de ouvido" e a 2a
-        env.__harness.tap(120, 174);
+        // Em retrato o cartao de audio fica abaixo do cartao HID.
+        env.__harness.tap(120, 204);
         env.__harness.tap(20, 20);
     });
     check('roda sem erro', r.err === null, r.err || '');
@@ -4678,21 +4678,73 @@ function holdFrames(x, y, n) {
 })();
 
 (function() {
+    console.log('Settings (Bluetooth: painel em paisagem):');
+    var buttons = {}, viewport, protectedTap = true;
+    var r = runApp('data/apps/Settings/main.js', function(env) {
+        var H = env.__harness, ui = env.UI, btn = ui.button, list = ui.list;
+        var info = env.System.getInfo();
+        info.screenW = 1024; info.screenH = 600;
+        env.System.getInfo = function() { return info; };
+        H.btReset();
+        H.btSetBonded([
+            { addr: 'AA:BB:CC:DD:EE:01', name: 'Teclado', kind: 'kbd' },
+            { addr: 'AA:BB:CC:DD:EE:02', name: 'Mouse', kind: 'mouse' },
+            { addr: 'AA:BB:CC:DD:EE:03', name: 'Controle', kind: 'pad' }
+        ]);
+        ui.button = function(label, x, y, w, h) {
+            buttons[label] = { x: x, y: y, w: w, h: h };
+            return btn.apply(ui, arguments);
+        };
+        ui.list = function(id, x, y, w, h, rows, opts) {
+            if (id === 'btlist') viewport = { y: y, h: h, n: rows.length, row: opts.rowH };
+            return list.apply(ui, arguments);
+        };
+        var setting = env.System.setting;
+        env.System.setting = function(key, value) {
+            if (key === 'bt_on' && value !== undefined) protectedTap = false;
+            return setting.apply(env.System, arguments);
+        };
+        H.tap(90, 86);             // Bluetooth na segunda coluna
+        H.tap(125, 134);           // borda esquerda do painel de fones
+        H.swipe(90, 298, 90, 170);
+        H.tap(180, 175);           // o botao de fones continua no lugar
+    });
+    var a = buttons['Adicionar HID'], b = buttons['Gerenciar fones'];
+    check('acoes alinhadas, com margens simetricas', !r.err && a && b &&
+          a.y === b.y && a.h === b.h && a.x + a.w < b.x && 240 - b.x - b.w === a.x, r.err || JSON.stringify(buttons));
+    check('apenas os dispositivos rolam e o ultimo fica acessivel',
+          a && viewport && viewport.n === 3 && viewport.h % viewport.row === 0 &&
+          viewport.y > a.y + a.h && viewport.y + viewport.h < 320 &&
+          joinLog(r.log).indexOf('Controle') >= 0, JSON.stringify(viewport));
+    check('toque no painel de fones nao desliga HID e a navegacao funciona apos rolar',
+          protectedTap && buttons['Procurar fones'], r.err || joinLog(r.log));
+})();
+
+(function() {
     console.log('Settings (Bluetooth: audio independente do HID):');
+    var savedRows;
     var r = runApp('data/apps/Settings/main.js', function(env) {
         env.BT = undefined;
         env.__harness.audioBt.found = [{ name: 'Fone de teste', addr: 'AA:BB:CC:DD:EE:09' }];
+        var list = env.UI.list;
+        env.UI.list = function(id, x, y, w, h, rows) {
+            if (id === 'fones' && rows[0].right === 'Opções') savedRows = rows.length;
+            return list.apply(env.UI, arguments);
+        };
         var tap = env.__harness.tap;
-        tap(120, 102); tap(120, 180);  // Bluetooth e Fones
-        tap(120, 70); tap(120, 158);   // buscar e conectar
-        tap(120, 114); tap(120, 158);  // testar e desconectar
-        tap(120, 114);                 // pareados
+        tap(120, 102); tap(120, 204);  // Bluetooth e Fones
+        tap(60, 130); tap(120, 194);   // buscar e conectar
+        tap(60, 130); tap(180, 130);   // testar e desconectar
+        tap(180, 130); tap(120, 194);  // pareados e opcoes
+        tap(20, 20);                   // cancelar sem alterar o pareamento
     });
     var j = joinLog(r.log);
     check('menu acessivel sem HID', !r.err && j.indexOf('Procurar fones') >= 0, r.err || j);
     check('teste de som e retorno ao falante', j.indexOf('Fone de teste') >= 0 &&
           j.indexOf('[tone] 3 notas') >= 0 && r.env.__harness.audioBt.phase === 'idle', j);
     check('desconectar preserva o pareamento', r.env.__harness.audioBt.bonds.length === 1, j);
+    check('fone salvo ocupa uma linha e permite cancelar', savedRows === 1 &&
+          j.indexOf('Esquecer') >= 0 && r.env.__harness.audioBt.phase === 'idle', j);
 })();
 
 (function() {
@@ -4712,7 +4764,7 @@ function holdFrames(x, y, n) {
         ]);
         env.__harness.btSetState({ phase: 'idle' });
         env.__harness.tap(120, 102);
-        env.__harness.tap(120, 214);          // "Adicionar HID" (3a linha)
+        env.__harness.tap(120, 112);          // "Adicionar HID" no primeiro cartao
         env.__harness.tap(120, 66);           // 1o item do picker
         env.__harness.tap(20, 20);            // volta
     });

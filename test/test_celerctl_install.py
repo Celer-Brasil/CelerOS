@@ -10,6 +10,7 @@ atualizado) e o formato dos shims.
 """
 
 import io
+import ntpath
 import os
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +61,15 @@ class ShimContentTest(unittest.TestCase):
         self.assertIn("PYTHONUTF8", I.ps1_shim("py", "s.py"))
 
 
-class PythonChoiceTest(unittest.TestCase):
+class WindowsTest(unittest.TestCase):
+    """Simula so o os do instalador. Path e tempfile continuam no host."""
+
+    def setUp(self):
+        fake = SimpleNamespace(name="nt", path=ntpath, pathsep=";", environ=os.environ)
+        self.enterContext(patch.object(I, "os", fake))
+
+
+class PythonChoiceTest(WindowsTest):
     def test_env_do_idf_e_instavel(self):
         for p in (r"C:\Users\x\.espressif\python_env\idf6.1_py3.14_env\Scripts\python.exe",
                   r"/home/x/esp/idf/python_env/idf6.1_py3.14_env/bin/python",
@@ -104,7 +114,7 @@ class PythonChoiceTest(unittest.TestCase):
             self.assertEqual(I.python_exe(), r"C:\Python314\python.exe")
 
 
-class PathTest(unittest.TestCase):
+class PathTest(WindowsTest):
     def test_entradas_ignora_vazio(self):
         self.assertEqual(I.path_entries("a;;b;"), ["a", "b"])
         self.assertEqual(I.path_entries(""), [])
@@ -116,6 +126,8 @@ class PathTest(unittest.TestCase):
         self.assertTrue(I.has_entry(ents, "C:\\Foo\\bin\\"))
         self.assertFalse(I.has_entry(ents, "C:\\outra"))
 
+
+class HostPathTest(unittest.TestCase):
     def test_bin_dir_por_sistema(self):
         if os.name == "nt":
             self.assertEqual(I.bin_dir().name, "bin")
@@ -124,7 +136,7 @@ class PathTest(unittest.TestCase):
             self.assertEqual(I.bin_dir().name, "bin")
 
 
-class InstallTest(unittest.TestCase):
+class InstallTest(WindowsTest):
     """Instalacao completa numa pasta temporaria (nada toca o PATH real)."""
 
     def test_instala_e_desinstala(self):
@@ -164,7 +176,7 @@ class InstallTest(unittest.TestCase):
                 self.assertFalse(mudou, "a segunda instalacao nao muda o PATH")
 
 
-class SessionTest(unittest.TestCase):
+class SessionTest(WindowsTest):
     """O aviso que faltou na primeira instalacao: PATH gravado, mas o terminal
     atual nao o enxerga (o Windows nao propaga para processos ja abertos)."""
 

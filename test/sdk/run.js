@@ -54,9 +54,6 @@ function check(name, ok, detail) {
     console.log('SDK native:');
     var { execSync } = require('child_process');
     var { runLint } = require('../../tools/app_lint/lint.js');
-    var hasToolchain = fs.readdirSync(path.join(process.env.HOME || '', '.espressif', 'tools'))
-        .some(function (d) { return d.indexOf('xtensa-esp') === 0; })
-        && !!process.env.PATH;
     var tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'celer-sdk-nat-'));
     var appDir = path.join(tmp, 'Nativo');
     execSync('node tools/sdk/celer.js new Nativo --native --dir ' + JSON.stringify(tmp), { cwd: ROOT });

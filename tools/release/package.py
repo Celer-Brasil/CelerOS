@@ -28,21 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # repo
 
-# CSV por placa (mesma tabela do tools/flash_data.sh)
-PART_CSV = {
-    "smartdisplay": "partitions_16MB.csv",
-    "spotpear-dog": "partitions_16MB.csv",
-    "cyd": "partitions_4MB.csv",
-    "waveshare-watch": "partitions_32MB.csv",
-}
-
-# apelido "de vitrine" no pacote (o nome interno do build se mantem)
-BOARD_LABEL = {
-    "smartdisplay": "smartdisplay",
-    "cyd": "cyd",
-    "spotpear-dog": "spotpear-dog",
-    "waveshare-watch": "waveshare-watch",
-}
+BOARDS = json.loads((ROOT / "boards" / "boards.json").read_text(encoding="utf-8"))["boards"]
 
 
 def die(msg: str) -> None:
@@ -60,7 +46,7 @@ def repo_version() -> str:
 
 def littlefs_partition(board: str) -> tuple[str, str]:
     """(offset, size) da particao littlefs no CSV da placa."""
-    csv_path = ROOT / PART_CSV[board]
+    csv_path = ROOT / BOARDS[board]["partitions"]
     with open(csv_path, newline="", encoding="utf-8") as f:
         for row in csv.reader(line for line in f if not line.lstrip().startswith("#")):
             cells = [c.strip() for c in row]
@@ -74,10 +60,12 @@ def build_data_image(board: str, out: Path) -> None:
     size = littlefs_partition(board)[1]
     stage = Path(tempfile.mkdtemp(prefix="celeros-data-"))
     try:
-        shutil.copytree(ROOT / "data", stage, dirs_exist_ok=True)
+        shutil.copytree(ROOT / "data", stage, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".dev", "test.js"))
         overlay = ROOT / "boards" / board / "data"
         if overlay.is_dir():
-            shutil.copytree(overlay, stage, dirs_exist_ok=True)
+            shutil.copytree(overlay, stage, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".dev", "test.js"))
             print(f"  overlay: boards/{board}/data somado")
         # Exclusao da placa: boards/<board>/data-exclude.txt, mesma receita do
         # flash_data.sh (um caminho relativo a data/ por linha, # comenta).
@@ -99,6 +87,9 @@ def build_data_image(board: str, out: Path) -> None:
                 else:
                     alvo.unlink()
                 print(f"  excluido: {rel}")
+        # Mesma minificacao da bancada. Sem ela a particao da CYD transborda.
+        subprocess.run(["node", str(ROOT / "tools/sdk/lib/minify_apps.js"), str(stage)],
+                       check=True)
         mklfs = ROOT / "tools" / "bin" / "mklittlefs.bin"
         if not mklfs.is_file():
             die(f"mklittlefs nao encontrado: {mklfs}")
@@ -150,7 +141,7 @@ Como gravar (CelerOS Flasher)
 Como gravar (manual, esptool)
 -----------------------------
 pip install esptool
-esptool.py --chip {target} -p PORTA -b 460800 \\
+esptool --chip {target}{stub_arg} -p PORTA -b 460800 \\
     --before default-reset --after hard-reset write-flash \\
     {esptool_args}
 
@@ -163,7 +154,7 @@ Apos gravar
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="empacota o release de uma placa")
-    ap.add_argument("--board", required=True, choices=sorted(PART_CSV))
+    ap.add_argument("--board", required=True, choices=sorted(BOARDS))
     ap.add_argument("--build-dir", default=None,
                     help="default: build-<board>")
     ap.add_argument("--version", default=None, help="default: lida do CMakeLists.txt")
@@ -178,9 +169,12 @@ def main() -> None:
         die(f"{args_json} nao existe — build a placa antes de empacotar")
 
     fa = json.loads(args_json.read_text(encoding="utf-8"))
+    extra = fa["extra_esptool_args"]
+    target = extra["chip"]
+    if target != BOARDS[board]["target"]:
+        die(f"chip {target} incompativel com {board}")
     fs = fa.get("flash_settings", {})
-    label = BOARD_LABEL.get(board, board)
-    pkg = Path(args.out) / f"CelerOS_{version}_{label}"
+    pkg = Path(args.out) / f"CelerOS_{version}_{board}"
     if pkg.exists():
         shutil.rmtree(pkg)
     (pkg / "firmware").mkdir(parents=True)
@@ -204,11 +198,10 @@ def main() -> None:
     files.append({"file": "firmware/data.img", "offset": data_off})
     print(f"  data.img @ {data_off}")
 
-    target = {"esp32s3": "esp32s3", "esp32": "esp32"} \
-        .get(fa.get("extra_esptool_args", {}).get("chip", ""), "auto")
     manifest = {
         "board": board,
         "target": target,
+        "stub": extra.get("stub", True),
         "version": version,
         "flash": {"mode": fs.get("flash_mode", "dio"),
                   "size": fs.get("flash_size", "keep"),
@@ -225,6 +218,7 @@ def main() -> None:
         [f"{f['offset']} {f['file']}" for f in files])
     (pkg / "README.txt").write_text(
         README_PT.format(version=version, board=board, target=target,
+                         stub_arg="" if manifest["stub"] else " --no-stub",
                          esptool_args=esptool_args),
         encoding="utf-8")
 

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import serial.tools.list_ports
 
-HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
 
 def find_boards() -> list[dict]:
@@ -90,19 +90,20 @@ def esptool_mode(argv_tail: list[str]) -> int:
 
 
 def flash(board: dict, port: str, erase: bool) -> None:
-    f = board["flash"]
     common = ["--chip", board.get("target") or "auto",
               "-p", port, "-b", "460800",
-              "--before", "default_reset", "--after", "hard_reset"]
+              "--before", "default-reset", "--after", "hard-reset"]
+    if not board.get("stub", True):
+        common.append("--no-stub")
     if erase:
         print("\napagando o chip inteiro (isso demora um pouco)...")
-        run_esptool(common + ["erase_flash"])
+        run_esptool(common + ["erase-flash"])
     files = [board["_dir"] / entry["file"] for entry in board["files"]]
     offsets = [entry["offset"] for entry in board["files"]]
     print(f"\ngravando {len(files)} imagens ({sum(p.stat().st_size for p in files) // 1024} KB)...")
     # mode/size/freq ficam nos headers das proprias imagens (build da placa):
     # nao reescrevemos aqui — evita as variacoes de CLI (v4 underscore, v5 dash)
-    run_esptool(common + ["write_flash"]
+    run_esptool(common + ["write-flash"]
                 + [arg for pair in zip(offsets, files) for arg in pair])
 
 

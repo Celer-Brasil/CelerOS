@@ -114,6 +114,14 @@ public:
     /// painel le a PSRAM, nao a cache.
     void directFbFlush(int32_t y, int32_t h) { (void)y; (void)h; }
 
+    /// Operacoes opcionais no RGB565 do LGFX. false mantem o caminho por CPU.
+    static bool fill565(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, uint32_t) {
+        return false;
+    }
+    static bool blit565(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
+                        const lgfx::pixelcopy_t*) { return false; }
+    static bool drawJpeg(lgfx::LGFXBase*, const char*, int, int) { return false; }
+
     virtual void setTouch(uint16_t* calData) { (void)calData; }
     virtual void calibrateTouch(uint16_t* calData, uint32_t color, uint32_t bg, uint8_t size) {
         (void)calData; (void)color; (void)bg; (void)size;

@@ -2,6 +2,8 @@
 #define CELER_BOARDS_BOARD_H
 
 #include <stddef.h>
+#include <sdmmc_cmd.h>
+#include <esp_vfs_fat.h>
 #include <stdint.h>
 #include <time.h>  // struct tm dos hooks readRtc/writeRtc
 #include "../Display/Display.h"
@@ -22,6 +24,8 @@ struct SdConfig {
     // Host SPI do slot (-1 = SPI2, o classico das placas RGB). Placas cujo
     // display toma o SPI2 (ex.: QSPI do watch) apontam o SPI3 aqui.
     int spiHost = -1;
+    // Slot nativo: a placa escolhe host e pinos. O FS mantem a politica de formato.
+    esp_err_t (*mountNative)(int khz, const esp_vfs_fat_mount_config_t*, sdmmc_card_t**) = nullptr;
 };
 
 // LED RGB de status (PWM). r < 0 = placa sem LED.
@@ -159,7 +163,7 @@ struct BoardProfile {
     // Audio com codec I2C (ES8311 do watch): wake/sleep em volta do tom
     // (o codec dorme de verdade entre beeps) + PA do amp.
     int audioPaPin = -1;
-    bool (*audioCodecWake)() = nullptr;
+    bool (*audioCodecWake)(uint32_t sampleRate) = nullptr;
     void (*audioCodecSleep)() = nullptr;
     // Codec de CAPTURA (ES7210 do watch: o mic dual; o ES8311 e so DAC).
     // Wake em volta de cada gravacao/micLevel — a mesma disciplina do
@@ -216,6 +220,9 @@ struct BoardProfile {
     // ali corrompe a PSRAM (onde vive o heap do runtime JS); os pinos da UART0
     // (43/44 no S3, 1/3 no ESP32) matam o console/celerctl. Bit n = GPIO n.
     uint64_t gpioDeniedMask = 0;
+    // Endereco IPv4 em ordem de rede. Zero ao perder o link ou o DHCP.
+    void (*startEthernet)(void (*onAddress)(uint32_t)) = nullptr;
+    int (*rs485)(int, char**, void (*)(void*, const char*, ...), void*) = nullptr;
 };
 
 // Display concreto da placa (BoardDisplay, de Boards/<placa>/BoardDisplay.h).

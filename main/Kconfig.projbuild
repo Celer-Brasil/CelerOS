@@ -46,7 +46,7 @@ config CELEROS_USB_MSC
 
 config CELEROS_LINK_ON_USJ
     bool "SerialLink (celerctl) pela USB-Serial/JTAG nativa"
-    depends on IDF_TARGET_ESP32S3 && !CELEROS_USB_NATIVE
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED && !CELEROS_USB_NATIVE
     default n
     help
       Faz o canal console/celerctl (SerialLink) falar na porta
@@ -136,10 +136,18 @@ config CELEROS_MIC
     help
       Canal RX I2S1 de captura (BoardIO micLevel/gravacao), o objeto Mic
       (API 19, permission "mic") e o lock de canal compartilhado com o wake
-      word. So existe hardware no cao (MEMS INMP441) e no watch (ES7210),
+      word. Hardware no cao (MEMS INMP441), watch e Guition (ES8389),
       que ligam esta opcao nos sdkconfig.defaults. Desligado, o objeto Mic
       nao existe (typeof Mic === "undefined", apps testam) e System.micLevel
       devolve -1. O CELEROS_WAKE_WORD depende deste canal.
+
+config CELEROS_MIC_DMA_PSRAM
+    bool "Buffers DMA do microfone na PSRAM"
+    depends on CELEROS_MIC && SPIRAM && SOC_PSRAM_DMA_CAPABLE
+    default n
+    help
+      Reserva a SRAM para o controlador BLE e descritores de DMA. O IDF
+      sincroniza o cache dos buffers RX durante a leitura do canal.
 
 config CELEROS_APP_TASK
     bool "Apps JS em task propria (experimental, F3)"
@@ -377,9 +385,19 @@ config CELEROS_BLUETOOTH
       Desligado, o objeto global CelerLink nao existe (apps testam
       typeof CelerLink).
 
+config CELEROS_A2DP
+    bool "Saida de audio Bluetooth Classic (A2DP Source)"
+    depends on CELEROS_AUDIO && BT_BLUEDROID_ENABLED && BT_A2DP_ENABLE && !BT_A2DP_USE_EXTERNAL_CODEC
+    depends on BT_BLE_42_FEATURES_SUPPORTED && BT_GATTC_ENABLE
+    depends on BTDM_CTRL_MODE_BTDM && SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    default n
+    help
+      Bluedroid dual-mode para fones SBC e entrada HID BLE.
+      Substitui NimBLE neste perfil, sem Celer Link ou malha.
+
 config CELEROS_BLE_HID
     bool "Gamepad Bluetooth LE HID (host HOGP cru)"
-    depends on CELEROS_BLUETOOTH
+    depends on CELEROS_BLUETOOTH || CELEROS_A2DP
     default n
     help
       API BT.* dos apps JS (API 57, permission "input"): o firmware faz

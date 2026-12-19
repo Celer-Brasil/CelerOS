@@ -250,6 +250,7 @@ public:
     static duk_ret_t js_cancelTimer(duk_context *ctx);
     static duk_ret_t js_unreadNotifications(duk_context *ctx);  // API 15
     static duk_ret_t js_playTone(duk_context *ctx);   // sequencia de notas
+    static duk_ret_t js_btAudio(duk_context *ctx);    // A2DP Source (API 63)
     static duk_ret_t js_playWav(duk_context *ctx);   // arquivo WAV (API 13)
     static duk_ret_t js_playMusic(duk_context *ctx);   // chiptune N trilhas (API 25)
     static duk_ret_t js_musicStop(duk_context *ctx);   // corta a musica (API 25)

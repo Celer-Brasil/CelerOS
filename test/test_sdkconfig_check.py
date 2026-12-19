@@ -81,6 +81,21 @@ class CheckTest(unittest.TestCase):
         finally:
             t.close()
 
+    def test_perfil_audio_explicito(self):
+        t = Tree(board_defaults="CONFIG_BT_NIMBLE_ENABLED=y\nCONFIG_BT_NIMBLE_MAX_CONNECTIONS=2\n",
+                 generated="CONFIG_A=y\n# CONFIG_BT_NIMBLE_ENABLED is not set\nCONFIG_CELEROS_A2DP=y\n")
+        self.addCleanup(t.close)
+        audio = t.root / "boards/cyd/sdkconfig.audio"
+        audio.write_text("CONFIG_BT_NIMBLE_ENABLED=n\nCONFIG_CELEROS_A2DP=y\n")
+        self.assertTrue(self.run_check(t)[1])  # so existir o arquivo nao basta
+        with (t.build / "CMakeCache.txt").open("a") as f:
+            f.write("SDKCONFIG_DEFAULTS:UNINITIALIZED=sdkconfig.defaults;boards/cyd/sdkconfig.audio\n")
+        _, diffs, _, _, dead = self.run_check(t)
+        self.assertEqual((diffs, dead), ([], []))
+        with audio.open("a") as f:
+            f.write("CONFIG_NOVA=y\n")
+        self.assertEqual(self.run_check(t)[4], ["CONFIG_NOVA"])
+
     def test_chave_morta_da_placa(self):
         # escrito no defaults DA PLACA, inexistente no kconfig gerado
         t = Tree(board_defaults='CONFIG_CELEROS_SDKCONFIG_BOARD="cyd"\n'

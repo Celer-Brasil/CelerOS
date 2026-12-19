@@ -265,6 +265,7 @@ static const char* shellVarLookup(void* ctx, const char* name) {
 
 int cmdHelp(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     (void) argc; (void) argv;
+    if (Board::profile().rs485) print(ctx, "rs485 <baud> [hex]   UART 8N1, recebe por 250 ms\r\n");
     print(ctx,
         "CelerOS shell " CELEROS_VERSION "\r\n"
         "arquivos:\r\n"
@@ -285,7 +286,7 @@ int cmdHelp(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         "  xxd <arq> [n]           dump hexadecimal (default 1024 bytes)\r\n"
         "  md5sum <arq...>         md5 do arquivo lido agora no device\r\n"
         "  df                      espaco em /local e /sd\r\n"
-        "  sd [format]             cartao SD; format = formata em FAT32 (APAGA)\r\n"
+        "  sd [mount|apps|format]  cartao SD; format = formata em FAT32 (APAGA)\r\n"
         "sistema:\r\n"
         "  free / ps / top [ms] / uptime / date / uname / info / reboot\r\n"
 #if CONFIG_CELEROS_BLUETOOTH
@@ -516,10 +517,17 @@ int cmdDf(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     return 0;
 }
 
-// sd [format] — estado do cartao e formatacao explicita em FAT32.
+// sd [mount|apps|format] — estado do cartao e formatacao explicita em FAT32.
 // O mount normal NUNCA formata (cartao do usuario pode ter dados no PC:
 // exFAT le de la), entao o formato existe so como comando explicito.
 int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
+    if (argc == 2 && strcmp(argv[1], "mount") == 0 && !FileSystem::sdMounted()) {
+        if (!FileSystem::mountSD()) {
+            print(ctx, "SD: falha na montagem, sem formatar. Verifique o cartao.\r\n");
+            return 1;
+        }
+        LauncherUI::requestRescan();
+    }
     if (argc >= 2 && strcmp(argv[1], "format") == 0) {
         if (!FileSystem::formatSD()) {
             print(ctx, "SD: nao gravou o pedido de formato\r\n");
@@ -544,8 +552,7 @@ int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         return 1;
     }
     if (!FileSystem::sdMounted()) {
-        print(ctx, "SD: nao montado. Cartao exFAT/virgem formata com `sd format`"
-                   " (APAGA TUDO); cartao ausente = contato/cartao\r\n");
+        print(ctx, "SD: nao montado. Insira o cartao e use `sd mount`.\r\n");
         return 1;
     }
     uint64_t total = FileSystem::getTotalSpace("/sd");
@@ -555,6 +562,12 @@ int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
           humanSize(total - used).c_str(),
           FileSystem::exists("/sd/apps") ? "/sd/apps ok" : "sem /sd/apps");
     return 0;
+}
+
+int cmdRs485(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
+    if (auto run = Board::profile().rs485) return run(argc, argv, print, ctx);
+    print(ctx, "RS485 indisponivel nesta placa.\r\n");
+    return 1;
 }
 
 // Diagnostico da bateria/charger (hook chargeDebug do perfil da placa) +
@@ -2478,6 +2491,7 @@ int cmdUsb(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
 const ShellCmd kCommands[] = {
     {"help", cmdHelp},   {"ls", cmdLs},     {"cat", cmdCat},       {"rm", cmdRm},
     {"mv", cmdMv},       {"mkdir", cmdMkdir}, {"df", cmdDf},      {"free", cmdFree},   {"bat", cmdBat},
+    {"rs485", cmdRs485},
     {"sd", cmdSd},
     {"ps", cmdPs},       {"uptime", cmdUptime}, {"info", cmdInfo}, {"reboot", cmdReboot},
     {"top", cmdTop},

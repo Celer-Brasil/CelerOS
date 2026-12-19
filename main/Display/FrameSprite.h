@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include "Display.h"
+#include "BoardDisplay.h"
 #include "DirtyRects.h"
 
 /**
@@ -155,12 +156,14 @@ private:
         }
         void writeFillRectPreclipped(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h,
                                      uint32_t rawcolor) override {
-            lgfx::Panel_Sprite::writeFillRectPreclipped(x, y, w, h, rawcolor);
+            if (_rotation || !BoardDisplay::fill565(getBuffer(), _bitwidth, _panel_height, x, y, w, h, rawcolor))
+                lgfx::Panel_Sprite::writeFillRectPreclipped(x, y, w, h, rawcolor);
             add(x, y, x + w - 1, y + h - 1);
         }
         void writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h,
                         lgfx::pixelcopy_t* param, bool use_dma) override {
-            lgfx::Panel_Sprite::writeImage(x, y, w, h, param, use_dma);
+            if (_rotation || !BoardDisplay::blit565(getBuffer(), _bitwidth, _panel_height, x, y, w, h, param))
+                lgfx::Panel_Sprite::writeImage(x, y, w, h, param, use_dma);
             add(x, y, x + w - 1, y + h - 1);
         }
         void writeImageARGB(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h,

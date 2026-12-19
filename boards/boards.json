@@ -12,6 +12,16 @@
       "data_overlay": true,
       "data_exclude": false
     },
+    "guition-s31": {
+      "target": "esp32s31",
+      "flash_mb": 16,
+      "psram": "octal",
+      "partitions": "partitions_16MB.csv",
+      "ota_channel": "guition-s31",
+      "build_dir": "build-guition-s31",
+      "data_overlay": true,
+      "data_exclude": false
+    },
     "cyd": {
       "target": "esp32",
       "flash_mb": 4,

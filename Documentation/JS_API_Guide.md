@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 62
+### API Level: 63
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance
@@ -1216,7 +1216,7 @@ empty. Call it from your loop, like `keypadPoll` — ideally draining it until
 | `verified` | Boolean (API 11) — data channel open (`true` on a pairing-free link) |
 | `code` | 6-digit pairing code — **only** on the peripheral while `pairing`; never leaves the device |
 | `mtu` | negotiated ATT MTU (0 when disconnected); max payload = `mtu - 3` |
-| `rssi` | connection signal in dBm (0 when unavailable) |
+| `rssi` | connection signal in dBm (0 when unavailable). Calls within 250 ms reuse the same reading for that connection. |
 | `pending` | messages waiting for `poll()` |
 | `dropped` | messages dropped on a full queue since the app started |
 
@@ -2369,12 +2369,14 @@ this node. `null` when empty. Drain it in the app loop until it returns
 `null`.
 
 #### `CelerNet.send(to, message, [options])` → Boolean (API 27)
-**Unicast**: only the destination delivers the message (the flood still
-carries it across the area — relays do not open it for others). `to` is
-the destination id (`"9F2A"`) **or name** (`"Celer-Dog"`, first
-case-insensitive match; presence is sorted by signal, so duplicate names
-resolve to the strongest). A destination not in the presence table
-returns `false` — presence naturally comes and goes; the app decides.
+**Unicast** reaches the destination through intermediate relays. The
+destination delivers the message and stops forwarding it. This also
+applies to the gateway when the destination is its USB-connected PC.
+Set `to` to a node ID (`"9F2A"`) or name (`"Celer-Dog"`). Name lookup
+ignores case and chooses the strongest signal for duplicate names.
+An unknown name returns `false`. A valid ID can be used directly.
+The return value reports whether the queue accepted the entire message,
+including all requested copies. It does not confirm delivery.
 `options`: `{ttl: 4, urgent: false, copies: 2}` — `urgent` moves the
 handoff ahead of presence traffic, and `copies` (1–3) re-sends the
 message ~1.5 s later (redundancy in place of ACKs). A **single-packet**
@@ -4092,9 +4094,8 @@ queue for `Input.poll()`, so games and drivers are unaffected.
 toggle (the key grid hides when a physical keyboard is connected),
 pairing/status for a BLE keyboard and a mouse, pointer speed and a live
 mouse test. *Ajustes → Bluetooth* lists bonded devices with name/type,
-pairs new ones by scan, connects/forgets, and explains why **Bluetooth
-headphones do not work**: the ESP32-S3 radio has no Bluetooth Classic
-(A2DP) and no ISO/LE Audio, so there is no audio path at all.
+pairs new ones by scan and lets you disconnect or forget them.
+Headphone support depends on the firmware profile (see API 63).
 
 ### `celeros.hid` (dep)
 Decoder for HID keyboards and mice over HOGP, on top of the `BT.*` raw
@@ -4128,3 +4129,21 @@ if (dev) {
 the keyboard and vice versa. The Controle BT service follows
 `System.setting("bt_dev")` (chosen in Settings) and reconnects it; with no
 explicit choice it adopts a known bond.
+
+## 57. API level 63 — Bluetooth audio
+
+#### System.btAudio(op, addr) (API 63)
+
+Requires `system` and the Guition S31 audio profile. Check
+`typeof System.btAudio === "function"`. The default NimBLE profile provides
+Celer Link and mesh. The Bluedroid profile provides A2DP Source and one BLE
+HID link. ESP32-S3 boards lack Classic Bluetooth.
+
+Use `scan` for a Classic inquiry or `paired` for saved addresses. Pass an
+address from that list as the optional second argument to `connect` or
+`forget`. Use `disconnect` to release the audio link. Poll `state` for
+`{ok, phase, addr, name, err, peers:[{addr,name}]}`. The command's `ok`
+indicates acceptance. Phases are `idle`, `scanning`, `connecting`, `ready`,
+`disconnecting` and `error`. New playback starts on the headphones only
+in `ready` (stereo SBC, 44.1 kHz). A dropped link stops that playback.
+Calls, headset microphones and LE Audio are outside this profile.

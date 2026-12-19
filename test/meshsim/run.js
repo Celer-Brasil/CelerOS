@@ -625,6 +625,7 @@ scenario('No virtual: o PC na matilha pelo gateway', function() {
         check('membro lista o PC (hub)', has(res, 'W', '[sim] membros pc pc-AA01/FF01/hub=true'));
         check('envelope do membro chega ao PC', has(res, 'Gw', '[sim] pc recebeu oi pc de W'));
         check('mensagem crua tambem chega ao PC', has(res, 'Gw', '[sim] pc recebeu cru de W cru'));
+        check('gateway nao repete unicast do PC no ar', res.nodes.Gw.relayed === 0, res.nodes.Gw.relayed);
         check('nada para o PC vaza aos apps do gateway', !has(res, 'Gw', 'app do gw viu'));
         check('o PC fala com a matilha', has(res, 'Gw', '[sim] pcSend true') &&
               has(res, 'W', '[sim] poll oi do pc de pc-AA01/FF01'));
@@ -1172,6 +1173,32 @@ scenario('CelerNet: TTL, so-escuta, presenca que vai e volta, fila cheia', funct
 });
 
 // ---------------------------------------------------------------------------
+// A primeira copia ja chegou. Uma resposta curta nao deve esperar o proprio
+// destino repetir os 31 fragmentos que acabou de receber.
+scenario('CelerNet: unicast termina no destino e libera o radio para a resposta', function() {
+    var src = 'test/meshsim/fixtures/eco.js';
+    return sim.runMesh({
+        durationMs: 18000, seed: 14,
+        nodes: [
+            { name: 'Origem', id: 'A001', app: src, wire: function(env, sim) {
+                sim.at(4000, function(e) { e.CelerNet.send('Alvo', new Array(435).join('z'), { copies: 2 }); });
+            } },
+            { name: 'Alvo', id: 'A002', app: src, wire: function(env, sim) {
+                sim.at(9500, function(e) { e.CelerNet.send('Origem', 'ok', { copies: 1 }); });
+            } }
+        ],
+        links: [['Origem', 'Alvo', -45]]
+    }).then(function(res) {
+        noErr(res);
+        check('as duas copias viram uma entrega', count(res, 'Alvo', /^rx z{434} de Origem h1 uni/) === 1);
+        check('destino nao retransmite os 62 fragmentos', res.nodes.Alvo.relayed === 0, res.nodes.Alvo.relayed);
+        var tx = airTx(res, 'Alvo', /^ok$/)[0];
+        var rx = res.air.find(function(a) { return a.kind === 'rx' && a.to === 'Origem' && a.data === 'ok'; });
+        var ms = tx && rx && rx.t - tx.t;
+        check('resposta em um quadro mais jitter', ms >= 125 && ms < 155, ms + ' ms');
+    });
+});
+
 // Saturacao do relay: as duas pontas metralhando mensagens de 434 B fazem o
 // anel de repeticao do meio encher — a repeticao descartada tem que aparecer
 // CONTADA (relayDropped do status, como o Info.relayDropped do firmware), nao

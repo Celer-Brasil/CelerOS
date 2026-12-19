@@ -2,9 +2,9 @@
 // por no, node.js) num relogio virtual comum, com o ar modelado no nivel
 // que importa para os apps:
 //
-//   - flood com TTL/saltos e dedup por (origem, seq), como o CelerNet v2:
-//     quem ouve um quadro novo entrega (broadcast ou unicast endereçado a
-//     ele) e, se repetidor e ttl > 1, repete depois de um jitter;
+//   - flood com TTL/saltos e dedup por (origem, seq). O repetidor com
+//     ttl > 1 repete broadcast e unicast em transito depois do jitter.
+//     Unicast para o proprio no ou seu PC termina ali.
 //   - mensagem = ceil(len/14) quadros (<= 16 B cabe em 1); cada salto
 //     perde a mensagem com prob. 1 - (1 - perda)^quadros (basta um
 //     fragmento perdido para nao remontar);
@@ -142,18 +142,19 @@ function runMesh(spec) {
         if (node.seen[msg.key]) return;
         node.seen[msg.key] = true;
         // copias de mensagem fragmentada dividem a identidade: o destino
-        // junta frags de qualquer uma e entrega UMA vez (o relay segue)
+        // junta frags de qualquer uma e entrega UMA vez
         var dup = msg.group && node.delivered[msg.group];
         if (msg.group) node.delivered[msg.group] = true;
         var toPc = !!(node.proxy && msg.dst === node.proxy.id);   // no virtual do gateway
-        if (!dup && (msg.dst === null || msg.dst === node.id || toPc)) {
+        var terminal = msg.dst === node.id || toPc;
+        if (!dup && (msg.dst === null || terminal)) {
             node.inbox.push({ at: t, ev: { t: 'rx', from: msg.fromId || msg.src.id,
                                            fromName: msg.fromName || msg.src.netName,
                                            data: msg.data, unicast: msg.dst !== null, hops: hops,
                                            rssi: rssi, pack: msg.pack || null, toPc: toPc } });
             air.push({ t: t, kind: 'rx', to: node.name, from: msg.src.name, data: msg.data, hops: hops });
         }
-        if (node.relay && ttl > 1) {
+        if (!terminal && node.relay && ttl > 1) {
             // fragmento: relay fora da frente (jitter largo, c702377)
             var fr = frames(msg.wireLen || msg.len);
             var jit = fr > 1 ? 300 + Math.floor(rand() * 600) : 40 + Math.floor(rand() * 200);

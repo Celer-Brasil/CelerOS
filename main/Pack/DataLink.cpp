@@ -210,9 +210,10 @@ bool ensurePeer(const uint8_t mac[6]) {
     p.encrypt = false;
     esp_err_t err = esp_now_add_peer(&p);
     if (err == ESP_ERR_ESPNOW_FULL) {
-        // tabela cheia (20): recomeca — pares ativos voltam no proximo envio
+        // Uma vaga basta. Apagar a tabela inteira interrompia pares ativos
+        // e uma falha de del_peer prendia o mesmo par no laco sob s_txLock.
         esp_now_peer_info_t it;
-        while (esp_now_fetch_peer(true, &it) == ESP_OK) esp_now_del_peer(it.peer_addr);
+        if (esp_now_fetch_peer(true, &it) != ESP_OK || esp_now_del_peer(it.peer_addr) != ESP_OK) return false;
         err = esp_now_add_peer(&p);
     }
     if (err != ESP_OK) return false;
@@ -437,8 +438,11 @@ bool pollWait(Rx* out, uint32_t ms) {
     }
     const TickType_t t0 = xTaskGetTickCount();
     const TickType_t budget = pdMS_TO_TICKS(ms);
-    for (;;) {
+    // Um fluxo continuo de rejeicoes nao pode monopolizar o tick ou
+    // atrasar os temporizadores da res_rx. poll(0) tambem tem teto.
+    for (int i = 0; i < 8; ++i) {
         const TickType_t spent = xTaskGetTickCount() - t0;
+        if (i && budget && spent >= budget) break;
         const TickType_t wait = spent >= budget ? 0 : budget - spent;
         size_t n = 0;
         uint8_t* item = (uint8_t*)xRingbufferReceive(s_rx, &n, wait);
@@ -486,8 +490,8 @@ bool pollWait(Rx* out, uint32_t ms) {
         }
         vRingbufferReturnItem(s_rx, item);
         if (ok) return true;
-        // quadro rejeitado: segue drenando dentro do prazo pedido
     }
+    return false;
 }
 
 void netChanged() {

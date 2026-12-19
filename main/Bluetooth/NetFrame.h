@@ -73,6 +73,23 @@ constexpr uint8_t BFLAG_UNPROV = 0x01;  // na rede aberta, aceitando matilha
 constexpr uint8_t BFLAG_ADMIN = 0x02;   // tem a chave de admin da matilha
 constexpr uint8_t BFLAG_PROXY = 0x04;   // no virtual anunciado por um gateway (PC no cabo, API 41)
 
+/** Ultima prova de vida (qualquer transporte) e melhor caminho BLE recente. */
+struct Presence {
+    uint32_t lastMs;
+    uint32_t routeMs;
+    int8_t rssi;
+    uint8_t hops;  // zero ate o primeiro quadro BLE
+
+    void observe(uint32_t now, uint8_t distance, int8_t signal, uint32_t holdMs) {
+        lastMs = now;
+        // Ouvir um repetidor nao renova a validade de um caminho mais curto.
+        if (hops != 0 && distance > hops && now - routeMs < holdMs) return;
+        routeMs = now;
+        hops = distance;
+        rssi = signal;
+    }
+};
+
 struct Frame {
     uint8_t type = TYPE_DATA;
     uint8_t nid = 0;
@@ -325,6 +342,13 @@ inline uint32_t fragSeqZero(uint32_t seq, uint8_t idxByte, uint8_t total) {
     return seq - (copy * total + idx);
 }
 
+/** Valida antes de ocupar slot ou gastar ar com o relay. */
+inline bool validFrag(uint32_t seqZero, uint8_t idxByte, uint8_t total, uint8_t chunkLen) {
+    const uint8_t idx = idxByte & FRAG_IDX_MASK;
+    return seqZero > 0 && seqZero <= SEQ_MAX && total <= MAX_FRAGS && idx < total &&
+           chunkLen > 0 && chunkLen <= CHUNK_MAX && (idx + 1 == total || chunkLen == CHUNK_MAX);
+}
+
 // Junta os fragmentos de UMA mensagem (src, seqZero) e devolve a mensagem
 // completa no ultimo. Slots parados ha mais que o prazo viram livres.
 class Reassembler {
@@ -338,7 +362,7 @@ public:
     bool feed(uint16_t src, uint32_t seqZero, uint8_t idxByte, uint8_t total, const uint8_t* chunk,
               uint8_t chunkLen, uint32_t nowMs, uint8_t* outMsg, size_t cap, size_t* outLen) {
         const uint8_t idx = idxByte & FRAG_IDX_MASK;
-        if (total == 0 || total > MAX_FRAGS || idx >= total || chunkLen > CHUNK_MAX) return false;
+        if (!validFrag(seqZero, idxByte, total, chunkLen)) return false;
         for (int i = 0; i < DONE; i++) {
             if (m_done[i].used && m_done[i].src == src && m_done[i].seqZero == seqZero) return false;
         }
@@ -358,7 +382,9 @@ public:
                 }
             }
             if (s == nullptr) return false;
-            memset(s->buf, 0, sizeof(s->buf));
+            // A mascara completa garante que cada byte ate len foi escrito.
+            // Evita zerar 434 B na PSRAM a cada mensagem.
+            static_assert(MAX_FRAGS * CHUNK_MAX <= MSG_MAX);
             s->src = src;
             s->seqZero = seqZero;
             s->total = total;
@@ -368,8 +394,6 @@ public:
         }
         s->lastMs = nowMs;
         if (s->gotMask & (1u << idx)) return false;
-        if ((size_t)(idx * CHUNK_MAX + chunkLen) > MSG_MAX) return false;
-        if (idx + 1 < total && chunkLen != CHUNK_MAX) return false;
         memcpy(s->buf + idx * CHUNK_MAX, chunk, chunkLen);
         s->gotMask |= (uint32_t)(1u << idx);
         if ((size_t)(idx * CHUNK_MAX + chunkLen) > s->len) s->len = (uint16_t)(idx * CHUNK_MAX + chunkLen);

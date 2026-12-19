@@ -15,6 +15,12 @@ development.
 
 ## What's new
 
+**Firmware 1.19.0 · JS API 63**
+
+* The Guition JC1060F570C gets a factory package and a dedicated OTA channel. Its six-column launcher tracks page drags on the 1024 × 600 display.
+* The standard build uses NimBLE for Celer Link, CelerNet and HID. The optional A2DP profile provides `System.btAudio`. The experimental S31 native loader is disabled by default.
+* After updating the firmware, open the App Store to update apps and modules. OTA preserves installed apps and data.
+
 Firmware 1.18.0 — the native-glass round (JS API levels 59–62):
 
 * **Native core draws straight to the glass** — `System.nativeScreen(h, fnIdx, ...)` (API 60) calls a blob entry with a framebuffer view (`&NativeScreen`): the RGB panel's own framebuffer on the SmartDisplay with lines shipped by GDMA, or the app frame with a dirty box elsewhere; `System.nativeGrab()` reads the target back into the blob scratch. The Anemoia NES emulator went from 16 to 52–60 fps with sound at 480x450 on the bench. `System.setAlpha(0..255)` (API 59) blends the immediate primitives with the target — full-screen game with translucent touch controls on top.
@@ -128,7 +134,7 @@ noticeably simpler:
 
 ## Features
 
-* **JavaScript app runtime** — interactive apps written in ES5 run natively via Duktape (API level 62): canvas-style drawing, touch and coupled on-screen keyboard (`System.keypad*`), file system with per-app storage, timers, HTTP/JSON networking (blocking and async), and multi-file packages with `require()` (API 23).
+* **JavaScript app runtime** — interactive apps written in ES5 run natively via Duktape (API level 63): canvas-style drawing, touch and coupled on-screen keyboard (`System.keypad*`), file system with per-app storage, timers, HTTP/JSON networking (blocking and async), and multi-file packages with `require()` (API 23).
 * **On-device AI & voice** — `AI.chat()` talks to DeepSeek or OpenRouter from any app (async, TLS, function calling; keys stay outside the JS sandbox) and `AI.speak()` (API 24) turns text into **voice on the speaker**, streamed live from the TTS with nothing going through RAM. `Mic.*` records 16 kHz WAV behind a `mic` permission (leading/trailing silence trimmed on `stop`), and the bundled **Chat IA** and **Qwen** apps are a chat client and a push-to-talk voice assistant. On the robot dog, the wake word **"Hi Celer"** runs on-device (own microWakeWord detector, TFLite Micro) and voice commands ("hi celer, senta") drive the legs — which the LLM can also choreograph directly, down to writing its own script (`WakeWord.*`, API 20; `dog_script`, Dog Face 1.10).
 * **JavaScript debugger** — `celerctl debug MyApp` attaches a Duktape debugger over USB: breakpoints (incl. conditional), step into/over/out, eval, watches, call stack, restart with source sync, and an automatic pause on uncaught errors (ESP32-S3 targets).
 * **Immediate-mode UI** — adaptive layout (`main/Display/Layout.h`): the same apps scale from 240x320 up to 480x480, with PNG icons decoded to an RGB565+A4 cache.
@@ -161,6 +167,7 @@ noticeably simpler:
 
 | Board | SoC | Display | Touch | Notes |
 |---|---|---|---|---|
+| [**Guition 7"** (JC1060F570C)](boards/guition-s31/README.md) | ESP32-S31 | 7" IPS 1024x600 RGB | Capacitive GT911 | 16 MB flash / 16 MB PSRAM, SDMMC microSD, RX8025, ES8389, Ethernet and RS485. Factory image and OTA |
 | **SmartDisplay 4"** (Guition ESP32-S3-4848S040) | ESP32-S3-N16R8 | 4" IPS 480x480 RGB (ST7701) | Capacitive GT911 | 16 MB flash / 8 MB PSRAM, microSD (`/sd`), I2S speaker (NS4168 — `System.beep`); "Y" wall-switch SKUs with 1 or 3 relays (`System.relay`) |
 | **CYD** (ESP32-2432S028R, "Cheap Yellow Display") | ESP32 | 2.8" ILI9341 240x320 SPI | Resistive XPT2046 | Classic witnessmenow variant (TFT on HSPI 14/13/12, touch on dedicated pins, backlight GPIO21); RGB LED, light sensor and speaker (GPIO26) in JS; SD slot off for now; touch calibration on first boot |
 | **CYD-VSPI** (untested variant) | ESP32 | 2.8" ILI9341 240x320 SPI | Resistive XPT2046 | Legacy pinout (TFT on VSPI 18/23/19, shared touch bus, backlight GPIO22) kept for boards wired that way — **never tested on hardware**; build with `-DCELEROS_BOARD=cyd-vspi` |
@@ -177,12 +184,15 @@ resolution-adaptive, so adding a panel is mostly a new board profile.
 
 ## Building & Flashing
 
-CelerOS 1.2+ is plain **ESP-IDF 6.1** (no Arduino/PlatformIO layer).
+CelerOS builds with **ESP-IDF v6.2-beta1**. Use a fresh build directory when switching SDKs.
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
 git submodule update --init          # LovyanGFX
-source ~/esp/v6.1/esp-idf/export.sh  # ESP-IDF v6.1
+source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1
+
+# Guition JC1060F570C (ESP32-S31)
+idf.py -B build-guition-s31 -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 build
 
 # SmartDisplay 4" (ESP32-S3)
 idf.py -B build -DSDKCONFIG=build/sdkconfig \
@@ -227,12 +237,12 @@ in by the ESP-IDF component manager; LovyanGFX is a git submodule — clone with
 
 ### Reproducibility & CI
 
-* **Toolchain pinned**: ESP-IDF **v6.1** (see `.tool-versions`); LovyanGFX is
+* **Toolchain pinned**: ESP-IDF **v6.2-beta1** (see `.tool-versions`); LovyanGFX is
   pinned to an exact commit by the submodule.
 * **CI** ([`.github/workflows/build.yml`](.github/workflows/build.yml)): the
-  JS harness and the host C++ tests run on every push/PR, then both board
-  firmwares build in the official ESP-IDF container and are uploaded as
-  artifacts. Host tests cover the pure logic extracted to `main/Utils`
+  JS harness and the host C++ tests run on every push/PR, then the firmware for each board
+  builds in the official ESP-IDF container and is uploaded as
+  an artifact. Host tests cover the pure logic extracted to `main/Utils`
   (`g++ -std=c++17 test/cpp/run_tests.cpp`).
 
 ## JS Apps & Documentation

@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 62
+### Nível de API: 63
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -1549,7 +1549,7 @@ Chame no loop do app, como o `keypadPoll` — de preferência num laço até
 | `verified` | Boolean (API 11) — canal de dados liberado (`true` em link sem pareamento) |
 | `code` | código de 6 dígitos do pareamento — **só** no periférico durante `pairing`; nunca sai do device |
 | `mtu` | MTU ATT negociado (0 sem conexão); payload máx. = `mtu - 3` |
-| `rssi` | sinal da conexão em dBm (0 sem leitura) |
+| `rssi` | sinal da conexão em dBm (0 sem leitura). Chamadas em até 250 ms reutilizam a leitura da mesma conexão. |
 | `pending` | mensagens esperando `poll()` |
 | `dropped` | mensagens descartadas por fila cheia desde o início do app |
 
@@ -2706,12 +2706,14 @@ alcance em saltos. Retorna `false` com a malha desligada ou a fila cheia
 — a saída é assíncrona (o rádio transmite nos próximos ~ms).
 
 #### `CelerNet.send(destino, mensagem, [opcoes])` → Boolean (API 27)
-**Unicast**: só o destino entrega a mensagem (o flood segue carregando
-pela área — os repetidores não a abrem para os outros). `destino` é o
-id do nó (`"9F2A"`) **ou o nome** (`"Celer-Dog"`, primeiro
-case-insensitive; a presença vem ordenada por sinal, nomes duplicados
-resolvem para o mais forte). Destino fora da tabela de presença devolve
-`false` — presença vai e vem por natureza; o app decide.
+O **unicast** chega ao destino pelos repetidores intermediários. O
+destino entrega a mensagem e para de retransmiti-la. Isso também vale
+para o gateway quando o destinatário é o PC conectado por USB.
+Use em `destino` o ID do nó (`"9F2A"`) ou o nome (`"Celer-Dog"`). A busca
+por nome ignora maiúsculas e minúsculas e escolhe o sinal mais forte
+em caso de empate. Um nome desconhecido devolve `false`. Um ID válido
+pode ser usado diretamente. O retorno indica se a fila aceitou a mensagem
+inteira com todas as cópias solicitadas. A entrega não é confirmada.
 `opcoes`: `{ttl: 4, urgent: false, copies: 2}` — `urgent` furam a fila
 da presença, e `copies` (1–3) reenvia a mensagem ~1,5 s depois
 (redundância no lugar de ACK). Mensagem de **um quadro** (até 16 B):
@@ -4432,9 +4434,8 @@ fila para o `Input.poll()`, então jogos e drivers não mudam.
 (a grade some quando há teclado físico), pareamento/status de teclado e
 mouse BLE, velocidade do ponteiro e um teste de mouse ao vivo.
 *Ajustes → Bluetooth* lista os pareados com nome/tipo, pareia novos por
-scan, conecta/esquece e explica por que **fones Bluetooth não funcionam**:
-o rádio do ESP32-S3 não tem Bluetooth Classic (A2DP) nem ISO/LE Audio,
-então não existe caminho de áudio.
+busca e permite desconectar ou esquecer um dispositivo. O suporte a fones
+depende do perfil de firmware (veja API 63).
 
 ### `celeros.hid` (dep)
 Decodificador de teclado e mouse HID sobre HOGP, em cima do transporte cru
@@ -4468,3 +4469,21 @@ if (dev) {
 teclado e vice-versa. O serviço Controle BT segue o
 `System.setting("bt_dev")` (escolhido no Ajustes) e reconecta; sem escolha
 explícita, adota um bond conhecido.
+
+## 57. API 63 — Áudio Bluetooth
+
+#### System.btAudio(op, addr) (API 63)
+
+Requer `system` e o perfil de áudio da Guition S31. Teste
+`typeof System.btAudio === "function"`. O perfil padrão NimBLE oferece
+Celer Link e malha. O perfil Bluedroid oferece A2DP Source e uma conexão
+HID BLE. Placas ESP32-S3 não têm Bluetooth Classic.
+
+Use `scan` para buscar fones Classic ou `paired` para listar endereços salvos.
+Passe um endereço dessa lista como segundo argumento opcional para `connect`
+ou `forget`. Use `disconnect` para desligar a saída. Consulte `state` para obter
+`{ok, phase, addr, name, err, peers:[{addr,name}]}`. O campo `ok` indica que
+o sistema aceitou o comando. As fases são `idle`, `scanning`, `connecting`,
+`ready`, `disconnecting` e `error`. Novas reproduções usam os fones em
+`ready` (SBC estéreo a 44,1 kHz). A queda do enlace interrompe a reprodução.
+O perfil não inclui chamadas, microfone do fone nem LE Audio.

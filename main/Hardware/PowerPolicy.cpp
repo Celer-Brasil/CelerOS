@@ -160,7 +160,7 @@ void tick() {
             s_holdUntil = 0;
             s_offSince = now;
         }
-        if (s_holdUntil == 0 && s_wifiSleepMin > 0 && !s_wifiAutoOff && WebManager::isActive() &&
+        if (s_holdUntil == 0 && s_wifiSleepMin > 0 && !s_wifiAutoOff && WebManager::isWifiConnected() &&
             !DebugBridge::sessionActive() &&  // celerctl por WiFi em uso: radio fica
             now - s_offSince >= (uint32_t)s_wifiSleepMin * 60000UL) {
             s_wifiAutoOff = true;

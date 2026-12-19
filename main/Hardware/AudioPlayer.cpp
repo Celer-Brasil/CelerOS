@@ -71,8 +71,9 @@ constexpr int kWriteStalls = 5;       // 5 estouros seguidos (~0,5 s) = canal mo
 
 // Escreve o bloco INTEIRO. false = corte pedido, canal morto ou erro.
 // `quit` permite ao PcmFeed abortar no meio do bloco quando o end() pede.
-bool writeAll(i2s_chan_handle_t tx, const void* data, size_t bytes,
+bool writeAll(BtAudio::Stream& bt, i2s_chan_handle_t tx, const void* data, size_t bytes,
               const volatile bool* quit = nullptr) {
+    if (bt) return !s_stopReq && bt.write(data, bytes, quit);
     const uint8_t* p = (const uint8_t*)data;
     size_t left = bytes;
     int stalls = 0;
@@ -192,11 +193,13 @@ bool parseHeader(FILE* f, WavInfo& out, long start) {
 // (bancada 2026-10-03). Com codec, o canal nasce por som e morre no fim
 // (clocks emprestados do I2S1 do mic + micPinsDirty no teardown).
 struct TxSink {
+    BtAudio::Stream bt;
     i2s_chan_handle_t tx = nullptr;
     bool keep = false;   // canal persistente: fica ligado no silencio no fim
 };
 
 bool openTxSink(uint32_t sampleRate, TxSink& s) {
+    if (s.bt.open(sampleRate)) return true;
     const BoardProfile& bp = Board::profile();
     const AudioI2sPins& p = bp.i2s;
     if (bp.audioCodecWake != nullptr) {
@@ -229,7 +232,13 @@ bool openTxSink(uint32_t sampleRate, TxSink& s) {
         if (s.tx == nullptr) return false;
         s.keep = true;
     }
-    if (bp.audioCodecWake != nullptr) bp.audioCodecWake();
+    if (bp.audioCodecWake != nullptr && !bp.audioCodecWake(sampleRate)) {
+        i2s_channel_disable(s.tx);
+        i2s_del_channel(s.tx);
+        s.tx = nullptr;
+        BoardIO::micPinsDirty();
+        return false;
+    }
     if (bp.audioPaPin >= 0) {
         pinMode(bp.audioPaPin, OUTPUT);
         digitalWrite(bp.audioPaPin, HIGH);
@@ -239,6 +248,7 @@ bool openTxSink(uint32_t sampleRate, TxSink& s) {
 }
 
 void closeTxSink(TxSink& s) {
+    if (s.bt) return;
     const BoardProfile& bp = Board::profile();
     if (bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
     if (bp.audioCodecWake != nullptr) bp.audioCodecSleep();
@@ -304,7 +314,7 @@ WavError playQoaStream(FILE* f) {
         fseek(f, -8, SEEK_CUR);  // qoa_decode_frame le o frame INTEIRO (header incluso)
         if (fread(fbuf, 1, frameSize, f) != frameSize) break;
 
-        if (sink.tx == nullptr) {
+        if (!sink.bt && sink.tx == nullptr) {
             q.channels = channels;
             q.samplerate = rate;
             ESP_LOGI("celer.audio", "qoa: %u Hz ch=%u (%u amostras)", rate, channels, total);
@@ -325,7 +335,7 @@ WavError playQoaStream(FILE* f) {
                 frames[i][0] = (int16_t)((l * vol) / 100);
                 frames[i][1] = (int16_t)((r * vol) / 100);
             }
-            if (!writeAll(sink.tx, frames, m * sizeof(frames[0]))) {
+            if (!writeAll(sink.bt, sink.tx, frames, m * sizeof(frames[0]))) {
                 ioOk = false;  // corte (s_stopReq) ou canal morto
                 break;
             }
@@ -437,7 +447,7 @@ static WavError playWavLocked(const char* path) {
                 frames[i][0] = (int16_t)((l * vol) / 100);
                 frames[i][1] = (int16_t)((r * vol) / 100);
             }
-            if (!writeAll(sink.tx, frames, got * sizeof(frames[0]))) {
+            if (!writeAll(sink.bt, sink.tx, frames, got * sizeof(frames[0]))) {
                 ioOk = false;  // corte (s_stopReq) ou canal morreu
                 break;
             }
@@ -474,7 +484,8 @@ static constexpr uint32_t kEndDrainMaxMs = 1200;
 void PcmFeed::playerTask(void* arg) {
     PcmFeed* f = (PcmFeed*)arg;
     int16_t frames[256][2];  // bloco estereo (mono duplicado + volume)
-    const size_t resume = (size_t)f->_rate * kResumeMs / 1000;
+    const size_t resume = (size_t)f->_rate * (f->_bt.live ? 24 : kResumeMs) / 1000;
+    int32_t previous = 0;
     bool starving = false;
     int64_t starveT0 = 0;
     while (!f->_quit) {
@@ -485,7 +496,10 @@ void PcmFeed::playerTask(void* arg) {
         if (s_stopReq) break;
         const size_t w = f->_w;
         __sync_synchronize();  // amostras publicadas antes do indice
-        const size_t r = f->_r;
+        // So o consumidor move _r. Nunca acumular o atraso da partida
+        // do A2DP em todos os efeitos que o jogo ainda vai produzir.
+        const size_t skip = f->_bt.live ? BtAudio::staleSamples(w - f->_r, f->_rate) : 0;
+        const size_t r = f->_r + skip;
         const size_t avail = w - r;
         if (avail == 0 || (starving && avail < resume && !f->_eof)) {
             if (avail == 0 && f->_eof) break;  // fim: tocou tudo
@@ -503,16 +517,19 @@ void PcmFeed::playerTask(void* arg) {
         }
         const size_t m = avail < 256 ? avail : 256;
         for (size_t i = 0; i < m; i++) {
-            const int32_t v = ((int32_t)f->_ring[(r + i) % f->_cap] * f->_vol) / 100;
+            int32_t v = ((int32_t)f->_ring[(r + i) % f->_cap] * f->_vol) / 100;
+            // Transicao de ~1 ms ao cortar audio antigo, sem degrau no sinal.
+            if (skip && i < 48) v = previous + (v - previous) * int32_t(i + 1) / 48;
             frames[i][0] = (int16_t)v;
             frames[i][1] = (int16_t)v;
         }
+        previous = frames[m - 1][0];
         __sync_synchronize();
         f->_r = r + m;  // espaco devolvido ao produtor
         // Bloco com teto (writeAll): se o DMA parar, o laco volta e ve
         // _quit/s_stopReq. Com portMAX_DELAY a task ficava presa para sempre
         // e o end() desistia — vazava task, fila, canal e a guarda do I2S.
-        if (!writeAll(f->_tx, frames, m * sizeof(frames[0]), &f->_quit)) {
+        if (!writeAll(f->_bt, f->_tx, frames, m * sizeof(frames[0]), &f->_quit)) {
             // _r ja avancou: sem a flag, o finish() veria a fila vazia e
             // reportaria "tocou tudo" com o canal morto no meio do bloco.
             if (!s_stopReq && !f->_quit) f->_err = true;
@@ -524,7 +541,7 @@ void PcmFeed::playerTask(void* arg) {
     vTaskSuspend(nullptr);  // stack na PSRAM: quem libera e o end()
 }
 
-bool PcmFeed::begin(uint32_t sampleRate, size_t capBytes) {
+bool PcmFeed::begin(uint32_t sampleRate, size_t capBytes, bool interactive) {
     const BoardProfile& bp = Board::profile();
     if (bp.i2s.dout < 0 || sampleRate < 8000 || sampleRate > 48000) return false;
     if (bp.audioCodecWake != nullptr && BoardIO::micRecActive()) return false;
@@ -560,6 +577,12 @@ bool PcmFeed::begin(uint32_t sampleRate, size_t capBytes) {
         end();
         return false;
     }
+    _bt = s.bt;
+#if CONFIG_CELEROS_A2DP
+    _bt.live = interactive && _bt;
+#else
+    (void)interactive;
+#endif
     _tx = s.tx;
     _keep = s.keep;
     _vol = BoardIO::volumePct();
@@ -580,7 +603,7 @@ bool PcmFeed::begin(uint32_t sampleRate, size_t capBytes) {
 }
 
 bool PcmFeed::write(const void* le16, size_t bytes) {
-    if (_tx == nullptr || _ring == nullptr) return false;
+    if ((!_bt && _tx == nullptr) || _ring == nullptr) return false;
     const uint8_t* p = (const uint8_t*)le16;
     size_t left = bytes;
     while (left > 0) {
@@ -689,8 +712,9 @@ void PcmFeed::end() {
         }
     }
     if (!seguro) return;
+    _bt = {};
     if (_tx != nullptr) {
-        TxSink s{_tx, _keep};
+        TxSink s{{}, _tx, _keep};
         closeTxSink(s);
         _tx = nullptr;
     }

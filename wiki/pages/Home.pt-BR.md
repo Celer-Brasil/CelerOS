@@ -26,6 +26,12 @@ desenvolvimento.
 
 ## Novidades
 
+**Firmware 1.19.0 · API JS 63**
+
+* A Guition JC1060F570C ganha pacote de fábrica e canal OTA próprio. O launcher de seis colunas acompanha o arrasto no painel de 1024 × 600.
+* O perfil padrão usa NimBLE para Celer Link, CelerNet e HID. A API `System.btAudio` exige o perfil A2DP opcional. O carregador experimental de código nativo para o S31 fica desativado por padrão.
+* Após atualizar o firmware, abra a Loja para atualizar apps e módulos. A OTA preserva os dados e os apps instalados.
+
 Firmware 1.18.0 — a rodada do vidro nativo (API JS níveis 59–62):
 
 * **Core nativo escreve direto no vidro** — `System.nativeScreen()` (API 60) entrega ao blob carregado uma vista do framebuffer (o framebuffer do próprio painel RGB na SmartDisplay, com as linhas saindo por GDMA) e o `System.nativeGrab()` lê de volta; o Anemoia (emulador de NES) roda a 52–60 fps com som a 480x450. `System.setAlpha(0..255)` (API 59) mistura os primitivos imediatos com o alvo ([API JS](/Celer-Brasil/CelerOS/wiki/API-JS)).
@@ -96,7 +102,7 @@ Antes disso, no ciclo da 1.5: IA no aparelho (`AI.chat`, API 18–20), voz e a *
 | Página | O que cobre |
 |---|---|
 | [Placas suportadas](/Celer-Brasil/CelerOS/wiki/Placas-Suportadas) | SmartDisplay 4", família CYD, cão robô, watch Waveshare e o devkit barebone — e como adicionar uma placa nova |
-| [Compilando e gravando](/Celer-Brasil/CelerOS/wiki/Compilando-e-Gravando) | ESP-IDF 6.1, build por placa, partição LittleFS e o harness de testes |
+| [Compilando e gravando](/Celer-Brasil/CelerOS/wiki/Compilando-e-Gravando) | ESP-IDF v6.2-beta1, build por placa, partição LittleFS e o harness de testes |
 | [Solução de problemas](/Celer-Brasil/CelerOS/wiki/Solução-de-Problemas) | Problemas comuns de build, flash, toque, Wi-Fi e web — e os consertos |
 | [Arquitetura](/Celer-Brasil/CelerOS/wiki/Arquitetura) | Boot flow, camadas do firmware, runtime JS e convenções do código |
 | [Cão robô](/Celer-Brasil/CelerOS/wiki/Robo-Cachorro) | O cachorro robô SpotPear/ZZPET: pinout completo de engenharia reversa, firmware de bring-up, o board CelerOS, o controle "Celer Link" BLE e os comandos por voz ("hi celer, senta") |
@@ -119,7 +125,7 @@ traduções ficam na seção **Português (BR)**.
 ## Funcionalidades em resumo
 
 * **Runtime de apps JavaScript** — apps interativos em ES5 rodam nativamente
-  via Duktape (API nível 62): desenho estilo canvas, toque e teclado na tela
+  via Duktape (API nível 63): desenho estilo canvas, toque e teclado na tela
   acoplado, sistema de arquivos e rede HTTP/JSON.
 * **IA e voz no aparelho** — `AI.chat()` conversa com a DeepSeek ou a
   OpenRouter de qualquer app (assíncrono, TLS, function calling; as chaves

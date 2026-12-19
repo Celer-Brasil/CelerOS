@@ -4,6 +4,7 @@
 // código header-only extraído para main/Utils (SemVer, AppPerms) — a barra
 // é subir a cada PR o que antes só era validado no device.
 
+#include "../../main/Bluetooth/BtPcm.h"
 #include "../../main/Utils/SemVer.h"
 #include "../../main/Utils/AppPerms.h"
 #include "../../main/Utils/AppManifest.h"
@@ -18,7 +19,11 @@
 #include "../../main/Hardware/MusicEngine.h"
 #include "../../main/Display/DirtyRects.h"
 #include "../../main/Utils/JsonMap.h"
+#include "../../main/Bluetooth/LinkState.h"
+#include "../../main/Bluetooth/CelerLink.h"
 #include "../../main/Bluetooth/NetFrame.h"
+#include "../../main/Bluetooth/NetTx.h"
+#include "../../main/Pack/DataLink.h"
 #include "../../main/Pack/ResProto.h"
 #include "../../main/Pack/Reflex.h"
 #include "../../main/USBDevice/UsbRes.h"
@@ -909,6 +914,99 @@ static void testMusicHandoff() {
     CHECK(e.pos == c2.totalSamples);
 }
 
+static void testCelerLink() {
+    linkstate::Host host;
+    CHECK(host.begin());
+    CHECK(!host.begin() && !host.ready());
+    host.fail(false);  // falta de RAM antes do init
+    CHECK(host.begin());
+    host.waiting();
+    CHECK(!host.begin() && !host.ready());  // timeout do primeiro chamador
+    host.synced();
+    CHECK(!host.begin() && host.ready());
+    host.waiting();  // reset do controlador nao autoriza outro init
+    CHECK(!host.begin() && !host.ready());
+    host.synced();
+    CHECK(host.ready() && !host.begin());
+    linkstate::Host broken;
+    CHECK(broken.begin());
+    broken.fail(true);
+    CHECK(!broken.begin() && broken.failed() && !broken.ready());
+
+    {
+        linkstate::Procedure app;
+        CHECK(app.held);
+        { linkstate::Procedure usb; CHECK(!usb.held); }
+        linkstate::Procedure shell;
+        CHECK(!shell.held);  // a saida do USB nao libera o procedimento do app
+    }
+    { linkstate::Procedure usb; CHECK(usb.held); }
+
+    linkstate::Discovery d{};
+    d.observe(3, false, false);
+    d.observe(8, false, true);
+    CHECK(!d.valid());  // pair sem mensagens nao tem CCCD
+    d.observe(5, true, false);
+    d.observe(10, true, false);
+    CHECK(d.valid() && d.message == 5 && d.pair == 8);
+    d = {};
+    d.observe(14, true, false);
+    CHECK(d.valid() && d.pair == 0);  // peer v1
+    d = {};
+    d.observe(0xFFFF, true, false);
+    CHECK(!d.valid());
+
+    CelerLink::Peer peers[4]{};
+    for (int i = 0; i < 4; ++i) {
+        peers[i].name[0] = 'A' + i;
+        peers[i].rssi = i == 3 ? -30 : -75;
+    }
+    linkstate::strongestFirst(peers, 4);
+    CHECK(peers[0].name[0] == 'D' && peers[1].name[0] == 'A' && peers[2].name[0] == 'B');
+
+    linkstate::Signal signal{};
+    int reads = 0;
+    for (uint32_t i = 0; i < 1000; i += 10) {
+        if (signal.request(1, i)) ++reads;
+    }
+    CHECK(reads == 4);
+    signal.value = -44;
+    CHECK(signal.request(2, 999) && signal.value == 0);
+    CHECK(signal.request(2, 0xffffff80u));
+    CHECK(!signal.request(2, 121) && signal.request(2, 122));
+
+    linkstate::Inbox<CelerLink::RX_DEPTH, CelerLink::MAX_MSG> rx{};
+    uint8_t data[CelerLink::MAX_MSG]{}, out[sizeof(data)]{};
+    size_t n = 0;
+    rx.push(data, 0);
+    rx.push(data, sizeof(data) + 1);
+    CHECK(!rx.pop(out, sizeof(out), &n));
+    for (int i = 0; i < 40; ++i) {
+        data[0] = (uint8_t)i;
+        rx.push(data, 1);
+    }
+    CHECK(rx.dropped == 32 && rx.count == 8);
+    for (int i = 32; i < 40; ++i) {
+        CHECK(rx.pop(out, sizeof(out), &n) && n == 1 && out[0] == i);
+    }
+    memset(data, 0xA5, sizeof(data));
+    rx.push(data, sizeof(data));
+    CHECK(rx.pop(out, sizeof(out), &n) && n == sizeof(data) && memcmp(data, out, n) == 0);
+    rx.push(data, 4);
+    rx.reset();
+    CHECK(rx.dropped == 32 && !rx.pop(out, sizeof(out), &n));
+
+    // A fila selada limpa inclusive a cauda de uma mensagem truncada ou substituida.
+    linkstate::Inbox<2, CelerLink::MAX_SEALED, true> sealed{};
+    sealed.push(data, CelerLink::MAX_SEALED);
+    sealed.push(data, 9);
+    sealed.push(data, 1);
+    CHECK(sealed.dropped == 1 && sealed.slots[0].data[1] == 0);
+    CHECK(sealed.pop(out, 2, &n) && n == 2 && sealed.slots[1].data[8] == 0);
+    sealed.reset();
+    CHECK(!sealed.count && sealed.slots[0].data[0] == 0);
+}
+
 // CelerNet v3 (NetFrame.h): quadro seguro — round-trip cifrado, ofuscacao,
 // MIC adulterado, rede errada, relay sem recifrar, janela anti-replay, dedup
 // e remontagem por seqZero (juntando copias). A cifra e FALSA (o PSA do
@@ -956,6 +1054,24 @@ netframe::Cipher cipher(Key* k, uint8_t nid) {
 
 static void testNetFrame() {
     using namespace netframe;
+    // Repetidor a cada 3 s e HELLO intercalado: a rota direta expira
+    // em 2 BEATs mesmo com o no vivo. Inclui a volta do contador de ms.
+    for (uint32_t start : {0u, 0xfffff000u}) {
+        Presence peer{};
+        peer.observe(start, 1, -42, 6000);
+        peer.observe(start + 3000, 2, -71, 6000);
+        CHECK(peer.hops == 1 && peer.rssi == -42 && peer.lastMs == start + 3000);
+        peer.lastMs = start + 5000;  // HELLO ESP-NOW
+        CHECK(peer.routeMs == start);
+        peer.observe(start + 6000, 2, -73, 6000);
+        CHECK(peer.hops == 2 && peer.rssi == -73 && peer.routeMs == start + 6000);
+        peer.observe(start + 6010, 1, -51, 6000);
+        CHECK(peer.hops == 1 && peer.rssi == -51);
+        peer.observe(start + 9010, 1, -50, 6000);
+        peer.observe(start + 12010, 3, -80, 6000);
+        CHECK(peer.hops == 1 && peer.rssi == -50 && peer.lastMs == start + 12010);
+    }
+
     fakenet::Key ka{0x5A}, kb{0x3C};
     Cipher na = fakenet::cipher(&ka, 0x11), nb = fakenet::cipher(&kb, 0x22);
     Cipher nbSameNid = fakenet::cipher(&kb, 0x11);  // colisao de nid, chave diferente
@@ -1071,6 +1187,124 @@ static void testNetFrame() {
     rb.prune(10000, 6000);
     CHECK(!rb.feed(8, 900, 1, total, chunkOf(1), lenOf(1), 10001, outMsg, sizeof(outMsg), &outLen));
     CHECK(!rb.feed(8, 900, 2, total, chunkOf(2), lenOf(2), 10002, outMsg, sizeof(outMsg), &outLen));
+
+    // Fragmentos truncados nao reservam os 4 slots. A mensagem seguinte
+    // chega ao contrario, com o fim curto antes dos demais.
+    Reassembler rc;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!rc.feed(1, 100 + i, 0, 3, msg, 1, i, outMsg, sizeof(outMsg), &outLen));
+    }
+    CHECK(!validFrag(fragSeqZero(1, 2, 3), 2, 3, 1));
+    CHECK(!validFrag(100, 2, 3, 0));
+    uint8_t full[MSG_MAX];
+    for (size_t i = 0; i < MSG_MAX; ++i) full[i] = (uint8_t)i;
+    for (int i = MAX_FRAGS - 1; i >= 0; --i) {
+        CHECK(rc.feed(1, 200, i, MAX_FRAGS, full + i * CHUNK_MAX, CHUNK_MAX,
+                      50 - i, outMsg, sizeof(outMsg), &outLen) == (i == 0));
+    }
+    CHECK(outLen == MSG_MAX && memcmp(outMsg, full, MSG_MAX) == 0);
+    for (int i = 2; i >= 0; --i) {
+        CHECK(rc.feed(1, 300, i, 3, chunkOf(i), lenOf(i), 60 - i,
+                      outMsg, sizeof(outMsg), &outLen) == (i == 0));
+    }
+    CHECK(outLen == sizeof(msg) && memcmp(outMsg, msg, sizeof(msg)) == 0);
+}
+
+static void testNetTx() {
+    nettx::Slots q;
+    for (int i = 0; i < 96; ++i) CHECK(q.acquire() == i);
+    CHECK(q.size() == 96 && q.acquire() == -1);
+    q.each([&](int i) {
+        if (i != 31 && i != 32 && i != 95) q.release(i);
+    });
+    CHECK(q.size() == 3);
+    // Falha de cifra no ultimo quadro de 3 copias. Preserva os quadros
+    // antigos e consome a reserva inteira, sem reciclar nonces.
+    uint8_t msg[netframe::MSG_MAX] = {};
+    uint32_t seq = 100;
+    int pushed = 0;
+    auto reserve = [&](int n) {
+        const uint32_t first = seq;
+        seq += n;
+        return first;
+    };
+    auto failLast = [&](const netframe::Frame& f, uint32_t first, uint8_t copy) {
+        CHECK(first == 100 && f.seq == first + pushed && copy == pushed / 31);
+        CHECK(f.type == netframe::TYPE_FRAG && f.dlen == 16);
+        CHECK(netframe::fragSeqZero(f.seq, f.data[0], f.data[1]) == first);
+        return ++pushed < 93 && q.acquire() >= 0;
+    };
+    CHECK(!nettx::enqueue(q, msg, sizeof(msg), 3, reserve, failLast));
+    CHECK(pushed == 93 && seq == 193 && q.size() == 3);
+    std::vector<int> visited;
+    q.each([&](int i) { visited.push_back(i); });
+    CHECK(visited == (std::vector<int>{31, 32, 95}));
+    CHECK(q.acquire() == 0);
+    CHECK(!nettx::enqueue(q, msg, sizeof(msg), 3, reserve, failLast));
+    CHECK(pushed == 93 && seq == 193 && q.size() == 4);  // sem vagas: nem reserva
+    q = {};
+    CHECK(nettx::enqueue(q, msg, 16, 2, reserve,
+        [&](const netframe::Frame& f, uint32_t first, uint8_t copy) {
+            CHECK(f.type == netframe::TYPE_DATA && f.seq == first && first == 193u + copy);
+            CHECK(f.dlen == 16 && f.data == msg);
+            return q.acquire() == copy;
+        }));
+    CHECK(q.size() == 2 && seq == 195);
+    CHECK(nettx::enqueue(q, msg, 29, 1, reserve,
+        [&](const netframe::Frame& f, uint32_t first, uint8_t copy) {
+            CHECK(f.type == netframe::TYPE_FRAG && first == 195 && !copy && f.data[1] == 3);
+            CHECK(f.dlen == (f.data[0] == 2 ? 3 : 16));
+            return q.acquire() >= 0;
+        }));
+    CHECK(q.size() == 5 && seq == 198);
+
+    nettx::Burst b;
+    const auto old = b.begin(UINT32_MAX - 1009);
+    CHECK(b.active() && b.pending() && !b.timedOut(UINT32_MAX - 10));
+    CHECK(b.timedOut(UINT32_MAX - 9));
+    b.rest(UINT32_MAX - 9);
+    CHECK(!b.active() && b.resting(14) && !b.resting(15));
+    const auto next = b.begin(16);
+    b.complete(old);  // COMPLETE atrasado apos o watchdog
+    CHECK(b.pending());
+    b.complete(next);
+    // O host pode reanunciar o Link antes que o tick recolha o burst.
+    CHECK(b.active() && !b.pending());
+    b.reset();
+    const auto restart = b.begin(17);
+    b.complete(next);
+    CHECK(b.pending());
+    b.complete(restart);
+    CHECK(!b.pending());
+    // A posse comeca antes do stop do Link. Se set_data ou start falha,
+    // a malha precisa devolver o anunciante sem esperar pelo watchdog.
+    b.begin(18);
+    CHECK(b.pending());
+    b.rest(18);
+    CHECK(!b.pending() && !b.active() && b.resting(19));
+}
+
+static void testPackDirect() {
+    DataLink::Rx rx{};
+    rx.kind = DataLink::KIND_ENV;
+    rx.len = 6;
+    rx.sid = 7;
+    rx.token = 1;
+    CHECK(DataLink::forPack(rx, 1, 0));
+    rx.token = 0xFF01;
+    CHECK(!DataLink::forPack(rx, 1, 0));
+    CHECK(DataLink::forPack(rx, 1, 0xFF01));
+    rx.net = 1;
+    CHECK(!DataLink::forPack(rx, 1, 0xFF01));
+    rx.net = 0;
+    rx.token = 0x1FF01;
+    CHECK(!DataLink::forPack(rx, 1, 0xFF01));
+    rx.token = 1;
+    rx.sid = 1;
+    CHECK(!DataLink::forPack(rx, 1, 0));
+    rx.sid = 7;
+    rx.kind = DataLink::KIND_CTRL;
+    CHECK(!DataLink::forPack(rx, 1, 0));
 }
 
 // System.sfx (API 32): voz de efeito misturada por cima da trilha
@@ -2311,6 +2545,21 @@ static void testHelloHunt() {
     CHECK(n == 1 + 2 + 6 + 1 && b[n - 1] == HELLO_HUNT);
     CHECK(decodeHello(b + 1, n - 1, &caps, nm) && caps == 0x40 && strcmp(nm, "qrnode") == 0);
     CHECK(decodeHello(b + 1, n - 1, &caps, nm, &fl) && fl == HELLO_HUNT);
+    // A caca na secundaria pode receber resposta, sem tocar presenca,
+    // aprender MAC ou roubar a vaga de um comando na caixa.
+    Hello hello;
+    CHECK(routeControl(b, n, false, hello) == ControlRoute::HuntOnly);
+    CHECK(routeControl(b, n, true, hello) == ControlRoute::Presence);
+    CHECK(hello.flags == HELLO_HUNT && hello.caps == 0x40 && strcmp(hello.name, "qrnode") == 0);
+    CHECK(routeControl(b, n - 2, true, hello) == ControlRoute::Drop);
+    CHECK(routeControl(b, 0, true, hello) == ControlRoute::Drop);
+    CHECK(routeControl(b, ENV_PAYLOAD + 1, true, hello) == ControlRoute::Drop);
+    n = encodeHello(1, "vizinho", b, sizeof(b));
+    CHECK(routeControl(b, n, false, hello) == ControlRoute::Drop);
+    CHECK(routeControl(b, n, true, hello) == ControlRoute::Presence && hello.flags == 0);
+    n = encodeSid(OP_KEEP, 42, b, sizeof(b));
+    CHECK(routeControl(b, n, false, hello) == ControlRoute::Drop);
+    CHECK(routeControl(b, n, true, hello) == ControlRoute::Command);
     LeaseTable<4> lt;
     CHECK(lt.count() == 0);
     lt.open(1, 0, 0, 1000);
@@ -3765,7 +4014,64 @@ static void testKeyboardMap() {
 
 
 // ============================================================
+static void testBtPcm() {
+    CHECK(BtAudio::staleSamples(0, 44100) == 0);
+    CHECK(BtAudio::staleSamples(2822, 44100) == 0);
+    CHECK(BtAudio::staleSamples(2823, 44100) == 2823 - 1411);
+    CHECK(BtAudio::staleSamples(22050, 44100) == 22050 - 1411);
+    CHECK(BtAudio::staleSamples(48000, 48000) == 48000 - 1536);
+    BtAudio::Reconnect boot;
+    CHECK(!boot.due(4999999) && boot.due(5000000));
+    boot.attempted(5000000);
+    CHECK(!boot.due(29999999) && boot.due(30000000));
+    boot.attempted(30000000);
+    CHECK(!boot.due(89999999) && boot.due(90000000));
+    boot.attempted(90000000);
+    CHECK(!boot.due(180000000));
+    boot = {};
+    boot.cancel();
+    CHECK(!boot.due(6000000));
+    BtAudio::Media wake;
+    CHECK(wake.writeTimeout() > 1333000 && wake.requestStart(0));
+    CHECK(!wake.requestStart(1333000) && !wake.requestPause(2500000, 0));
+    CHECK(wake.requestStart(2500000));
+    wake.started(2600000);
+    CHECK(wake.writeTimeout() == 900000);
+    BtAudio::Media media;
+    CHECK(!media.requestPause(3000000, 0)); // conectou sem tocar
+    CHECK(media.requestStart(3100000));
+    CHECK(!media.requestStart(3110000));
+    media.started(3200000);
+    CHECK(!media.requestStart(4400000));
+    CHECK(!media.requestPause(4400000, 16)); // ainda ha PCM na fila
+    media.started(4400000); // ultimo bloco entregue ao codec
+    CHECK(!media.requestPause(5599999, 0));
+    CHECK(media.requestPause(5600000, 0));
+    CHECK(!media.requestStart(5600010)); // espera a confirmacao
+    media.paused();
+    CHECK(!media.requestPause(8000000, 0));
+    CHECK(media.requestStart(8000001));
+    int16_t stereo[480][2];
+    for (int i = 0; i < 480; i++) { stereo[i][0] = i; stereo[i][1] = -i; }
+    for (uint32_t rate : {8000u, 16000u, 22050u, 44100u, 48000u}) {
+        BtAudio::Converter c{rate, 44100};
+        int n = 0;
+        bool valid = true;
+        auto emit = [&](int16_t l, int16_t r) {
+            if (l != -r || (rate == 44100 && l != n)) valid = false;
+            ++n;
+            return true;
+        };
+        CHECK(c.convert(stereo, 13 * 4, emit));
+        CHECK(c.convert(stereo+13, sizeof(stereo) - 13 * 4, emit));
+        CHECK(valid && n == int((480 * 44100 + rate - 1) / rate));
+        CHECK(!c.convert(stereo, 3, emit));
+        CHECK(!c.convert(stereo, sizeof(stereo), [](int16_t, int16_t) { return false; }));
+    }
+}
+
 int main() {
+    testBtPcm();
     testSemVer();
     testFsJail();
     testPermissions();
@@ -3785,7 +4091,10 @@ int main() {
     testDirtyRects();
     testDirtyRectsScattered();
     testJsonMap();
+    testCelerLink();
     testNetFrame();
+    testNetTx();
+    testPackDirect();
     testResProto();
     testResMeta();
     testResGpioOps();

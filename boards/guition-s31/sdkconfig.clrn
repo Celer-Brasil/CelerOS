@@ -1,0 +1,4 @@
+# Bancada S31, ESP-IDF v6.2-beta1. Usar apenas com apps e blobs confiaveis.
+# A janela cacheavel inteira da PSRAM fica RWX (inclusive texto e rodata
+# do firmware). Manter o PMP da RAM interna e o XIP dos defaults da placa.
+CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION=n

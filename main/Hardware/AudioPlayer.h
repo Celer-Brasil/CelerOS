@@ -15,6 +15,7 @@
 
 #if CONFIG_CELEROS_AUDIO
 #include "driver/i2s_std.h"
+#include "../Bluetooth/BtAudio.h"
 
 namespace AudioPlayer {
 
@@ -65,7 +66,8 @@ public:
     // false = alto-falante ocupado, sem audio na placa, gravacao em curso
     // (codec) ou sem RAM — quem chama cai no arquivo. Um requestStop velho
     // e limpo aqui, como no playWav.
-    bool begin(uint32_t sampleRate, size_t capBytes);
+    // Em jogos o Bluetooth prioriza PCM recente. TTS e I2S drenam a fila inteira.
+    bool begin(uint32_t sampleRate, size_t capBytes, bool interactive = false);
     // Enfileira BYTES de PCM16 mono LE como chegam da rede (byte impar fica
     // para o proximo write). So bloqueia com a fila cheia (fala maior que a
     // capacidade). false = corte pedido ou feed fechado.
@@ -88,6 +90,7 @@ public:
 
 private:
     static void playerTask(void* arg);
+    BtAudio::Stream _bt;
     i2s_chan_handle_t _tx = nullptr;
     bool _keep = false;   // canal persistente (sem codec): fica no silencio
     bool _held = false;   // posse da guarda s_playing (end() so solta o que pegou)
@@ -135,7 +138,7 @@ inline void feedWatchdog() {}
 class PcmFeed {
 public:
     ~PcmFeed() {}
-    inline bool begin(uint32_t, size_t) { return false; }
+    inline bool begin(uint32_t, size_t, bool = false) { return false; }
     inline bool write(const void*, size_t) { return false; }
     inline void start() {}
     bool started() const { return _go; }

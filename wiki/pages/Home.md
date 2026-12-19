@@ -27,6 +27,12 @@ development.
 
 ## What's new
 
+**Firmware 1.19.0 · JS API 63**
+
+* The Guition JC1060F570C gets a factory package and a dedicated OTA channel. Its six-column launcher tracks page drags on the 1024 × 600 display.
+* The standard build uses NimBLE for Celer Link, CelerNet and HID. The optional A2DP profile provides `System.btAudio`. The experimental S31 native loader is disabled by default.
+* After updating the firmware, open the App Store to update apps and modules. OTA preserves installed apps and data.
+
 Firmware 1.18.0 — the native-glass round (JS API levels 59–62):
 
 * **Native core draws straight to the glass** — `System.nativeScreen()` (API 60) hands the loaded blob a framebuffer view (the RGB panel's own framebuffer on the SmartDisplay, lines shipped by GDMA) and `System.nativeGrab()` reads it back; the Anemoia NES emulator runs 52–60 fps with sound at 480x450. `System.setAlpha(0..255)` (API 59) blends the immediate primitives with the target ([JS API](/Celer-Brasil/CelerOS/wiki/JS-API)).
@@ -97,7 +103,7 @@ Earlier in the 1.5 cycle: on-device AI (`AI.chat`, API 18–20), voice and the *
 | Page | What it covers |
 |---|---|
 | [Supported boards](/Celer-Brasil/CelerOS/wiki/Supported-Boards) | The SmartDisplay 4", the CYD family, the robot dog, the Waveshare watch and the barebone devkit — and how to add a new board |
-| [Building and flashing](/Celer-Brasil/CelerOS/wiki/Building-and-Flashing) | ESP-IDF 6.1, per-board builds, the LittleFS data partition and the test harness |
+| [Building and flashing](/Celer-Brasil/CelerOS/wiki/Building-and-Flashing) | ESP-IDF v6.2-beta1, per-board builds, the LittleFS data partition and the test harness |
 | [Troubleshooting](/Celer-Brasil/CelerOS/wiki/Troubleshooting) | Common build, flash, touch, Wi-Fi and web problems — and their fixes |
 | [Architecture](/Celer-Brasil/CelerOS/wiki/Architecture) | Boot flow, firmware layers, the JS runtime and code conventions |
 | [Robot dog](/Celer-Brasil/CelerOS/wiki/Robot-Dog) | The SpotPear/ZZPET robot dog: full reverse-engineered pinout, bring-up firmware, the CelerOS board, the BLE "Celer Link" remote and voice commands ("hi celer, senta") |
@@ -120,7 +126,7 @@ the sidebar has the Portuguese translations.
 ## Feature summary
 
 * **JavaScript app runtime** — interactive ES5 apps run natively on Duktape
-  (API level 62): canvas-style drawing, touch and the coupled on-screen
+  (API level 63): canvas-style drawing, touch and the coupled on-screen
   keyboard, file system, HTTP/JSON networking.
 * **On-device AI & voice** — `AI.chat()` talks to DeepSeek or OpenRouter
   from any app (async, TLS, function calling; keys stay outside the JS

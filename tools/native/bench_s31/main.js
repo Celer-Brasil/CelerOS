@@ -50,11 +50,15 @@ function bench(core, rom, width, kb, mode) {
     }
 }
 function compare(core, rom, width, kb) {
+    if (!compareCore) return bench(core, rom, width, kb, "new");
+    if (compareCore !== core) return;
     var ref = bench(core, rom, width, kb, "ref");
     if (bench(core, rom, width, kb, "new") !== ref) throw Error("tamanho PCM " + core);
 }
 try {
     if (W !== 1024 || H !== 600) throw Error("esperado 1024x600");
+    if (!S.getInfo().hasNative || typeof S.nativeLoad !== "function") throw Error("CLRN indisponivel");
+    log("CLRN " + dir + " " + (compareCore || "otimizados"));
     compare("a2600", "joystick.bin", 800, 1500);
     compare("nes", "nrom.bin", 640, 1700);
     compare("snes", "lorom.bin", 686, 3600);

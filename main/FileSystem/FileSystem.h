@@ -88,7 +88,8 @@ public:
     static std::string getFileMD5(const char* path);
     
     // Mounting/Formatting
-    static bool mountSD();
+    /** @brief So o boot pode consumir um pedido explicito de formato. */
+    static bool mountSD(bool boot = false);
     static void unmountSD();
     /** @brief SD montado em /sd (barato: nao toca o FatFs). */
     static bool sdMounted();

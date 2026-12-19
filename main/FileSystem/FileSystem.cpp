@@ -165,7 +165,7 @@ bool FileSystem::init() {
     }
 
     // --- SD em /sd ---
-    if (!mountSD()) {
+    if (!mountSD(true)) {
         ESP_LOGW(FS_TAG, "SD Card Mount Failed");
         success = false;
     }
@@ -173,13 +173,10 @@ bool FileSystem::init() {
     return success;
 }
 
-bool FileSystem::mountSD() {
 #if CONFIG_CELEROS_SD_CARD
-    if (s_sd_card != nullptr) return true;
-
+static bool prepareSdSpi(const SdConfig& sd, sdmmc_host_t& host, sdspi_device_config_t& slot) {
     // Host do perfil: -1 = SPI2 (classico). Placas com display no SPI2
     // (ex.: QSPI do watch) apontam o SPI3 no perfil.
-    const SdConfig& sd = Board::profile().sd;
     spi_host_device_t sdHost = (sd.spiHost >= 0)
         ? (spi_host_device_t)sd.spiHost : (spi_host_device_t)CELEROS_SD_SPI_HOST;
 
@@ -235,16 +232,26 @@ bool FileSystem::mountSD() {
         s_isr_installed = true;
     }
 
-    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot.host_id = sdHost;
     slot.gpio_cs = (gpio_num_t)Board::profile().sd.cs;
     slot.gpio_cd = GPIO_NUM_NC;
 
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.slot = sdHost;
+    return true;
+}
+#endif
+
+bool FileSystem::mountSD(bool boot) {
+#if CONFIG_CELEROS_SD_CARD
+    if (s_sd_card != nullptr) return true;
+
+    const SdConfig& sd = Board::profile().sd;
+    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    if (!sd.mountNative && !prepareSdSpi(sd, host, slot)) return false;
 
     esp_vfs_fat_mount_config_t mountcfg = {};
-    s_sdFormatNext = sdFormatFlagGet();   // "sd format" pediu: formata no boot
+    s_sdFormatNext = boot && sdFormatFlagGet();   // "sd format" pediu: formata no boot
     mountcfg.format_if_mount_failed = s_sdFormatNext;
     mountcfg.max_files = 5;
     mountcfg.allocation_unit_size = 16 * 1024;
@@ -257,10 +264,11 @@ bool FileSystem::mountSD() {
     esp_err_t err1 = ESP_FAIL;
     for (int i = 0; i < 2; i++) {
         host.max_freq_khz = kHz[i];
-        err = esp_vfs_fat_sdspi_mount("/sd", &host, &slot, &mountcfg, &s_sd_card);
+        err = sd.mountNative ? sd.mountNative(kHz[i], &mountcfg, &s_sd_card)
+                             : esp_vfs_fat_sdspi_mount("/sd", &host, &slot, &mountcfg, &s_sd_card);
         if (err == ESP_OK) break;
         if (i == 0) err1 = err;
-        ESP_LOGW(FS_TAG, "sdspi mount falhou a %d kHz: %s", kHz[i],
+        ESP_LOGW(FS_TAG, "SD mount falhou a %d kHz: %s", kHz[i],
                  esp_err_to_name(err));
         s_sd_card = nullptr;
         if (i == 0) {

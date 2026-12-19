@@ -2,7 +2,7 @@
 
 **English** | [Português (BR)](/Celer-Brasil/CelerOS/wiki/Compilando-e-Gravando)
 
-CelerOS 1.2+ is plain **ESP-IDF 6.1** (no Arduino/PlatformIO layer).
+CelerOS builds with **ESP-IDF v6.2-beta1**. Use a fresh build directory when switching SDKs.
 
 ## Just flashing a board? (factory release, no toolchain)
 
@@ -31,7 +31,7 @@ releases are for first flashes.
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
 git submodule update --init          # LovyanGFX
-source ~/esp/v6.1/esp-idf/export.sh  # ESP-IDF v6.1 installed
+source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1 installed
 ```
 
 Third-party components (ArduinoJson, esp_littlefs, nlohmann/json) are pulled
@@ -44,6 +44,9 @@ The target is chosen with `-DCELEROS_BOARD=` (`smartdisplay` is the
 default):
 
 ```bash
+# Guition JC1060F570C (ESP32-S31)
+idf.py -B build-guition-s31 -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 build
+
 # SmartDisplay 4" (ESP32-S3)
 idf.py -B build -DSDKCONFIG=build/sdkconfig \
   -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/smartdisplay/sdkconfig.defaults" \

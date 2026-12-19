@@ -127,12 +127,14 @@ public:
     // Desliga e persiste "celernet"="0".
     static bool stop();
     static bool active();
+    // Leitura atomica para os callbacks do host, sem pegar o mutex da malha.
+    static bool burstPending();
 
     // Mensagem para TODA a rede (flood com ttl saltos; clamp 1..8). Entra na
     // fila do TX (nao bloqueia); false = malha desligada/fila cheia.
     static bool broadcast(const void* data, size_t len, uint8_t ttl);
 
-    // Unicast: so o dst entrega (o flood segue inteiro). urgent=true fura a
+    // Unicast: o flood termina no destino (inclui o PC). urgent=true fura a
     // fila do TX (handoff na frente do BEAT). copies>1 reenvia a mensagem
     // com seq novo (redundancia para unicast sem ACK — a ENTREGA pode
     // duplicar; o consumidor trata idempotencia, ex.: msgId no envelope).

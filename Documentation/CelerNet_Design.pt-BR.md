@@ -236,34 +236,55 @@ salt do HKDF: "celernet-v3"
   enquanto o próprio TX está pendente). Prova de vida = BEAT **ou** o HELLO
   autenticado do ESP-NOW (5 s, `CelerNet::touchAlive`): com o WiFi no ar o
   coex entrega ~metade dos BEATs e o vizinho saía e voltava a cada 1–2 min
-  (bancada 2026-10-17). O HELLO só renova um nó já ouvido — nome, caps,
-  saltos e RSSI seguem vindo do BEAT. Discovery é **passivo**: aparece quem você
-  ouve; caminho mais curto fresco vence (hops/RSSI).
+  (bancada 2026-10-17). Na tabela BLE o HELLO só renova um nó já ouvido.
+  O BEAT fornece nome e capacidades. Um quadro BLE por um caminho mais
+  longo renova a presença, mas só substitui os saltos e o RSSI se o caminho
+  preferido não for ouvido há pelo menos 6 s. Um caminho mais curto volta
+  a ser preferido imediatamente.
 - Endereçamento aceita id `A1B2` (4 hex) ou **nome** case-insensitive
   (`CelerNet.cpp:1017`).
 - Caps (bitmask, `NetFrame.h:59-65`): `SPEAKER 0x01, MIC 0x02, DISPLAY
   0x04, MOTORS 0x08, LEDS 0x10, HUB 0x20, CAMERA 0x40` — derivadas do
   perfil da placa e publicadas no BEAT.
-- Presença redundante por ESP-NOW: `OP_HELLO` broadcast a cada 5 s
-  (`ResProto.h:52-56`) alcança quem a malha BLE não ouve (esp32-cam em coex).
+- O broadcast `OP_HELLO` a cada 5 s alcança quem a malha BLE não ouve
+  (esp32-cam em coex). O receptor valida o HELLO da rede primária e
+  atualiza a tabela de recursos na chegada, sem ocupar uma das seis vagas
+  da fila de comandos. Na rede secundária só responde à busca de canal.
 
 ### 5.4 Tráfego: flood, unicast, cópias
 
 - **Token bucket**: 16 fichas de rajada, 8/s — limita o roubo do
   advertising conectável (`CelerNet.cpp:243`).
-- Fila TX/relay de **96 quadros** na PSRAM, tudo-ou-nada por mensagem.
+- A fila de transmissão e repetição comporta **96 quadros** na PSRAM.
+  Um índice de 16 bytes na RAM interna identifica as posições ocupadas.
+  Se a cifra falhar, a fila descarta todas as cópias da mensagem e as
+  sequências reservadas continuam consumidas.
+- O destino do unicast, inclusive o gateway que recebe em nome do PC, entrega a
+  mensagem sem retransmiti-la. Os nós intermediários continuam repetindo
+  os quadros, assim como os destinatários de broadcast.
 - Relay: jitter `40 + ttl*40 + rand(200)` ms; FRAG atrasa a rajada inteira
   (`deferFragRelays`); supressão se vizinho do mesmo nível repetiu com
   RSSI ≥ −60.
 - **Unicast com cópias** (1..3, default 2): cada cópia sai com seq novo,
   espaçada ~1,5 s. Sem ACK — a confiabilidade vem da cópia + dedup.
-- Scanner passivo contínuo 10/10 ms; duty 100/30 ms com enlace GATT vivo;
-  bits de coex WiFi×BLE configuráveis.
+- O scanner passivo escuta por 10 ms a cada 10 ms ou por 30 ms a cada
+  100 ms com enlace GATT ativo. A escuta pausa durante a rajada de
+  transmissão. Cada anúncio tem um identificador para que o aviso de
+  conclusão de um anúncio antigo não interrompa o atual.
 - Anti-replay: janela deslizante de 64 seqs por (rede, origem), commit
   **depois** do MIC (`NetFrame.h:210-280`). Seqs de 24 bits reservadas em
   blocos de 4096 no NVS para o nonce nunca repetir após reboot.
 - Remontador: 4 slots, junta fragmentos de qualquer cópia pela chave
   (src, seqZero), slot vence em 6 s.
+
+**Latência da resposta no simulador.** O cenário
+`node test/meshsim/run.js "unicast termina"` usa dois nós sem perda.
+A origem envia 434 bytes em duas cópias aos 4 s. Aos 9,5 s, o destino
+envia uma resposta de um quadro. O teste mede da entrada da resposta na
+fila até sua chegada à origem. Com as sementes 1 a 31, a mediana caiu de
+2.988 ms para 140 ms ao eliminar as 62 retransmissões no destino.
+O modelo usa 125 ms por quadro e não reproduz a disputa do rádio com o
+Wi-Fi. Para medir o enlace físico, use `test/apps/MeshLab` em duas placas.
 
 ### 5.5 Limites e tempos (bancada)
 
@@ -333,7 +354,7 @@ O servidor de recursos de cada nó mantém até **12 recursos locais**
 | CLOSE | 7 | cli→srv | `[sid u16]` |
 | REVOKE | 8 | srv→cli | `[sid u16][motivo u8]` |
 | DATA | 9 | ambos | `[sid u16][seq u16][bytes ≤425]` |
-| HELLO | 10 | broadcast ESP-NOW | `[caps u8][nlen u8][nome]` |
+| HELLO | 10 | broadcast ESP-NOW | `[caps u8][nlen u8][nome][flags u8 opcional]` |
 
 Tipos: `DATA=0, MIC=1, SPEAKER=2, CAMERA=3`. Flags do LIST:
 `BUSY 0x01, SHARED 0x02, READY 0x04`. Motivos de REFUSE/REVOKE:
@@ -654,6 +675,10 @@ vale até a sessão acabar.
   destino) quando o ESP-NOW está de pé — como o controle dos recursos já
   fazia. O `msgId` deduplica. Bancada: com WiFi no AP, a malha entregou ~25%
   dos quadros entre duas 4848; com a cópia, 19/19 pings ao PC.
+- Quando falta memória para a tarefa de recepção `res_rx` ou para seu
+  buffer, o ciclo de serviço recebe os envelopes do Pack pelo ESP-NOW.
+  Ele aplica o mesmo filtro de rede primária e destino e tenta iniciar
+  a tarefa novamente a cada 10 segundos.
 - **Caça de canal**: nó fora de AP (canal livre), sem sessão ESP-NOW e sem
   ouvir a matilha há 20 s varre 1..13 (400 ms) com `HELLO` + `HELLO_HUNT`;
   quem ouve responde na hora e o caçador fica no canal. Bancada: a esp32-cam

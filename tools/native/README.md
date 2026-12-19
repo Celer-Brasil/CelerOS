@@ -33,10 +33,9 @@ tools/native/
 
 O mesmo app leva `*_core.bin` para o S3 e `*_core_s31.bin` para o S31.
 `celeros.emu` 0.4.1 seleciona o arquivo. O firmware precisa expor
-`System.getInfo().hasNative` e video direto. A bancada usou ESP-IDF 6.1.
+`System.getInfo().hasNative` e video direto.
 No 6.1.1 e no 6.2-beta1, com PMP e protecao previa da PSRAM, o heap
-nao permite execucao. Nesse perfil a API fica indisponivel. Mantenha
-a protecao ligada.
+nao permite execucao. Nesse perfil o carregamento dinamico fica indisponivel.
 
 Na tag v6.2-beta1, [XIP no S31](https://github.com/espressif/esp-idf/blob/v6.2-beta1/components/esp_psram/esp32s31/Kconfig.spiram#L57-L66)
 move as instrucoes do firmware para a PSRAM durante o boot. Com o
@@ -44,14 +43,18 @@ move as instrucoes do firmware para a PSRAM durante o boot. Com o
 o [mapa PMP](https://github.com/espressif/esp-idf/blob/v6.2-beta1/components/esp_hw_support/port/esp32s31/cpu_region_protect.c#L225-L250)
 da permissao RX ao texto ate `_instruction_reserved_end`, R aos dados
 constantes e RW ao heap. O CLRN carregado por `nativeLoad` fica no heap.
-Essa verificacao foi feita no codigo e no preprocessador com as opcoes
-da Guition. A medicao de desempenho abaixo usa 6.1.0.
+O [perfil de bancada da Guition](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs)
+usa `CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION=n` no 6.2-beta1.
+O PMP interno continua ativo. Toda a PSRAM cacheavel fica RWX, inclusive
+o codigo e as constantes do firmware. Use apenas apps e arquivos confiaveis.
+O SHA-256 do CLRN detecta corrupcao, mas qualquer autor pode gerar o hash.
 
 O S31 usa CLRN v2, chip 2, ABI `ilp32f` e `medany`. O loader mantem a
 distancia entre instrucoes e globais na PSRAM, sincroniza os caches e
 executa `fence.i`. O builder recusa `.clrn_fast` movel e desliga o
-relaxamento do linker e os acessos via `gp`. O perfil otimizado habilita
-B, Zcb, Zcmp e XespLoop. Confira no ELF as instrucoes realmente emitidas
+relaxamento do linker e os acessos via `gp`. O perfil otimizado usa
+`-O3` e habilita B, Zcb, Zcmp, XespLoop e XespV. A referencia usa
+`-O2` e RV32IMAFC. Confira no ELF as instrucoes realmente emitidas
 (por exemplo, `sh2add`, `bexti` e `rev8`). O codigo nao exige SIMD.
 
 ```sh
@@ -73,14 +76,32 @@ STAMP_PLACE guarda o bit 10 de x+256. A posicao y continua em 20..29.
 O script gera um app temporario em uma pasta nova. Usa g++ no host e
 o toolchain RISC-V do IDF. As ROMs sao a fixture de joystick do Atari,
 um NROM com fundo animado e a ROM 65816 de `test/cpp/snes_test.cpp`.
+O teste padrao roda os tres cores otimizados. Para comparar com a referencia,
+passe `--compare a2600`, `--compare nes` ou `--compare snes` ao `build.py`
+em uma pasta nova por vez. Os seis blobs juntos excedem o limite de 512 KiB
+por app no toolchain 6.2-beta1.
 
 ```sh
 python3 tools/native/bench_s31/build.py /tmp/RV31Test
-python3 tools/celerctl.py -p /dev/ttyACM0 apps install /tmp/RV31Test
+python3 tools/celerctl.py -p /dev/ttyACM0 apps install --sd /tmp/RV31Test
+python3 tools/celerctl.py -p /dev/ttyACM0 shell 'grant RV31Test'
 python3 tools/celerctl.py -p /dev/ttyACM0 apps run RV31Test
 # Depois de o app voltar ao launcher
 python3 tools/celerctl.py -p /dev/ttyACM0 shell 'cat /local/rv31testrun.txt'
 ```
+
+Confira a origem `CLRN /sd/apps/RV31Test/`, os resultados de cada core e
+`done` no fim do log. Para testar a LittleFS, remova o app de teste com
+`apps rm --sd RV31Test` e repita a instalacao sem `--sd`.
+
+Em 2026-12-18, na Guition com ESP-IDF 6.2-beta1, `sdkconfig.audio` e
+`sdkconfig.clrn`, os tres cores otimizados passaram pelo microSD e pela
+LittleFS no mesmo boot. Cada um executou 240 quadros, gerou PCM e salvou
+e restaurou o estado. O log mostrou `exec=data` na PSRAM, com reuso do
+mesmo endereco pelo NES e pelo SNES. O teste verifica a quantidade de
+PCM gerada, sem avaliar a reproducao nos fones.
+
+### Medicoes anteriores com ESP-IDF 6.1.0
 
 Guition a 320 MHz, 60 quadros de aquecimento e 180 medidos por variante.
 As duas geram PCM e renderizam todos os quadros. O total mede

@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 #include "JSBindings.h"
+#include "NativeSupport.h"
 #include "../USBDevice/LogSink.h"
 #include "../Kernel/Core/CelerKernel.h"
 #include "../Display/Layout.h"
@@ -373,7 +374,7 @@ duk_ret_t JSBindings::js_getInfo(duk_context *ctx) {
     putBool(ctx, "hasBtHid", false);
 #endif
     // API 57: codigo nativo carregavel (System.native*, flag de build)
-#if CONFIG_CELEROS_JS_NATIVE
+#if CELEROS_NATIVE_AVAILABLE
     putBool(ctx, "hasNative", true);
 #else
     putBool(ctx, "hasNative", false);
@@ -540,7 +541,7 @@ duk_ret_t JSBindings::js_getIPAddress(duk_context *ctx) {
 }
 
 duk_ret_t JSBindings::js_isWiFiActive(duk_context *ctx) {
-    duk_push_boolean(ctx, WebManager::isActive());
+    duk_push_boolean(ctx, WebManager::isWifiConnected());
     return 1;
 }
 

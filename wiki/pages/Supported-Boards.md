@@ -8,6 +8,7 @@
 
 | Board | SoC | Display | Touch | Notes |
 |---|---|---|---|---|
+| [**Guition 7"** (JC1060F570C)](https://github.com/Celer-Brasil/CelerOS/blob/main/boards/guition-s31/README.md) | ESP32-S31 | 7" IPS 1024x600 RGB | Capacitive GT911 | 16 MB flash / 16 MB PSRAM, SDMMC microSD, RX8025, ES8389, Ethernet and RS485. Factory image and OTA |
 | **SmartDisplay 4"** (Guition ESP32-S3-4848S040) | ESP32-S3-N16R8 | 4" IPS 480x480 RGB (ST7701) | Capacitive GT911 | 16 MB flash / 8 MB PSRAM, microSD, I2S speaker (NS4168); "Y" SKUs with relays; Celer Link BLE (NimBLE) |
 | **CYD** (ESP32-2432S028R, "Cheap Yellow Display") | ESP32 | 2.8" ILI9341 320x240 SPI | Resistive XPT2046 | No PSRAM; CH340 serial; asks for touch calibration on first boot; simpler UI ([see below](#cyd-classic-esp32)) |
 | **CYD-VSPI** (untested variant) | ESP32 | 2.8" ILI9341 320x240 SPI | Resistive XPT2046 | Legacy pinout (TFT on VSPI 18/23/19, shared touch bus, backlight GPIO22) kept for boards wired that way — **never tested on hardware**; build with `-DCELEROS_BOARD=cyd-vspi` |

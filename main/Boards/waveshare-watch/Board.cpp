@@ -68,7 +68,7 @@ static const BoardProfile s_profile = {
     .imuStepHistory = Motion::stepHistory,  // Sensors.stepHistory() (API 15)
     .imuTemp  = Motion::temp,    // Sensors.temp() — die do QMI8658
     .audioPaPin = 46,            // amp PA: alto so durante o beep
-    .audioCodecWake = []() {
+    .audioCodecWake = [](uint32_t) {
         return Es8311::init() && Es8311::unmuteVolume(BoardIO::volumePct());
     },
     .audioCodecSleep = []() { Es8311::shutdown(); },

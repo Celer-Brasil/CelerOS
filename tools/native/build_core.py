@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Constroi um blob nativo CLRN (v2, relocavel) para o carregador de apps.
 
-Fluxo: compila UM fonte (C ou C++ freestanding) com a toolchain Xtensa ou RISC-V do
+Fluxo: compila fontes C e C++ freestanding com a toolchain Xtensa ou RISC-V do
 IDF, liga em base 0 com linker script proprio, EXTRAI as relocacoes
 absolutas (R_XTENSA_32 ou R_RISCV_32) e monta o arquivo: cabecalho + imagem plana
 [code][data] + tabela de relocacoes. O loader do firmware
@@ -34,7 +34,7 @@ Gates (qualquer desvio barra o build):
      PC-relativos e diferencas de enderecos ja resolvidas nao entram.
   4. entradas = funcoes core_* em ORDEM DE ENDERECO (nm -n), maximo 8.
 
-Uso: python3 tools/native/build_core.py --src ARQ [--target esp32s3|esp32s31] --out ARQ
+Uso: python3 tools/native/build_core.py --src ARQ [--src ARQ ...] [--target esp32s3|esp32s31] --out ARQ
 """
 
 import argparse
@@ -71,7 +71,7 @@ VERBOSE_RELOCS = os.environ.get("CLRN_VERBOSE_RELOCS") == "1"
 CXX_FLAGS = ["-std=c++17", "-fno-exceptions", "-fno-rtti",
              "-fno-threadsafe-statics", "-fno-use-cxa-atexit",
              "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-COMMON_FLAGS = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-pic",
+COMMON_FLAGS = ["-ffreestanding", "-fno-builtin", "-fno-pic",
                 "-fno-pie", "-fno-stack-protector", "-fomit-frame-pointer",
                 "-fno-tree-loop-distribute-patterns"]
 XTENSA_FLAGS = ["-mtext-section-literals", "-mno-longcalls"]
@@ -80,7 +80,7 @@ XTENSA_FLAGS = ["-mtext-section-literals", "-mno-longcalls"]
 RV_FLAGS = ["-mabi=ilp32f", "-mtune=esp-base", "-mcmodel=medany",
             "-msmall-data-limit=0", "-mno-relax", "-falign-functions=4"]
 RV_BASE = "rv32imafc_zicsr_zifencei"
-RV_S31 = "rv32imafcb_zicsr_zifencei_zcb_zcmp_xesploop"
+RV_S31 = "rv32imafcb_zicsr_zifencei_zcb_zcmp_xesploop_xespv"
 RV_RELATIVE = {"R_RISCV_" + k for k in (
     "PCREL_HI20", "PCREL_LO12_I", "PCREL_LO12_S", "BRANCH", "JAL",
     "CALL", "CALL_PLT", "RVC_BRANCH", "RVC_JUMP", "NONE")}
@@ -232,24 +232,29 @@ def build():
         arch += ["-DCLRN_BASELINE"] if args.baseline else ["-mno-cm-popret"]
     elif args.baseline:
         die("--baseline exige --target esp32s31")
-    src = args.src
-    is_cxx = src.lower().endswith((".cpp", ".cc", ".cxx"))
-    cc = tc["g++"] if is_cxx else tc["gcc"]
     with tempfile.TemporaryDirectory(prefix="celeros-native-") as tmp:
-        obj = os.path.join(tmp, "core.o")
         elf = os.path.join(tmp, "core.elf")
         binf = os.path.join(tmp, "core.bin")
         lds = os.path.join(tmp, "blob.ld")
 
-        # 1. compilar o TU unico (freestanding; o blob nao chama libc —
-        #    quem precisa de mem* usa tools/native/runtime.c incluido no TU).
-        cmd = [cc] + arch + COMMON_FLAGS + (CXX_FLAGS if is_cxx else ["-std=c11"])
+        # 1. Um objeto por fonte, mesmo quando ha nomes iguais em pastas
+        # distintas. A ordem de --src tambem e a ordem de link.
+        opt = "-O3" if rv and not args.baseline else "-O2"
+        common = [opt] + arch + COMMON_FLAGS
         for inc in args.include or []:
-            cmd += ["-I", os.path.abspath(inc)]
-        cmd += ["-c", src, "-o", obj]
-        r = run(cmd)
-        if r.returncode != 0:
-            die("compilacao falhou", r.stderr)
+            common += ["-I", os.path.abspath(inc)]
+        objects = []
+        languages = set()
+        for i, src in enumerate(args.src or [SRC]):
+            is_cxx = src.endswith(".C") or src.lower().endswith((".cpp", ".cc", ".cxx"))
+            languages.add("C++" if is_cxx else "C")
+            cc = tc["g++"] if is_cxx else tc["gcc"]
+            cmd = [cc] + common + (CXX_FLAGS if is_cxx else ["-std=c11"])
+            obj = os.path.join(tmp, "core%d.o" % i)
+            r = run(cmd + ["-c", os.path.abspath(src), "-o", obj])
+            if r.returncode != 0:
+                die("compilacao falhou: %s" % src, r.stderr)
+            objects.append(obj)
 
         # 2. ligar em base 0 mantendo as relocacoes (--emit-relocs): a
         #    tabela vira dado do blob e o loader soma a base no destino.
@@ -271,7 +276,7 @@ def build():
                     # loader mover inteiro para a RAM interna
                     "  .clrn_fast : ALIGN(16) { *(.clrn_fast*) }\n}\n")
         r = run([tc["gcc"]] + arch + ["-nostdlib", "-Wl,--emit-relocs",
-                 "-Wl,--build-id=none", "-Wl,-T," + lds, "-o", elf, obj])
+                 "-Wl,--build-id=none", "-Wl,-T," + lds, "-o", elf] + objects)
         if r.returncode != 0:
             die("link falhou (simbolo externo = blob nao autocontido; "
                 "mem*/malloc vem do runtime freestanding)", r.stderr)
@@ -368,7 +373,7 @@ def build():
 
         print("blob nativo OK: %s" % out)
         print("  imagem %d B (%s) + %d relocs + cabecalho %d B = %d B"
-              % (len(image), "C++" if is_cxx else "C", len(sites),
+              % (len(image), "/".join(sorted(languages)), len(sites),
                  HEADER_SIZE, HEADER_SIZE + len(image) + 4 * len(sites)))
         print("  bss %d B @ 0x%x (fast %d B no fim) | chip=%s(%d) api=%d "
               "sha256=%s" % (bss_size, bss_off, fast_size, args.target, CHIPS[args.target], API_LEVEL,
@@ -384,8 +389,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--target", choices=CHIPS, default="esp32s3")
     p.add_argument("--baseline", action="store_true", help="RV32 sem Zb/Zc e sem copia parcial do Atari")
-    p.add_argument("--src", default=SRC,
-                   help="fonte unico do blob (C ou C++; default hello de teste)")
+    p.add_argument("--src", action="append",
+                   help="fonte C ou C++ (repetivel em ordem de link; padrao: hello de teste)")
     p.add_argument("--out")
     p.add_argument("--include", action="append",
                    help="diretorio de include extra (repetivel)")
@@ -397,5 +402,4 @@ if __name__ == "__main__":
         if args.target != "esp32s3":
             p.error("informe --out para nao sobrescrever o blob Xtensa")
         args.out = os.path.join(HERE, "..", "..", "hub_apps", "Bench Nativo", "core_native_test.bin")
-    args.src = os.path.abspath(args.src)
     build()

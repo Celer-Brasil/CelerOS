@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-# Placa alvo: smartdisplay | cyd | cyd-vspi | spotpear-dog | waveshare-watch.
+# Placa alvo: veja boards/boards.json (default smartdisplay).
 # Passar no configure: idf.py -DCELEROS_BOARD=cyd ...
 set(CELEROS_BOARD "smartdisplay" CACHE STRING "CelerOS target board")
 
@@ -18,5 +18,48 @@ if(NOT SDKCONFIG_DEFAULTS AND NOT DEFINED ENV{SDKCONFIG_DEFAULTS})
 endif()
 
 
+if(CELEROS_BOARD STREQUAL "guition-s31")
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/main/Boards/guition-s31/CelerFramebuffer")
+    list(APPEND EXCLUDE_COMPONENTS LovyanGFX)
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(CelerOS VERSION 1.18.0)
+if("${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}" VERSION_LESS "6.2")
+    message(FATAL_ERROR "CelerOS usa NimBLE e I2S do ESP-IDF 6.2. Ative v6.2-beta1 (ver .tool-versions) e use um novo diretorio de build.")
+endif()
+project(CelerOS VERSION 1.19.0)
+
+# O IDF ja fornece -march (inclui XespV e XespLoop), -mtune e ABI ilp32f
+# para o S31. Preservar essas flags e a semantica IEEE do JavaScript.
+if(IDF_TARGET STREQUAL "esp32s31" AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+    foreach(component main CelerFramebuffer duktape)
+        idf_component_get_property(lib ${component} COMPONENT_LIB)
+        target_compile_options(${lib} PRIVATE -O3)
+    endforeach()
+endif()
+
+# O DAC do IDF 6.2 mudou. Nenhuma placa usa video composto. Remover
+# apenas o painel CVBS da unidade de plataformas, sem alterar o submodulo.
+if(IDF_TARGET STREQUAL "esp32")
+    idf_component_get_property(lgfx LovyanGFX COMPONENT_LIB)
+    idf_component_get_property(lgfx_dir LovyanGFX COMPONENT_DIR)
+    set(v1 "${lgfx_dir}/src/lgfx/v1")
+    set(platforms "${v1}/lgfx_v1_platforms.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${platforms}")
+    file(READ "${platforms}" drivers)
+    string(REPLACE "#include \"platforms/esp32/Panel_CVBS.inl\"" "" drivers "${drivers}")
+    set(filtered "${CMAKE_BINARY_DIR}/lgfx_platforms.cpp")
+    file(GENERATE OUTPUT "${filtered}" CONTENT "${drivers}")
+    get_target_property(sources ${lgfx} SOURCES)
+    list(FILTER sources EXCLUDE REGEX "(^|/)lgfx_v1_platforms[.]cpp$")
+    set_property(TARGET ${lgfx} PROPERTY SOURCES "${sources};${filtered}")
+    target_include_directories(${lgfx} PRIVATE "${v1}")
+endif()
+
+# GCC 16: -Oz recupera 20 KiB na CYD, mantendo a folga de 64 KiB no slot OTA.
+if(IDF_TARGET STREQUAL "esp32" AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+    foreach(component main duktape LovyanGFX)
+        idf_component_get_property(lib ${component} COMPONENT_LIB)
+        target_compile_options(${lib} PRIVATE -Oz)
+    endforeach()
+endif()

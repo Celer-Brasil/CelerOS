@@ -1,0 +1,9 @@
+{
+  "version": "1.19.0",
+  "api_version": 63,
+  "major_update": false,
+  "minor_update": true,
+  "security_update": false,
+  "changelog": "Canal da Guition JC1060F570C (ESP32-S31, 1024x600).",
+  "guide": "Check for signed firmware in Settings > System Updates."
+}

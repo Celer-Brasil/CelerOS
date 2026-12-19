@@ -16,6 +16,12 @@ desenvolvimento.
 
 ## Novidades
 
+**Firmware 1.19.0 · API JS 63**
+
+* A Guition JC1060F570C ganha pacote de fábrica e canal OTA próprio. O launcher de seis colunas acompanha o arrasto no painel de 1024 × 600.
+* O perfil padrão usa NimBLE para Celer Link, CelerNet e HID. A API `System.btAudio` exige o perfil A2DP opcional. O carregador experimental de código nativo para o S31 fica desativado por padrão.
+* Após atualizar o firmware, abra a Loja para atualizar apps e módulos. A OTA preserva os dados e os apps instalados.
+
 Firmware 1.18.0 — a rodada do vidro nativo (API JS níveis 59–62):
 
 * **Core nativo escreve direto no vidro** — `System.nativeScreen(h, fnIdx, ...)` (API 60) chama uma entrada do blob com uma vista do framebuffer (`&NativeScreen`): o framebuffer do próprio painel RGB na SmartDisplay com as linhas saindo por GDMA, ou o quadro do app com caixa suja nos demais alvos; `System.nativeGrab()` lê o alvo de volta para o scratch do blob. O Anemoia (emulador de NES) foi de 16 para 52–60 fps com som a 480x450 na bancada. `System.setAlpha(0..255)` (API 59) mistura os primitivos imediatos com o alvo — jogo em tela cheia com controles translúcidos por cima.
@@ -129,7 +135,7 @@ toque resistivo), então a experiência é visivelmente mais simples:
 
 ## Funcionalidades
 
-* **Runtime de apps JavaScript** — apps interativos em ES5 rodam nativamente via Duktape (API nível 62): desenho estilo canvas, toque e teclado na tela acoplado (`System.keypad*`), sistema de arquivos com storage privado por app, timers, rede HTTP/JSON (bloqueante e assíncrona) e pacotes multi-arquivo com `require()` (API 23).
+* **Runtime de apps JavaScript** — apps interativos em ES5 rodam nativamente via Duktape (API nível 63): desenho estilo canvas, toque e teclado na tela acoplado (`System.keypad*`), sistema de arquivos com storage privado por app, timers, rede HTTP/JSON (bloqueante e assíncrona) e pacotes multi-arquivo com `require()` (API 23).
 * **IA e voz no aparelho** — `AI.chat()` conversa com a DeepSeek ou a OpenRouter de qualquer app (assíncrono, TLS, function calling; as chaves ficam fora da sandbox JS) e o `AI.speak()` (API 24) transforma texto em **voz no alto-falante**, tocada ao vivo direto do TTS sem nada passar pela RAM. O `Mic.*` grava WAV de 16 kHz atrás de uma permissão `mic` (com corte do silêncio das pontas no `stop`), e os apps **Chat IA** e **Qwen** são um cliente de chat e um assistente de voz push-to-talk. No cão robô, a wake word **"Hi Celer"** roda no próprio aparelho (detector microWakeWord próprio, TFLite Micro) e comandos de voz ("hi celer, senta") dirigem as pernas — que a LLM também coreografa diretamente, chegando a escrever o próprio script (`WakeWord.*`, API 20; `dog_script`, Dog Face 1.10).
 * **Debugger JavaScript** — `celerctl debug MeuApp` anexa um debugger Duktape pelo USB: breakpoints (inclusive condicionais), step into/over/out, eval, watches, call stack, reinício com sync do fonte e pausa automática em erros não capturados (alvos ESP32-S3).
 * **UI immediate-mode** — layout adaptativo (`main/Display/Layout.h`): os mesmos apps escalam de 240x320 até 480x480, com ícones PNG decodificados para um cache RGB565+A4.
@@ -162,6 +168,7 @@ toque resistivo), então a experiência é visivelmente mais simples:
 
 | Placa | SoC | Display | Toque | Observações |
 |---|---|---|---|---|
+| [**Guition 7"** (JC1060F570C)](boards/guition-s31/README.md) | ESP32-S31 | 7" IPS 1024x600 RGB | Capacitivo GT911 | 16 MB de flash e 16 MB de PSRAM, microSD via SDMMC, RX8025, ES8389, Ethernet e RS485. Imagem de fábrica e OTA |
 | **SmartDisplay 4"** (Guition ESP32-S3-4848S040) | ESP32-S3-N16R8 | IPS 4" 480x480 RGB (ST7701) | Capacitivo GT911 | 16 MB flash / 8 MB PSRAM, microSD (`/sd`), alto-falante I2S (NS4168 — `System.beep`); SKUs "Y" de parede com 1 ou 3 relés (`System.relay`) |
 | **CYD** (ESP32-2432S028R, "Cheap Yellow Display") | ESP32 | ILI9341 2.8" 240x320 SPI | Resistivo XPT2046 | Variante clássica witnessmenow (TFT no HSPI 14/13/12, toque em pinos dedicados, backlight GPIO21); LED RGB, sensor de luz e alto-falante (GPIO26) em JS; slot SD desligado por enquanto; calibração de toque no primeiro boot |
 | **CYD-VSPI** (variante não testada) | ESP32 | ILI9341 2.8" 240x320 SPI | Resistivo XPT2046 | Pinout legado (TFT no VSPI 18/23/19, barramento de toque compartilhado, backlight GPIO22) mantido para placas cabladas assim — **nunca testada no hardware**; build com `-DCELEROS_BOARD=cyd-vspi` |
@@ -178,12 +185,15 @@ adicionar um painel é, na maior parte, um novo perfil de placa.
 
 ## Compilando e Gravando
 
-O CelerOS 1.2+ usa **ESP-IDF 6.1 puro** (sem camada Arduino/PlatformIO).
+O CelerOS usa **ESP-IDF v6.2-beta1**. Ao trocar de SDK, use um novo diretório de build.
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
 git submodule update --init          # LovyanGFX
-source ~/esp/v6.1/esp-idf/export.sh  # ESP-IDF v6.1 instalado
+source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1 instalado
+
+# Guition JC1060F570C (ESP32-S31)
+idf.py -B build-guition-s31 -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 build
 
 # SmartDisplay 4" (ESP32-S3)
 idf.py -B build -DSDKCONFIG=build/sdkconfig \

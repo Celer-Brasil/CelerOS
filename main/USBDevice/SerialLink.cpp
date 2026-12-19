@@ -40,6 +40,7 @@ bool chanInit() {
     usb_serial_jtag_driver_config_t cfg = {
         .tx_buffer_size = kTxBuf,
         .rx_buffer_size = kRxRing,
+        .intr_priority = 0,  // alocacao automatica pelo IDF
     };
     return usb_serial_jtag_driver_install(&cfg) == ESP_OK;
 }

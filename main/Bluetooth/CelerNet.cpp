@@ -1,3 +1,4 @@
+#include <new>
 #include "CelerNet.h"
 
 #include <stdio.h>
@@ -24,8 +25,12 @@
 #include "../Utils/CelerSettings.h"
 #include "../Utils/Settings.h"
 #include "CelerLink.h"
+#include "LinkState.h"
+#include "BleHid.h"
+#include "../OTA/OtaGuard.h"
 #include "NetFrame.h"
 #include "NetKeys.h"
+#include "NetTx.h"
 #include "../Pack/PackId.h"
 
 // No da malha CelerNet (flood de advertising; ver NetFrame.h e CelerNet.h).
@@ -40,11 +45,9 @@
 //     no ar); os reports seguem para o mesmo onAdvReport().
 //
 // O burst de TX toma o advertising LEGADO emprestado (so existe 1): para o
-// adv do Celer Link/Phone Link, empurra o quadro da malha (ADV_NONCONN,
-// 20 ms x 3) e devolve o ar pelo CelerLink::refreshAdvertising(). O
-// advRestart do CelerLink ja respeita "adv ativo" (nao atropela o burst);
-// as pausas do adv conectavel sao de ~60 ms por pacote, limitadas por
-// token bucket (8 pacotes/s).
+// adv do Celer Link/Phone Link, transmite ADV_NONCONN (160 ms por
+// padrao) e devolve o ar pelo CelerLink::refreshAdvertising() ao fim
+// da rajada. O token bucket limita a taxa a 8 pacotes/s.
 
 namespace {
 
@@ -63,7 +66,6 @@ constexpr int RAW_DEPTH = 16;
 // ja vai CIFRADO: tipo/src/seq/saltos ficam ao lado em claro para a
 // supressao e o adiamento de relay nao decifrarem a fila inteira.
 struct Pending {
-    bool used;
     bool ours;          // conta no txQueued
     uint8_t prio;       // 0 normal, 1 urgente (handoff)
     uint8_t len;
@@ -79,26 +81,16 @@ struct Pending {
 // vizinhos. Com 40, os relays pendentes nunca deixavam 31 vagas livres: na
 // bancada 2026-10-07 TODO broadcast de 434 B foi recusado (10/10) e o handoff
 // de musica (~413 B) caia no mesmo buraco. Vive na PSRAM (~3,6 KB).
-constexpr int PENDING_DEPTH = 96;
+constexpr int PENDING_DEPTH = nettx::Slots::CAPACITY;
 
 struct NodeEntry {
-    bool used;
     uint16_t id;
     char name[CelerNet::MAX_NAME + 1];
     uint8_t caps;
     uint8_t flags;      // BFLAG_* do BEAT
-    int8_t rssi;
-    uint8_t hops;
-    uint32_t lastMs;
-    uint32_t linkMs;    // ultimo HELLO autentico pelo ESP-NOW (touchAlive); 0 = nunca
+    bool used;
+    netframe::Presence presence;
 };
-
-// Vivo por QUALQUER transporte: o BEAT (BLE) ou o HELLO do ESP-NOW. Com o
-// WiFi no ar o coex entrega ~metade dos BEATs e 5 perdidos seguidos (15 s)
-// faziam o vizinho sair e voltar a cada 1-2 min (bancada 2026-10-17).
-uint32_t aliveMs(const NodeEntry& e) {
-    return e.linkMs != 0 && (int32_t)(e.linkMs - e.lastMs) > 0 ? e.linkMs : e.lastMs;
-}
 
 // TUDO que e grande vive na PSRAM (fila RX, remontador, fila de TX/relay,
 // presenca e dedup): o .bss da malha e ~0 e o boot das placas apertadas
@@ -121,12 +113,12 @@ struct NetHeap {
 QueueHandle_t s_raw = nullptr;      // adv reports (host -> tick)
 NetHeap* s_heap = nullptr;          // PSRAM (ou interna, se falhar)
 
-bool s_active = false;
+std::atomic<bool> s_active{false};
 bool s_relay = true;
 uint16_t s_node = 0;               // 2 ultimos bytes da MAC BT
 char s_name[CelerNet::MAX_NAME + 1] = {0};
 // no virtual (PC no cabo do gateway, API 41): 0 = sem proxy
-volatile uint16_t s_proxyNode = 0;
+std::atomic<uint16_t> s_proxyNode{0};
 char s_proxyName[CelerNet::MAX_NAME + 1] = {0};
 uint8_t s_proxyCaps = 0;
 char s_net[16] = "celer";          // nome da rede primaria (NetKeys)
@@ -136,11 +128,8 @@ uint32_t s_rxDropped = 0;
 uint32_t s_relayed = 0;
 uint32_t s_relaySuppressed = 0;  // repeticoes canceladas (outro ja repetiu)
 uint32_t s_relayDropped = 0;     // repeticoes perdidas: anel de TX cheio
-// Pendencias em uso na fila de TX: a fila mora na PSRAM e o tick (~60x/s)
-// a varria INTEIRA duas vezes so para saber se estava vazia — com falha de
-// cache a cada linha, o relogio gastava ~15 ms a cada 3 s nisso (bancada
-// 2026-10-08). Com o contador a fila vazia custa um if.
-int s_pendingUsed = 0;
+// Indice de 16 B internos: so os slots ocupados exigem ler PSRAM.
+nettx::Slots s_pending;
 // Telemetria de RX (bench): separa "nao chegou no ar" de "chegou e se perdeu
 // no caminho" — reports com o magic aceitos na fila crua, descartados por
 // fila cheia, e quadros da NOSSA rede que o tick processou (inclui dups)
@@ -213,12 +202,12 @@ void loadTune() {
 // 100 B chegava 3-4 vezes em 10. Cada frag novo empurra o relay da rajada
 // para depois do silencio.
 void deferFragRelays(uint16_t src, uint32_t seqZero, uint32_t dueMs) {
-    if (s_heap == nullptr || s_pendingUsed == 0) return;
-    for (int i = 0; i < PENDING_DEPTH; i++) {
+    if (s_heap == nullptr || s_pending.size() == 0) return;
+    s_pending.each([&](int i) {
         Pending* p = &s_heap->pending[i];
-        if (!p->used || p->ours || (int32_t)(p->dueMs - dueMs) >= 0) continue;
+        if (p->ours || (int32_t)(p->dueMs - dueMs) >= 0) return;
         if (p->type == netframe::TYPE_FRAG && p->src == src && p->seqZero == seqZero) p->dueMs = dueMs;
-    }
+    });
 }
 // Telemetria de TX (bench): bursts que SAIram no ar vs tentativas — a
 // diferenca entre "enqueue ok" e "adv_start ok" e invisivel sem isso.
@@ -234,11 +223,8 @@ CelerNet::MsgHandler s_msgHandler = nullptr;
 uint32_t s_lastSweepMs = 0;  // varredura de expiracao (eventos de saida)
 
 // Burst de TX (radio do advertising emprestado).
-bool s_advBusy = false;       // adv da malha no ar (ate o ADV_COMPLETE)
-volatile bool s_burstDone = false;
+nettx::Burst s_burst;
 bool s_restoreAdv = false;    // paramos o adv do Link: devolver ao final
-uint32_t s_nextSlotMs = 0;
-uint32_t s_advStartMs = 0;    // quando o burst atual subiu (watchdog)
 // Token bucket: 16 de rajada, 8/s — limita o roubo do advertising conectavel.
 uint32_t s_tokens = 16;
 uint32_t s_lastRefillMs = 0;
@@ -271,7 +257,7 @@ constexpr size_t K_NET_MIN_INTERNAL = 4 * 1024;
 bool nodeExpired(uint32_t lastMs, uint32_t nowMs) {
     const uint32_t age = nowMs - lastMs;
     if (age <= K_NODE_TTL_MS) return false;
-    return s_pendingUsed == 0 || age > 4 * K_NODE_TTL_MS;
+    return s_pending.size() == 0 || age > 4 * K_NODE_TTL_MS;
 }
 
 SemaphoreHandle_t lock() {
@@ -294,37 +280,20 @@ struct Meta {
 bool pendingPush(const uint8_t* frame, uint8_t len, bool ours, uint32_t dueMs, const Meta& m,
                  uint8_t prio = 0) {
     if (s_heap == nullptr) return false;
-    // Fila cheia: nao varre os 96 slots a toa em cada quadro (o pior caso
-    // do fluxo e uma rajada densa, justamente quando o radio esta ocupado).
-    if (s_pendingUsed >= PENDING_DEPTH) return false;
-    for (int i = 0; i < PENDING_DEPTH; i++) {
-        if (!s_heap->pending[i].used) {
-            Pending* p = &s_heap->pending[i];
-            p->used = true;
-            s_pendingUsed++;
-            p->ours = ours;
-            p->prio = prio;
-            p->len = len;
-            p->type = m.type;
-            p->hops = m.hops;
-            p->src = m.src;
-            p->seq = m.seq;
-            p->seqZero = m.seqZero;
-            p->dueMs = dueMs;
-            memcpy(p->frame, frame, len);
-            return true;
-        }
-    }
-    return false;
-}
-
-int pendingFree() {
-    if (s_heap == nullptr) return 0;
-    return PENDING_DEPTH - s_pendingUsed;
-}
-
-size_t framesFor(size_t len) {
-    return len <= netframe::DATA_MAX ? 1 : (len + netframe::CHUNK_MAX - 1) / netframe::CHUNK_MAX;
+    const int i = s_pending.acquire();
+    if (i < 0) return false;
+    Pending* p = &s_heap->pending[i];
+    p->ours = ours;
+    p->prio = prio;
+    p->len = len;
+    p->type = m.type;
+    p->hops = m.hops;
+    p->src = m.src;
+    p->seq = m.seq;
+    p->seqZero = m.seqZero;
+    p->dueMs = dueMs;
+    memcpy(p->frame, frame, len);
+    return true;
 }
 
 // Supressao de repeticao: ouvimos o MESMO quadro repetido por outro no do
@@ -337,21 +306,20 @@ size_t framesFor(size_t len) {
 constexpr int8_t K_SUPPRESS_RSSI = -60;
 
 void cancelRelay(uint16_t src, uint32_t seq, uint8_t type, uint8_t hopsHeard, int8_t rssi) {
-    if (s_heap == nullptr || s_pendingUsed == 0) return;
+    if (s_heap == nullptr || s_pending.size() == 0) return;
     if (type != netframe::TYPE_BEAT && rssi < K_SUPPRESS_RSSI) return;
-    for (int i = 0; i < PENDING_DEPTH; i++) {
+    s_pending.each([&](int i) {
         Pending* p = &s_heap->pending[i];
-        if (!p->used || p->ours) continue;
-        if (p->type != type || p->src != src || p->seq != seq) continue;
+        if (p->ours) return;
+        if (p->type != type || p->src != src || p->seq != seq) return;
         // a nossa repeticao levaria hops = h; uma copia ja ouvida com hops
         // >= h e de um repetidor do mesmo nivel (a 2a emissao do ORIGINAL
         // chega com hops menor e nao conta)
         if (hopsHeard >= p->hops) {
-            p->used = false;
-            s_pendingUsed--;
+            s_pending.release(i);
             s_relaySuppressed++;
         }
-    }
+    });
 }
 
 // Cifra o quadro proprio na rede primaria e poe na fila. src 0 = o nosso
@@ -371,115 +339,73 @@ bool pushOurs(netframe::Frame& f, uint32_t dueMs, uint8_t prio, uint32_t seqZero
     return pendingPush(frame, (uint8_t)len, true, dueMs, m, prio);
 }
 
-// Mensagem -> quadros (DATA unico ou FRAGs) na fila. Cada quadro tem seq
-// proprio (o nonce do CCM nao repete): DATA pega um novo; a mensagem
-// fragmentada usa total seqs consecutivos a partir de seqZero + copy*total
-// (o chamador reserva copies*total; seqZero 0 = reserva so esta copia).
-bool enqueueMessage(uint16_t dst, const uint8_t* data, size_t len, uint8_t ttl, uint8_t prio,
-                    uint32_t dueDelayMs = 0, uint32_t seqZero = 0, uint8_t copy = 0, uint16_t src = 0) {
-    if (len == 0 || len > CelerNet::MAX_MSG || ttl == 0) return false;
-    // tudo ou nada: frags pela metade na fila so gastam ar (o destino nunca
-    // remonta) e o app recebia false com a mensagem meio enviada
-    if ((int)framesFor(len) > pendingFree()) return false;
+// Sob o mutex da malha. As copias saem espacadas para nao cairem
+// na mesma janela de colisao (unicast sem ACK).
+bool enqueueMessage(uint16_t src, uint16_t dst, const void* data, size_t len, uint8_t ttl,
+                    bool urgent, uint8_t copies) {
+    if (!s_active || !s_heap) return false;
     const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    return nettx::enqueue(s_pending, (const uint8_t*)data, len, copies, NetKeys::reserveSeqMesh,
+        [&](netframe::Frame& f, uint32_t seqZero, uint8_t copy) {
+            f.dst = dst;
+            f.ttl = ttl;
+            return pushOurs(f, now + copy * 1500u, urgent ? 1 : 0, seqZero, src);
+        });
+}
+
+// Se a fila esta cheia, pula a rodada sem consumir seq nem cifrar.
+void enqueueBeat(uint32_t now, uint16_t src, const char* name, uint8_t caps, uint8_t flags) {
+    if (s_pending.size() == PENDING_DEPTH) return;
     netframe::Frame f;
-    f.dst = dst;
-    f.ttl = ttl;
-    if (len <= netframe::DATA_MAX) {
-        f.type = netframe::TYPE_DATA;
-        f.seq = NetKeys::nextSeqMesh();
-        if (f.seq == 0) return false;  // seqs esgotados (24 bits): recusa, sem reuso de nonce
-        f.dlen = (uint8_t)len;
-        f.data = data;
-        return pushOurs(f, now + dueDelayMs, prio, f.seq, src);
-    }
-    const uint8_t total = (uint8_t)((len + netframe::CHUNK_MAX - 1) / netframe::CHUNK_MAX);
-    if (total > netframe::MAX_FRAGS) return false;
-    if (seqZero == 0) {
-        seqZero = NetKeys::reserveSeqMesh(total);
-        copy = 0;
-        if (seqZero == 0) return false;  // idem: sem seqs, sem fragmentar pela metade
-    }
-    f.type = netframe::TYPE_FRAG;
-    uint8_t chunk[netframe::DATA_MAX];
-    for (uint8_t i = 0; i < total; i++) {
-        size_t off = (size_t)i * netframe::CHUNK_MAX;
-        size_t n = len - off;
-        if (n > netframe::CHUNK_MAX) n = netframe::CHUNK_MAX;
-        chunk[0] = (uint8_t)(i | ((copy & 3) << netframe::FRAG_COPY_SHIFT));
-        chunk[1] = total;
-        memcpy(chunk + 2, (const uint8_t*)data + off, n);
-        // dlen REAL (idx + total + n): o ultimo frag e curto. Com dlen fixo
-        // em 16 o ultimo levava o resto do frag ANTERIOR (o chunk e
-        // reaproveitado) e o destino remontava a mensagem arredondada para
-        // multiplo de 14 B com lixo no fim — JSON.parse falhava e o envelope
-        // de musica do handoff chegava corrompido (o "handler calado")
-        f.dlen = (uint8_t)(2 + n);
-        f.data = chunk;
-        f.seq = seqZero + (uint32_t)copy * total + i;
-        if (!pushOurs(f, now + dueDelayMs, prio, seqZero, src)) return false;
-    }
-    return true;
+    f.seq = NetKeys::nextSeqMesh();
+    if (!f.seq) return;
+    uint8_t beat[netframe::DATA_MAX] = {caps, flags};
+    const size_t len = strnlen(name, CelerNet::MAX_NAME);
+    memcpy(beat + 2, name, len);
+    f.type = netframe::TYPE_BEAT;
+    f.dlen = (uint8_t)(2 + len);
+    f.data = beat;
+    pushOurs(f, now, 0, f.seq, src);
 }
 
 // --------------------------------------------------------------------- RX
 
-void rxPush(uint16_t from, const char* fromName, uint16_t dst, const uint8_t* data, size_t len,
+void rxPush(uint16_t from, const NodeEntry* peer, uint16_t dst, const uint8_t* data, size_t len,
             uint8_t hops, int8_t rssi) {
     if (s_heap == nullptr || len > CelerNet::MAX_MSG) return;
     // Assinatura do kernel primeiro (o servico Pack): consumir aqui tira a
     // mensagem da fila do JS (envelopes tipados sao do OS).
-    if (s_msgHandler != nullptr) {
-        CelerNet::Msg m;
-        memset(&m, 0, sizeof(m));
-        m.from = from;
-        if (fromName != nullptr) snprintf(m.fromName, sizeof(m.fromName), "%s", fromName);
-        m.dst = dst;
-        m.hops = hops;
-        m.rssi = rssi;
-        m.len = (uint16_t)len;
-        memcpy(m.data, data, len);
-        if (s_msgHandler(m)) return;  // consumida
-    }
+    CelerNet::Msg m{};
+    m.from = from;
+    if (peer) memcpy(m.fromName, peer->name, sizeof(m.fromName));
+    m.dst = dst;
+    m.hops = hops;
+    m.rssi = rssi;
+    m.len = (uint16_t)len;
+    memcpy(m.data, data, len);
+    if (s_msgHandler != nullptr && s_msgHandler(m)) return;
     if (s_heap->count >= CelerNet::RX_DEPTH) {
         // Descarta a MAIS ANTIGA (comando novo vale mais que o velho)
         s_heap->head = (uint8_t)((s_heap->head + 1) % CelerNet::RX_DEPTH);
         s_heap->count--;
         s_rxDropped++;
     }
-    CelerNet::Msg* m = &s_heap->slots[(s_heap->head + s_heap->count) % CelerNet::RX_DEPTH];
-    memset(m, 0, sizeof(*m));
-    m->from = from;
-    if (fromName != nullptr && fromName[0] != '\0') {
-        snprintf(m->fromName, sizeof(m->fromName), "%s", fromName);
-    }
-    m->dst = dst;
-    m->hops = hops;
-    m->rssi = rssi;
-    m->len = (uint16_t)len;
-    memcpy(m->data, data, len);
+    s_heap->slots[(s_heap->head + s_heap->count) % CelerNet::RX_DEPTH] = m;
     s_heap->count++;
 }
 
-const char* nodeName(uint16_t id) {
-    if (s_heap == nullptr) return "";
-    for (int i = 0; i < CelerNet::NODES_MAX; i++) {
-        if (s_heap->nodes[i].used && s_heap->nodes[i].id == id) return s_heap->nodes[i].name;
+// Sob o mutex da malha, com s_heap alocado.
+NodeEntry* findNode(uint16_t id) {
+    for (auto& e : s_heap->nodes) {
+        if (e.used && e.id == id) return &e;
     }
-    return "";
+    return nullptr;
 }
 
-void nodeTouch(uint16_t id, const char* name, uint8_t caps, uint8_t flags, int8_t rssi, uint8_t hops,
-               uint32_t nowMs) {
-    if (s_heap == nullptr) return;
-    NodeEntry* e = nullptr;
-    for (int i = 0; i < CelerNet::NODES_MAX; i++) {
-        if (s_heap->nodes[i].used && s_heap->nodes[i].id == id) {
-            e = &s_heap->nodes[i];
-            break;
-        }
-    }
-    if (e == nullptr && name == nullptr) return;  // sem BEAT: nao inventa no
+const NodeEntry* nodeTouch(uint16_t id, const char* name, uint8_t caps, uint8_t flags, int8_t rssi,
+                           uint8_t hops, uint32_t nowMs) {
+    NodeEntry* e = findNode(id);
+    if (e == nullptr && name == nullptr) return nullptr;  // sem BEAT: nao inventa no
     bool joined = false;
     if (e == nullptr) {
         for (int i = 0; i < CelerNet::NODES_MAX; i++) {
@@ -490,9 +416,7 @@ void nodeTouch(uint16_t id, const char* name, uint8_t caps, uint8_t flags, int8_
                 break;
             }
         }
-        if (e == nullptr) return;  // tabela cheia: no novo fica de fora
-        char idS[8];
-        snprintf(idS, sizeof(idS), "%04X", id);
+        if (e == nullptr) return nullptr;  // tabela cheia: no novo fica de fora
         ESP_LOGI(TAG, "no ouvido: %04X \"%s\" (rssi %d)", id, name != nullptr ? name : "", rssi);
         joined = true;
     }
@@ -505,16 +429,9 @@ void nodeTouch(uint16_t id, const char* name, uint8_t caps, uint8_t flags, int8_
         e->caps = caps;
         e->flags = flags;
     }
-    // Caminho mais curto fresco vence: o BEAT REPETIDO por outro no (hops
-    // maior, rssi do repetidor) chegava quando o direto se perdia e a
-    // presenca oscilava 1<->2 saltos com o sinal do vizinho errado
-    const bool fresh = !joined && nowMs - e->lastMs < 2 * K_BEAT_MS;
-    if (!fresh || hops <= e->hops) {
-        e->rssi = rssi;
-        e->hops = hops;
-    }
-    e->lastMs = nowMs;
+    e->presence.observe(nowMs, hops, rssi, 2 * K_BEAT_MS);
     if (joined && s_memberCb != nullptr) s_memberCb(id, e->name, caps, true);
+    return e;
 }
 
 // Quadro que AUTENTICOU na rede primaria: anti-replay, entrega, presenca e
@@ -522,12 +439,13 @@ void nodeTouch(uint16_t id, const char* name, uint8_t caps, uint8_t flags, int8_
 // so com o byte de ttl/saltos trocado — sem recifrar).
 void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t rawLen, int8_t rssi,
                  uint32_t nowMs) {
-    if (f.src == s_node || (s_proxyNode != 0 && f.src == s_proxyNode)) return;  // eco nosso / do proxy
-    // Unicast: so o DESTINATARIO entrega (presenca inclusa); o repetidor
-    // segue flooding do mesmo jeito — o filtro nao corta o relay abaixo.
-    // O no virtual (PC no cabo) recebe por aqui: o Pack desvia ao HostLink.
-    const bool mine = f.dst == netframe::DST_BROADCAST || f.dst == s_node ||
-                      (s_proxyNode != 0 && f.dst == s_proxyNode);
+    const uint16_t pc = s_proxyNode;
+    if (f.src == s_node || (pc != 0 && f.src == pc)) return;  // eco nosso / do proxy
+    // O unicast termina aqui tambem para o PC no cabo. Repetir no destino
+    // ocuparia o radio da resposta e cortaria a escuta da proxima copia.
+    const bool broadcast = f.dst == netframe::DST_BROADCAST;
+    const bool mine = broadcast || f.dst == s_node || (pc != 0 && f.dst == pc);
+    const bool forward = s_relay && (broadcast || !mine);
     // saltos DADOS ate aqui: o quadro original sai com hops 0 e cada
     // repetidor soma 1 — o vizinho direto e 1 salto (a doc e os apps contam
     // assim; o firmware entregava 0 e o exemplo "hops: 2" virava 1)
@@ -536,7 +454,7 @@ void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t 
     // com seq alto nao consegue calar a origem verdadeira)
     if (s_heap->rpl.check((uint8_t)net, f.src, f.seq) != decltype(s_heap->rpl)::NEW) {
         s_rxReplay++;
-        if (s_relay && s_suppress) cancelRelay(f.src, f.seq, f.type, f.hops, rssi);
+        if (forward && s_suppress) cancelRelay(f.src, f.seq, f.type, f.hops, rssi);
         return;
     }
     s_heap->rpl.commit((uint8_t)net, f.src, f.seq, nowMs);
@@ -558,15 +476,18 @@ void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t 
             nodeTouch(f.src, n > 0 ? name : nullptr, caps, flags, rssi, hops, nowMs);
             break;
         }
-        case netframe::TYPE_DATA:
+        case netframe::TYPE_DATA: {
             if (!mine) break;
-            nodeTouch(f.src, nullptr, 0, 0, rssi, hops, nowMs);
-            rxPush(f.src, nodeName(f.src), f.dst, f.data, f.dlen, hops, rssi);
+            const NodeEntry* peer = nodeTouch(f.src, nullptr, 0, 0, rssi, hops, nowMs);
+            rxPush(f.src, peer, f.dst, f.data, f.dlen, hops, rssi);
             break;
+        }
         case netframe::TYPE_FRAG: {
             if (f.dlen < 2) return;
+            const uint32_t z = netframe::fragSeqZero(f.seq, f.data[0], f.data[1]);
+            if (!netframe::validFrag(z, f.data[0], f.data[1], f.dlen - 2)) return;
             if (!mine) break;
-            nodeTouch(f.src, nullptr, 0, 0, rssi, hops, nowMs);
+            const NodeEntry* peer = nodeTouch(f.src, nullptr, 0, 0, rssi, hops, nowMs);
             uint8_t msg[CelerNet::MAX_MSG];
             size_t len = 0;
             // Debug (LOGD): um log por frag no tick custava caro — ~5 ms de
@@ -577,12 +498,13 @@ void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t 
             ESP_LOGD(TAG, "frag rx %04X seq=%u %u/%u (%u B)",
                      f.src, (unsigned)f.seq, (f.data[0] & netframe::FRAG_IDX_MASK) + 1, f.data[1],
                      (unsigned)(f.dlen - 2));
-            const uint32_t z = netframe::fragSeqZero(f.seq, f.data[0], f.data[1]);
+            // Antes de alocar um slot: o primeiro frag depois da pausa ja cabe.
+            s_heap->reasm.prune(nowMs, K_REASM_TTL_MS);
             if (s_heap->reasm.feed(f.src, z, f.data[0], f.data[1], f.data + 2,
                                    (uint8_t)(f.dlen - 2), nowMs, msg, sizeof(msg), &len)) {
                 ESP_LOGD(TAG, "frag remontou %04X seq0=%u (%u B)", f.src, (unsigned)z,
                          (unsigned)len);
-                rxPush(f.src, nodeName(f.src), f.dst, msg, len, hops, rssi);
+                rxPush(f.src, peer, f.dst, msg, len, hops, rssi);
             }
             break;
         }
@@ -596,7 +518,7 @@ void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t 
     // SEGUINTE da mesma rajada esta chegando — o no se auto-atolava e perdia
     // o frag do meio (bancada 2026-10-07: 1/3 de cada tripla sumia). O
     // repetidor sai da frente e repete a rajada DEPOIS de ouvi-la inteira.
-    if (s_relay && f.ttl > 1) {
+    if (forward && f.ttl > 1) {
         uint8_t frame[netframe::ADV_MAX];
         memcpy(frame, raw, rawLen);
         if (netframe::relayPatch(frame, rawLen)) {
@@ -629,11 +551,13 @@ void handleFrame(const netframe::Frame& f, int net, const uint8_t* raw, uint8_t 
 // ------------------------------------------------------------------ radio
 
 // cache do estado do scanner (ver scanStart); o callback do host escreve
-volatile bool s_scanOn = false;
+std::atomic<bool> s_scanOn{false};
 uint32_t s_scanCheckMs = 0;
 bool s_appWasBusy = false;
 // Perfil do scanner no ar: 0 = continuo (10/10 ms), 1 = duty-cycle com
-// enlace GATT de pe (30 ms a cada 100 ms). O scan 100% do tempo competia
+// GATT conectado ou aguardando conexao do app (30 ms a cada 100 ms).
+// Mantem a janela reduzida entre reconexoes, sem cancelar/reiniciar o
+// scanner a cada queda do central. O scan 100% do tempo competia
 // com os eventos de conexao do Celer Link (intervalo 15..30 ms, supervisao
 // 2 s): sob trafego da malha o controle remoto caia. Com 30% o enlace tem
 // folga e a malha ainda ouve o adv de 100 ms dos vizinhos (a janela de
@@ -641,13 +565,12 @@ bool s_appWasBusy = false;
 uint8_t s_scanProfile = 0;
 
 int meshGapCb(ble_gap_event* event, void* arg) {
-    (void)arg;
     switch (event->type) {
         case BLE_GAP_EVENT_DISC:
             CelerNet::onAdvReport(event->disc.data, event->disc.length_data, event->disc.rssi);
             return 0;
         case BLE_GAP_EVENT_ADV_COMPLETE:
-            s_burstDone = true;
+            s_burst.complete(reinterpret_cast<uintptr_t>(arg));
             return 0;
         case BLE_GAP_EVENT_DISC_COMPLETE:
             s_scanOn = false;  // o host encerrou o nosso scan (reset etc.)
@@ -668,12 +591,13 @@ int meshGapCb(ble_gap_event* event, void* arg) {
 // scan/connect do Celer Link cancela o nosso sem avisar).
 
 void scanStart() {
-    if (CelerLink::appBusy()) {
+    linkstate::Procedure proc;
+    if (!proc.held || !CelerLink::started()) {
         s_appWasBusy = true;
         return;
     }
     const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-    const uint8_t want = CelerLink::linkActive() ? 1 : 0;
+    const uint8_t want = (CelerLink::listening() || CelerLink::linkActive() || BleHid::connected()) ? 1 : 0;
     if (s_scanOn && !s_appWasBusy && want == s_scanProfile && now - s_scanCheckMs < 250) return;
     s_appWasBusy = false;
     s_scanCheckMs = now;
@@ -695,12 +619,13 @@ void scanStart() {
         p.window = 16;
     }
     int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, BLE_HS_FOREVER, &p, meshGapCb, nullptr);
-    s_scanOn = rc == 0 || rc == BLE_HS_EALREADY;
-    if (s_scanOn && want != s_scanProfile) {
-        ESP_LOGI(TAG, "scanner: %s", want ? "duty-cycle (enlace GATT de pe)" : "continuo");
+    const bool started = rc == 0 || rc == BLE_HS_EALREADY;
+    s_scanOn = started;
+    if (started && want != s_scanProfile) {
+        ESP_LOGI(TAG, "scanner: %s", want ? "duty-cycle (GATT)" : "continuo");
     }
-    if (s_scanOn) s_scanProfile = want;
-    if (!s_scanOn) ESP_LOGW(TAG, "scanner: ble_gap_disc rc=%d", rc);
+    if (started) s_scanProfile = want;
+    else ESP_LOGW(TAG, "scanner: ble_gap_disc rc=%d", rc);
 }
 
 void scanStop() {
@@ -708,17 +633,24 @@ void scanStop() {
     s_scanOn = false;
 }
 
-// Empurra o proximo quadro devido no advertising (tomado por 60 ms).
+// Empurra o proximo quadro devido no advertising.
 void maybeBurst(uint32_t nowMs) {
-    if (s_advBusy) {
-        if (!s_burstDone) {
+    // Durante o reset os procedimentos GAP morreram. Preserva a fila e
+    // volta a conferir o scanner no primeiro tick depois de onSync.
+    if (!CelerLink::started()) {
+        s_scanOn = false;
+        s_burst.reset();
+        return;
+    }
+    if (s_burst.active()) {
+        if (s_burst.pending()) {
             // Watchdog do burst: o ADV_COMPLETE pode SE PERDER (o
             // refreshAdvertising do Celer Link/Phone Link e a conexao GATT
             // do celular disputam o radio; bancada 2026-10-07: o TX do
             // watch morria na 1a disputa e a fila crescia para sempre —
             // noAr parado com fila subindo). Preso ha >1 s: considera
             // perdido, derruba o que sobrou do adv e segue a fila.
-            if (nowMs - s_advStartMs < 1000) return;
+            if (!s_burst.timedOut(nowMs)) return;
             s_txFail++;
             if (ble_gap_adv_active()) ble_gap_adv_stop();
             // o adv no ar podia ser o do Link/Phone Link (re-armado pelo
@@ -727,23 +659,36 @@ void maybeBurst(uint32_t nowMs) {
             // deixava o Gadgetbridge sem reconectar ate outro advRestart
             s_restoreAdv = true;
         }
-        s_advBusy = false;
-        s_burstDone = false;
-        s_nextSlotMs = nowMs + 25;  // respiro entre pacotes
+        s_burst.rest(nowMs);
     }
-    if (nowMs < s_nextSlotMs) return;
+    if (s_burst.resting(nowMs)) return;
+
+    // Durante a gravacao de flash evite alternar scan e advertising. O burst
+    // anterior termina normalmente. Nao interrompa conexoes GATT nem o
+    // scanner do app. A fila volta a andar inclusive se o OTA for abortado.
+    if (OtaGuard::held()) {
+        linkstate::Procedure proc;
+        if (proc.held && s_scanOn) scanStop();
+        if (s_restoreAdv) {
+            s_restoreAdv = false;
+            CelerLink::refreshAdvertising();
+        }
+        return;
+    }
 
     if (s_heap == nullptr) return;
     // Devidos: urgente (handoff) primeiro, depois o mais antigo (FIFO ~due).
+    int bestIndex = -1;
     Pending* best = nullptr;
-    for (int i = 0; i < PENDING_DEPTH && s_pendingUsed > 0; i++) {
+    s_pending.each([&](int i) {
         Pending* p = &s_heap->pending[i];
-        if (!p->used || (int32_t)(nowMs - p->dueMs) < 0) continue;
+        if ((int32_t)(nowMs - p->dueMs) < 0) return;
         if (best == nullptr || p->prio > best->prio ||
             (p->prio == best->prio && (int32_t)(p->dueMs - best->dueMs) < 0)) {
             best = p;
+            bestIndex = i;
         }
-    }
+    });
     if (best == nullptr) {
         // Fila seca: devolve o advertising ao Celer Link/Phone Link e
         // religa o scanner — o scanner NAO pode religar a cada tick: cada
@@ -772,13 +717,19 @@ void maybeBurst(uint32_t nowMs) {
     // DISC_COMPLETE no cancel): o CelerLink.scan() voltava so com o 1o
     // segundo de cache — na bancada 2026-10-07, 3 scans seguidos vazios com
     // o periferico a 30 cm. Os quadros esperam na fila (scan dura ~3 s).
-    if (CelerLink::appBusy()) return;
+    linkstate::Procedure proc;
+    if (!proc.held) return;
 
     // Scanner e burst NUNCA juntos: scan continuo + reconfiguracao de adv
     // nao-conectavel correm contra o lld_init do controlador (IWDT no
     // btController, coredump do 4848 na bancada 2026-10-06). O tick religa
     // o scanner no ciclo seguinte ao fim da fila.
+    // Nao bloqueie o tick esperando o host. Marque a posse antes do
+    // stop, pois um ADV_COMPLETE sincrono pode tentar rearmar o Link.
+    CelerLink::AdvGuard adv(0);
+    if (!adv.held) return;
     scanStop();
+    const uintptr_t id = s_burst.begin(nowMs);
     if (ble_gap_adv_active()) {
         s_restoreAdv = true;
         ble_gap_adv_stop();
@@ -796,25 +747,17 @@ void maybeBurst(uint32_t nowMs) {
         // (1 evento + folga) — 250 ms deixava o ciclo em ~1 burst/s.
         p.itvl_min = 160;  // 100 ms em unidades de 0,625 ms
         p.itvl_max = 160;
-        rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, (int32_t)s_advMs, &p, meshGapCb, nullptr);
+        rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, (int32_t)s_advMs, &p, meshGapCb,
+                               reinterpret_cast<void*>(id));
     }
     if (rc == 0) {
-        best->used = false;
-        s_pendingUsed--;
+        s_pending.release(bestIndex);
         s_tokens--;
-        s_advBusy = true;
-        s_advStartMs = nowMs;
-        // COMPLETE atrasado do burst ANTERIOR (o watchdog derruba o adv e o
-        // evento chega depois, com s_advBusy ja falso): sem limpar aqui o
-        // burst novo nasce "pronto" e o espacamento de 160 ms no ar vira os
-        // 25 ms do respiro — o quadro seguinte para o adv AINDA NO AR com
-        // s_restoreAdv = true e o advertising do Link sobe/desce no meio da
-        // rajada.
-        s_burstDone = false;
         s_txStarted++;
         return;
     }
-    // EALREADY/EBUSY: radio ocupado agora — o proximo tick tenta de novo
+    // Radio ocupado: conserva o quadro e respeita o mesmo respiro do TX.
+    s_burst.rest(nowMs);
     s_txFail++;
     if (rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "burst: rc=%d", rc);
     if (s_restoreAdv && !ble_gap_adv_active()) {
@@ -829,7 +772,7 @@ void heapInit() {
     if (s_heap == nullptr) {
         s_heap = (NetHeap*)heap_caps_malloc(sizeof(NetHeap), MALLOC_CAP_8BIT);
     }
-    if (s_heap != nullptr) memset(s_heap, 0, sizeof(NetHeap));
+    if (s_heap != nullptr) new (s_heap) NetHeap{};
 }
 
 bool tryStart(const char* name, const char* net, bool relay, bool persist) {
@@ -903,8 +846,7 @@ bool tryStart(const char* name, const char* net, bool relay, bool persist) {
     s_heap->head = 0;
     s_heap->count = 0;
     s_heap->reasm.reset();
-    for (int i = 0; i < PENDING_DEPTH; i++) s_heap->pending[i].used = false;
-    s_pendingUsed = 0;
+    s_pending = {};
     for (int i = 0; i < CelerNet::NODES_MAX; i++) s_heap->nodes[i].used = false;
     xQueueReset(s_raw);
     s_txDropped = s_rxDropped = s_relayed = 0;
@@ -918,19 +860,15 @@ bool tryStart(const char* name, const char* net, bool relay, bool persist) {
     s_lastRefillMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     s_lastBeatMs = 0;  // BEAT imediato: presenca aparece logo nos vizinhos
     // Estado de burst NAO pode atravessar um re-start: um ADV_COMPLETE
-    // perdido antes do start deixaria s_advBusy preso e o TX morto
+    // perdido antes do start deixaria o radio preso e o TX morto
     // (bancada 2026-10-07 — era assim que o enlace do watch morria).
-    if (s_advBusy && ble_gap_adv_active()) ble_gap_adv_stop();
-    s_advBusy = false;
-    s_burstDone = false;
+    if (CelerLink::started() && s_burst.pending() && ble_gap_adv_active()) ble_gap_adv_stop();
+    s_burst.reset();
     s_restoreAdv = false;
-    s_nextSlotMs = 0;
-    s_advStartMs = 0;
     s_active = true;
     coexApply(true);
-    xSemaphoreGiveRecursive(lock());
-
     scanStart();
+    xSemaphoreGiveRecursive(lock());
     ESP_LOGI(TAG, "malha ligada: \"%s\" (%04X) rede \"%s\" nid %02X %s%s (interna %u)", s_name, s_node,
              s_net, NetKeys::primary()->nid, NetKeys::provisioned() ? "privada" : "aberta",
              s_relay ? ", repetidor" : ", so escuta", (unsigned)freeInt);
@@ -973,21 +911,18 @@ bool CelerNet::stop() {
     // ble_gap_disc_active() abaixo dava LoadProhibited e reiniciava a placa
     // (bancada 2026-10-07: CelerNet.stop() no inicio de um app, 40 s apos o boot)
     if (wasActive) {
-        if (s_advBusy && ble_gap_adv_active()) {
-            ble_gap_adv_stop();
-            s_advBusy = false;
-            s_burstDone = false;
-        }
+        if (CelerLink::started() && s_burst.pending() && ble_gap_adv_active()) ble_gap_adv_stop();
+        s_burst.reset();
         // o nosso scanner (o do app no Celer Link fica)
-        if (!CelerLink::appBusy()) scanStop();
+        linkstate::Procedure proc;
+        if (proc.held && CelerLink::started()) scanStop();
         if (s_restoreAdv) {
             s_restoreAdv = false;
             CelerLink::refreshAdvertising();
         }
     }
     if (s_heap != nullptr) {
-        for (int i = 0; i < PENDING_DEPTH; i++) s_heap->pending[i].used = false;
-        s_pendingUsed = 0;
+        s_pending = {};
         // Presenca sai junto: o tick ja nao roda (sweep morto) e a tabela
         // ficaria CONGELADA — nodes() listando membros fantasmas para sempre
         // e o Pack (Resources::onMemberLeft) sem ver a saida de ninguem.
@@ -1002,8 +937,8 @@ bool CelerNet::stop() {
             }
         }
     }
-    xSemaphoreGiveRecursive(lock());
     if (wasActive) coexApply(false);
+    xSemaphoreGiveRecursive(lock());
     if (wasActive) ESP_LOGI(TAG, "malha desligada");
     return true;
 }
@@ -1016,8 +951,7 @@ void CelerNet::netChanged() {
         s_heap->reasm.reset();
         s_heap->head = 0;
         s_heap->count = 0;
-        for (int i = 0; i < PENDING_DEPTH; i++) s_heap->pending[i].used = false;
-        s_pendingUsed = 0;
+        s_pending = {};
         for (int i = 0; i < NODES_MAX; i++) {
             if (!s_heap->nodes[i].used) continue;
             s_heap->nodes[i].used = false;
@@ -1041,6 +975,10 @@ bool CelerNet::replayLast() {
                     xQueueSend(s_raw, &s_lastRaw, 0) == pdTRUE;
     xSemaphoreGiveRecursive(lock());
     return ok;
+}
+
+bool CelerNet::burstPending() {
+    return s_burst.pending();
 }
 
 bool CelerNet::active() {
@@ -1073,18 +1011,21 @@ bool CelerNet::resolveDest(const char* to, uint16_t* out) {
         return true;
     }
     // "pc" = o computador no cabo DESTE gateway (no virtual, API 41)
-    if (s_proxyNode != 0 && s_proxyName[0] != '\0' &&
+    xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
+    const uint16_t pc = s_proxyNode;
+    if (pc != 0 && s_proxyName[0] != '\0' &&
         (strcasecmp(to, "pc") == 0 || strcasecmp(to, s_proxyName) == 0)) {
-        *out = s_proxyNode;
+        *out = pc;
+        xSemaphoreGiveRecursive(lock());
         return true;
     }
-    if (s_heap == nullptr) return false;
-    xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
-    NodeEntry* e = nullptr;
-    for (int i = 0; i < NODES_MAX; i++) {
-        if (s_heap->nodes[i].used && s_heap->nodes[i].name[0] != '\0' &&
-            strcasecmp(s_heap->nodes[i].name, to) == 0) {
-            if (e == nullptr || s_heap->nodes[i].rssi > e->rssi) e = &s_heap->nodes[i];
+    const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    const NodeEntry* e = nullptr;
+    for (int i = 0; s_heap && i < NODES_MAX; i++) {
+        const auto& peer = s_heap->nodes[i];
+        if (peer.used && peer.name[0] && !nodeExpired(peer.presence.lastMs, nowMs) &&
+            strcasecmp(peer.name, to) == 0 && (!e || peer.presence.rssi > e->presence.rssi)) {
+            e = &peer;
         }
     }
     // copia sob lock (o chamador usa depois)
@@ -1110,17 +1051,7 @@ uint8_t CelerNet::ourCaps() {
 }
 
 bool CelerNet::broadcast(const void* data, size_t len, uint8_t ttl) {
-    if (!s_active || data == nullptr) return false;
-    if (ttl == 0) ttl = TTL_DEFAULT;
-    if (ttl > netframe::TTL_MAX) ttl = netframe::TTL_MAX;
-    xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
-    bool ok = enqueueMessage(netframe::DST_BROADCAST, (const uint8_t*)data, len, ttl, 0);
-    xSemaphoreGiveRecursive(lock());
-    if (!ok) {
-        s_txDropped++;
-        ESP_LOGW(TAG, "broadcast recusado (%u bytes; fila cheia?)", (unsigned)len);
-    }
-    return ok;
+    return sendFrom(0, netframe::DST_BROADCAST, data, len, ttl, false, 1);
 }
 
 bool CelerNet::sendTo(uint16_t dst, const void* data, size_t len, uint8_t ttl, bool urgent,
@@ -1144,7 +1075,13 @@ bool CelerNet::nameOf(uint16_t id, char* out, size_t cap) {
     out[0] = '\0';
     if (s_heap == nullptr) return false;
     xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
-    snprintf(out, cap, "%s", nodeName(id));
+    const NodeEntry* peer = findNode(id);
+    const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    if (peer && !nodeExpired(peer->presence.lastMs, nowMs)) {
+        const size_t n = strnlen(peer->name, cap - 1);
+        memcpy(out, peer->name, n);
+        out[n] = '\0';
+    }
     xSemaphoreGiveRecursive(lock());
     return out[0] != '\0';
 }
@@ -1154,12 +1091,7 @@ void CelerNet::touchAlive(uint16_t id) {
     // da res_rx: um toque perdido nao custa nada — nao espera o tick da malha
     if (xSemaphoreTakeRecursive(lock(), pdMS_TO_TICKS(20)) != pdTRUE) return;
     const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-    for (int i = 0; i < NODES_MAX; i++) {
-        if (s_heap->nodes[i].used && s_heap->nodes[i].id == id) {
-            s_heap->nodes[i].linkMs = nowMs != 0 ? nowMs : 1;
-            break;
-        }
-    }
+    if (NodeEntry* e = findNode(id)) e->presence.lastMs = nowMs;  // HELLO nao mede a rota BLE
     xSemaphoreGiveRecursive(lock());
 }
 
@@ -1169,42 +1101,24 @@ uint16_t CelerNet::proxyNode() {
 
 bool CelerNet::sendFrom(uint16_t src, uint16_t dst, const void* data, size_t len, uint8_t ttl,
                         bool urgent, uint8_t copies) {
-    if (src == s_node) src = 0;
-    if (src != 0 && (s_proxyNode == 0 || src != s_proxyNode)) return false;  // so o proxy
-    const uint16_t me = src != 0 ? src : s_node;
-    if (!s_active || data == nullptr || dst == 0 || dst == me) return false;
+    if (!s_active || data == nullptr || dst == 0) return false;
     if (ttl == 0) ttl = TTL_DEFAULT;
     if (ttl > netframe::TTL_MAX) ttl = netframe::TTL_MAX;
     if (copies < 1) copies = 1;
     if (copies > 3) copies = 3;
     xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
-    // todas as copias cabem ou nenhuma sai: a 1a copia na fila com false para
-    // o app fazia o handoff de musica tocar nos DOIS aparelhos (o Pack so
-    // para a musica local quando o envio da true)
-    bool ok = (int)(framesFor(len) * copies) <= pendingFree();
-    const bool frag = len > netframe::DATA_MAX;
-    // frags de TODAS as copias em seqs consecutivos (ver NetFrame.h)
-    const uint32_t seqZero = ok && frag ? NetKeys::reserveSeqMesh((uint32_t)framesFor(len) * copies) : 0;
-    if (ok && frag && seqZero == 0) ok = false;  // seqs esgotados: nada sai (0 = sentinela)
-    for (uint8_t c = 0; c < copies && ok; c++) {
-        // Cada copia leva seq NOVO: o dedup do vizinho nao pode come-la (a
-        // redundancia e a "retransmissao" do unicast sem ACK — a entrega
-        // pode duplicar; o consumidor resolve idempotencia por msgId).
-        // E as copias saem ESPACADAS (~1,5 s): consecutivas morriam na
-        // MESMA janela de colisao — o receptor relaya no meio da rajada
-        // (relay = burst = scanner desligado ~300 ms) e perde o frag que
-        // esta chegando; copias no mesmo instante nao sao redundancia.
-        // Mensagem fragmentada: as copias DIVIDEM o seqZero (copia no idx)
-        // e o destino junta fragmentos de qualquer uma — antes cada copia
-        // tinha que chegar INTEIRA (8 frags a ~75% cada: ~10% por copia;
-        // bancada 2026-10-07). Quadro unico segue com seq novo por copia.
-        ok = enqueueMessage(dst, (const uint8_t*)data, len, ttl, urgent ? 1 : 0, (uint32_t)c * 1500,
-                            seqZero, frag ? c : 0, src);
+    // O cabo pode ter saido enquanto o chamador esperava o mutex.
+    if (src == s_node) src = 0;
+    if ((src != 0 && src != s_proxyNode) ||
+        (dst != netframe::DST_BROADCAST && dst == (src != 0 ? src : s_node))) {
+        xSemaphoreGiveRecursive(lock());
+        return false;
     }
+    const bool ok = enqueueMessage(src, dst, data, len, ttl, urgent, copies);
+    if (!ok) s_txDropped++;
     xSemaphoreGiveRecursive(lock());
     if (!ok) {
-        s_txDropped++;
-        ESP_LOGW(TAG, "unicast %04X recusado (%u bytes; fila cheia?)", dst, (unsigned)len);
+        ESP_LOGW(TAG, "envio a %04X recusado (%u bytes; fila cheia?)", dst, (unsigned)len);
     }
     return ok;
 }
@@ -1224,9 +1138,9 @@ bool CelerNet::poll(Msg* out) {
 }
 
 int CelerNet::nodes(Node* out, int max) {
-    const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     if (s_heap == nullptr) return 0;
     xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
+    const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     int n = 0;
     for (int i = 0; i < NODES_MAX && n < max; i++) {
         if (!s_heap->nodes[i].used) continue;
@@ -1234,14 +1148,14 @@ int CelerNet::nodes(Node* out, int max) {
         // o evento de saida) — liberar aqui engolia o "saiu" do Pack e a volta
         // do no virava um segundo "entrou". Mesmo criterio do sweep
         // (nodeExpired): a lista nao esconde um no que o sweep ainda mantem
-        if (nodeExpired(aliveMs(s_heap->nodes[i]), nowMs)) continue;
+        if (nodeExpired(s_heap->nodes[i].presence.lastMs, nowMs)) continue;
         out[n].id = s_heap->nodes[i].id;
-        snprintf(out[n].name, sizeof(out[n].name), "%s", s_heap->nodes[i].name);
+        memcpy(out[n].name, s_heap->nodes[i].name, sizeof(out[n].name));
         out[n].caps = s_heap->nodes[i].caps;
         out[n].flags = s_heap->nodes[i].flags;
-        out[n].rssi = s_heap->nodes[i].rssi;
-        out[n].hops = s_heap->nodes[i].hops;
-        out[n].lastSeenMs = nowMs - aliveMs(s_heap->nodes[i]);
+        out[n].rssi = s_heap->nodes[i].presence.rssi;
+        out[n].hops = s_heap->nodes[i].presence.hops;
+        out[n].lastSeenMs = nowMs - s_heap->nodes[i].presence.lastMs;
         n++;
     }
     xSemaphoreGiveRecursive(lock());
@@ -1270,11 +1184,12 @@ void CelerNet::info(Info* out) {
     snprintf(out->name, sizeof(out->name), "%s", s_name);
     snprintf(out->net, sizeof(out->net), "%s", s_net);
     if (s_heap != nullptr) {
-        for (int i = 0; i < PENDING_DEPTH; i++) {
-            if (s_heap->pending[i].used && s_heap->pending[i].ours) out->txQueued++;
-        }
-        for (int i = 0; i < NODES_MAX; i++) {
-            if (s_heap->nodes[i].used) out->heard++;
+        s_pending.each([&](int i) {
+            if (s_heap->pending[i].ours) out->txQueued++;
+        });
+        const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        for (const auto& peer : s_heap->nodes) {
+            if (peer.used && !nodeExpired(peer.presence.lastMs, nowMs)) out->heard++;
         }
     }
     out->txDropped = s_txDropped;
@@ -1343,7 +1258,7 @@ void CelerNet::tick() {
                 }
             }
         }
-        if (s_skipAuto) return;
+        if (s_skipAuto || OtaGuard::held()) return;
         // Auto-start pelo setting: so DEPOIS do WiFi/Phone Link acomodarem
         // (o ensureStarted lacha o init em falha — nao pode disparar cedo
         // demais e matar o Phone Link do watch com ele).
@@ -1390,14 +1305,11 @@ void CelerNet::tickBody() {
     xSemaphoreTakeRecursive(lock(), portMAX_DELAY);
     const uint32_t nowMs = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
-    // O scanner e o bem mais importante da malha: religa SE a fila do TX
-    // esta vazia (com fila, o maybeBurst religa ao esvaziar — scan no ar
-    // durante a rajada so serve para o proprio burst cancelar). O scan do
-    // app ou um reset do host podem ter derrubado o nosso.
-    if (s_heap == nullptr || s_advBusy) {
-        scanStart();
-    } else {
-        if (s_pendingUsed == 0) scanStart();
+    // stop() pode ter ganho o mutex depois do teste em tick(). Somente
+    // maybeBurst religa o scanner, quando nao ha TX no ar nem quadro devido.
+    if (!s_active || s_heap == nullptr) {
+        xSemaphoreGiveRecursive(lock());
+        return;
     }
 
     // Fichas do token bucket (limita o roubo do advertising conectavel).
@@ -1410,41 +1322,12 @@ void CelerNet::tickBody() {
     // Presenca: BEAT proprio na fila (sequindo as fichas do bucket). v3:
     // [caps][flags][nome] — o papel do no e o estado (nao configurado)
     // viajam junto.
-    if (nowMs - s_lastBeatMs >= K_BEAT_MS) {
+    if (!OtaGuard::held() && nowMs - s_lastBeatMs >= K_BEAT_MS) {
         s_lastBeatMs = nowMs;
-        uint8_t beat[netframe::DATA_MAX];
-        beat[0] = s_caps;
-        beat[1] = NetKeys::provisioned() ? 0 : netframe::BFLAG_UNPROV;
-        size_t nameLen = strlen(s_name);
-        if (nameLen > CelerNet::MAX_NAME) nameLen = CelerNet::MAX_NAME;
-        memcpy(beat + 2, s_name, nameLen);
-        netframe::Frame f;
-        f.type = netframe::TYPE_BEAT;
-        f.dst = netframe::DST_BROADCAST;
-        f.ttl = CelerNet::TTL_DEFAULT;
-        f.seq = NetKeys::nextSeqMesh();
-        f.dlen = (uint8_t)(2 + nameLen);
-        f.data = beat;
-        // fila cheia: o proximo BEAT (3 s) tenta de novo; seq 0 = esgotado
-        // (sem reuso de nonce): o BEAT pula esta rodada
-        if (f.seq != 0) pushOurs(f, nowMs, 0, f.seq);
-        // no virtual (PC no cabo do gateway, API 41): BEAT proprio com o id e
-        // o nome dele — os vizinhos o listam como membro
-        if (s_proxyNode != 0) {
-            uint8_t pb[netframe::DATA_MAX];
-            pb[0] = s_proxyCaps;
-            pb[1] = netframe::BFLAG_PROXY;
-            size_t pl = strlen(s_proxyName);
-            if (pl > CelerNet::MAX_NAME) pl = CelerNet::MAX_NAME;
-            memcpy(pb + 2, s_proxyName, pl);
-            netframe::Frame pf;
-            pf.type = netframe::TYPE_BEAT;
-            pf.dst = netframe::DST_BROADCAST;
-            pf.ttl = CelerNet::TTL_DEFAULT;
-            pf.seq = NetKeys::nextSeqMesh();
-            pf.dlen = (uint8_t)(2 + pl);
-            pf.data = pb;
-            if (pf.seq != 0) pushOurs(pf, nowMs, 0, pf.seq, s_proxyNode);  // 0 = seqs esgotados
+        enqueueBeat(nowMs, 0, s_name, s_caps, NetKeys::provisioned() ? 0 : netframe::BFLAG_UNPROV);
+        const uint16_t pc = s_proxyNode;
+        if (pc != 0) {
+            enqueueBeat(nowMs, pc, s_proxyName, s_proxyCaps, netframe::BFLAG_PROXY);
         }
         // reserva de seq no NVS: daqui (pilha interna do servico), nunca das
         // tasks com pilha na PSRAM
@@ -1459,7 +1342,7 @@ void CelerNet::tickBody() {
             ESP_LOGI(TAG, "telemetria %us: noAr=%u fail=%u noTok=%u fila=%d relay=%u suprimidos=%u "
                      "rxCru=%u rxCruPerdido=%u rxQuadros=%u semChave=%u repetidos=%u tick=%u/%uus max=%uus",
                      (unsigned)(s_telemBeats * K_BEAT_MS / 1000), (unsigned)s_txStarted,
-                     (unsigned)s_txFail, (unsigned)s_txNoToken, s_pendingUsed, (unsigned)s_relayed,
+                     (unsigned)s_txFail, (unsigned)s_txNoToken, s_pending.size(), (unsigned)s_relayed,
                      (unsigned)s_relaySuppressed, (unsigned)s_rxRaw, (unsigned)s_rxRawDropped,
                      (unsigned)s_rxFrames, (unsigned)s_rxAuthFail, (unsigned)s_rxReplay,
                      (unsigned)s_tickCalls, (unsigned)s_tickUs, (unsigned)s_tickMaxUs);
@@ -1472,29 +1355,13 @@ void CelerNet::tickBody() {
         }
     }
 
-    // Varredura de expiracao (~1x/s): no que passou 15 s sem BEAT sai da
-    // tabela — e o evento de SAIDA (o de entrada sai do nodeTouch) e para
-    // o servico Pack, que nao precisa varrer por conta propria. O criterio
-    // e o nodeExpired (histerese enquanto o nosso TX esta pendente).
-    if (nowMs - s_lastSweepMs >= 1000) {
-        s_lastSweepMs = nowMs;
-        for (int i = 0; i < CelerNet::NODES_MAX; i++) {
-            if (s_heap->nodes[i].used && nodeExpired(aliveMs(s_heap->nodes[i]), nowMs)) {
-                s_heap->nodes[i].used = false;
-                if (s_memberCb != nullptr) {
-                    s_memberCb(s_heap->nodes[i].id, s_heap->nodes[i].name,
-                               s_heap->nodes[i].caps, false);
-                }
-            }
-        }
-    }
-
     // Drena os reports do ar (task do host so enfileirou).
     // Cada quadro custa 1 ECB + 1 CCM por rede de nid igual (AES por hw).
     RawReport r;
     netframe::Cipher ciphers[NetKeys::NETS_MAX];
-    const int nc = NetKeys::ciphers(ciphers, NetKeys::NETS_MAX);
+    int nc = 0;
     for (int i = 0; i < 8 && xQueueReceive(s_raw, &r, 0) == pdTRUE; i++) {
+        if (i == 0) nc = NetKeys::ciphers(ciphers, NetKeys::NETS_MAX);
         netframe::Frame f;
         uint8_t plain[netframe::DATA_MAX];
         int net = -1;
@@ -1513,7 +1380,25 @@ void CelerNet::tickBody() {
         handleFrame(f, net, r.data, r.len, r.rssi, nowMs);
     }
 
-    s_heap->reasm.prune(nowMs, K_REASM_TTL_MS);
+    // Primeiro processa as renovacoes ja recebidas. Expirar antes do RX
+    // gerava uma saida espuria e encerrava sessoes ainda ativas.
+    // Varredura de expiracao (~1x/s): no que passou 15 s sem BEAT sai da
+    // tabela — e o evento de SAIDA (o de entrada sai do nodeTouch) e para
+    // o servico Pack, que nao precisa varrer por conta propria. O criterio
+    // e o nodeExpired (histerese enquanto o nosso TX esta pendente).
+    if (nowMs - s_lastSweepMs >= 1000) {
+        s_lastSweepMs = nowMs;
+        for (int i = 0; i < CelerNet::NODES_MAX; i++) {
+            if (s_heap->nodes[i].used && nodeExpired(s_heap->nodes[i].presence.lastMs, nowMs)) {
+                s_heap->nodes[i].used = false;
+                if (s_memberCb != nullptr) {
+                    s_memberCb(s_heap->nodes[i].id, s_heap->nodes[i].name,
+                               s_heap->nodes[i].caps, false);
+                }
+            }
+        }
+    }
+
     maybeBurst(nowMs);
     xSemaphoreGiveRecursive(lock());
 }

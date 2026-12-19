@@ -163,7 +163,9 @@ bool toneI2s(int freqHz, int ms) {
 static bool toneI2sOut(int freqHz, int ms) {
     const BoardProfile& bp = Board::profile();
     const AudioI2sPins& p = bp.i2s;
-    const bool hasCodec = bp.audioCodecWake != nullptr;
+    BtAudio::Stream bt;
+    const bool wireless = bt.open(44100);
+    const bool hasCodec = !wireless && bp.audioCodecWake != nullptr;
     const uint32_t kSampleRate = hasCodec ? 16000 : 44100;  // ES8311: 16 kHz
     if (freqHz >= (int)kSampleRate / 2) return false;
     // Placa com codec: gravacao em curso tem prioridade sobre o som. O canal
@@ -180,7 +182,10 @@ static bool toneI2sOut(int freqHz, int ms) {
     // (clocks emprestados do I2S1 do mic + micPinsDirty no teardown).
     i2s_chan_handle_t tx = nullptr;
     bool txKeep = false;  // canal persistente: fica ligado no silencio no fim
-    if (hasCodec) {
+    if (wireless) {
+        // O encoder SBC recebe PCM estereo a 44,1 kHz, sem ligar o PA.
+        txKeep = true;
+    } else if (hasCodec) {
         i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
         // I2S_NUM_0 fixo: o I2S1 fica reservado ao microfone (BoardIO::micLevel
         // mantem um canal RX persistente la — NUM_AUTO podia rouba-lo).
@@ -209,8 +214,13 @@ static bool toneI2sOut(int freqHz, int ms) {
     }
 
     // Codec no I2C (ES8311): acorda, PA sobe, toca, PA desce, dorme
-    if (hasCodec) bp.audioCodecWake();
-    if (bp.audioPaPin >= 0) {
+    if (hasCodec && !bp.audioCodecWake(kSampleRate)) {
+        i2s_channel_disable(tx);
+        i2s_del_channel(tx);
+        micPinsDirty();
+        return false;
+    }
+    if (!wireless && bp.audioPaPin >= 0) {
         pinMode(bp.audioPaPin, OUTPUT);
         digitalWrite(bp.audioPaPin, HIGH);
         delay(2);  // PA estabiliza antes do primeiro sample
@@ -241,7 +251,8 @@ static bool toneI2sOut(int freqHz, int ms) {
                 frames[i * 2] = s;
                 frames[i * 2 + 1] = s;
             }
-            if (!toneWriteAll(tx, frames, n * 2 * sizeof(int16_t))) {
+            const size_t bytes = n * 2 * sizeof(int16_t);
+            if (!(wireless ? bt.write(frames, bytes) : toneWriteAll(tx, frames, bytes))) {
                 ok = false;  // canal parado: nao segura o beep pelo tempo todo
                 break;
             }
@@ -252,7 +263,7 @@ static bool toneI2sOut(int freqHz, int ms) {
     } else {
         ok = false;  // OOM: antes devolvia true e o beep "tocava" mudo
     }
-    if (bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
+    if (!wireless && bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
     if (hasCodec) bp.audioCodecSleep();
     if (txKeep) return ok;  // persistente: auto_clear segue mandando silencio
     i2s_channel_disable(tx);
@@ -820,6 +831,9 @@ bool micInitUnlocked() {
     // 256 frames por chamada: o i2s_channel_read junta 2 buffers.
     cc.dma_desc_num = 6;
     cc.dma_frame_num = 128;
+#if CONFIG_CELEROS_MIC_DMA_PSRAM
+    cc.dma_buffer_in_psram = true;
+#endif
     esp_err_t e = i2s_new_channel(&cc, nullptr, &s_mic);
     if (e != ESP_OK) {
         celer_log_printf("[mic] i2s_new_channel: %s (RAM interna %u)\n", esp_err_to_name(e),
@@ -831,7 +845,7 @@ bool micInitUnlocked() {
     }
     i2s_std_config_t cfg = {};
     cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000);
-    s_mic32 = Board::profile().i2s.mclk < 0;  // sem MCLK = MEMS direto (32-bit)
+    s_mic32 = Board::profile().micCodecWake == nullptr;  // MEMS direto (32-bit)
     // O macro do IDF compara `bits <= 16BIT` por dentro; em placa cujo perfil
     // dobra s_mic32 para constante (CYD: i2s todo -1) a comparacao vira ?: de
     // constantes e o -Wint-in-bool-context derruba o -Werror. Semantica de
@@ -1200,7 +1214,10 @@ int micLevel() {
     // o nivel ao vivo sai dela (ler aqui roubaria chunks do audio)
     if (s_rec.state != 0) return s_rec.done ? -1 : s_rec.level;
     const BoardProfile& bp = Board::profile();
-    int16_t mono[256];  // 32 ms de audio (um chunk do canal)
+    // micLevel pode ser o primeiro leitor do microfone no boot. O lock
+    // de micReadMonoLocked so existe depois de inicializar o canal.
+    if (!micInit()) return -1;
+    int16_t mono[256];  // um chunk do canal
     for (int tentativa = 0; tentativa < 2; tentativa++) {
         if (!micCodecUp()) return -1;  // ES7210 nao subiu
         const int n = micReadMonoLocked(mono, 256);

@@ -55,9 +55,10 @@ public:
     // upload web de firmware
     static void tick();
 
-    // WiFi conectado?
+    // Conectividade IP e estado individual das interfaces.
     static bool isActive();
-    static bool isWifiConnected();  // alias de isActive()
+    static bool isWifiConnected();
+    static bool isWired();
 
     // IP atual como string ("" se desconectado)
     static std::string getIPAddress();

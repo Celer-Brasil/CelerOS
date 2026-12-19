@@ -26,7 +26,7 @@
 // Concorrencia: os callbacks rodam na task do host NimBLE; scan/connect sao
 // dirigidos pela task do app, passo a passo, sincronizados por bits de um
 // event group (mesmo desenho do CelerLink). Durante o scan/connect o
-// CelerLink::appBusy() fica true (setExternalBusy) e a malha pausa o
+// mesmo guarda do Celer Link impede a malha de retomar o
 // scanner dela. O enlace do pad coexiste com o Celer Link/Phone Link
 // (MAX_CONNECTIONS >= 2 no board).
 class BleHid {
@@ -76,6 +76,7 @@ public:
     // HID (idempotente; a 1a chamada pode demorar ~300 ms).
     static bool ensure();
     static bool started();
+    static void onHostReset();  // callback do host, sem operacoes de radio
 
     // Scan bloqueante de HID devices (appearance 0x03C0..0x03CF ou servico
     // 0x1812 no adv). Preenche ate max entradas de out (RSSI mais forte
@@ -117,7 +118,7 @@ public:
     // Servico (CelerServices): so alimenta o watchdog de conexao presa.
     static void tick();
 
-    // scan/connect em andamento (a malha consulta via CelerLink::appBusy).
+    // scan/connect em andamento.
     static bool busy();
 };
 

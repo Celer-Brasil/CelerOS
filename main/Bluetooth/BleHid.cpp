@@ -13,6 +13,7 @@
 #include "nvs.h"
 
 #include "CelerLink.h"
+#include "LinkState.h"
 #include "HidDesc.h"
 
 #include "host/ble_gap.h"
@@ -37,7 +38,7 @@ extern "C" void ble_store_config_init(void);
 // Mesmo desenho do CelerLink: os procedimentos (scan/connect) rodam na task
 // do app passo a passo, sincronizados por bits de um event group; os
 // callbacks so copiam resultados e sinalizam. Durante scan/connect o
-// CelerLink::setExternalBusy(true) faz a malha CelerNet pausar o scanner
+// guarda linkstate::Procedure faz a malha CelerNet pausar o scanner
 // dela (mesmo contrato do scan do app). O enlace do pad coexiste com o do
 // Celer Link/Phone Link (MAX_CONNECTIONS >= 2 no board).
 //
@@ -105,14 +106,14 @@ constexpr EventBits_t EV_BATR = 1 << 12;   // nivel de bateria lido
 
 // ------------------------------------------------------------ estado ----
 
-bool s_started = false;      // host pronto (config HID aplicada)
+linkstate::Host s_hid;      // host pronto (config HID aplicada)
 bool s_hadFail = false;      // ensure() falhou antes (latch do app)
 EventGroupHandle_t s_evt = nullptr;
 
 volatile const char* s_phase = K_PHASE_OFF;
 volatile bool s_scanning = false;
 volatile bool s_connecting = false;
-volatile uint16_t s_conn = 0;
+volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 volatile bool s_ready = false;
 volatile uint16_t s_mtu = 0;
 volatile int s_encSt = -1;
@@ -390,7 +391,7 @@ uint8_t resolveAddrType(const uint8_t mac[6]) {
     if (lastLoad(lm, &lt) && memcmp(lm, mac, 6) == 0) return lt;
     ble_addr_t bonds[K_MAX_BONDS];
     int n = 0;
-    if (s_started && ble_store_util_bonded_peers(bonds, &n, K_MAX_BONDS) == 0) {
+    if (s_hid.ready() && ble_store_util_bonded_peers(bonds, &n, K_MAX_BONDS) == 0) {
         for (int i = 0; i < n; i++) {
             if (memcmp(bonds[i].val, mac, 6) == 0) return bonds[i].type;
         }
@@ -550,7 +551,7 @@ int onBatRead(uint16_t conn, const struct ble_gatt_error* err,
 }
 
 void clearConnState() {
-    s_conn = 0;
+    s_conn = BLE_HS_CONN_HANDLE_NONE;
     s_ready = false;
     s_mtu = 0;
     s_nChars = 0;
@@ -590,6 +591,7 @@ int onHidGapEvent(struct ble_gap_event* event, void* arg) {
             xEventGroupSetBits(s_evt, EV_CONN);
             return 0;
         case BLE_GAP_EVENT_DISCONNECT:
+            if (event->disconnect.conn.conn_handle != s_conn) return 0;
             ESP_LOGI(TAG, "pad desconectado (reason=0x%x)", event->disconnect.reason);
             clearConnState();
             if (!s_connecting) s_phase = K_PHASE_IDLE;
@@ -597,6 +599,7 @@ int onHidGapEvent(struct ble_gap_event* event, void* arg) {
             CelerLink::refreshAdvertising();
             return 0;
         case BLE_GAP_EVENT_MTU:
+            if (event->mtu.conn_handle != s_conn) return 0;
             s_mtu = event->mtu.value;
             return 0;
         case BLE_GAP_EVENT_DISC: {
@@ -700,6 +703,7 @@ int onHidGapEvent(struct ble_gap_event* event, void* arg) {
             xEventGroupSetBits(s_evt, EV_SCANDONE);
             return 0;
         case BLE_GAP_EVENT_NOTIFY_RX: {
+            if (event->notify_rx.conn_handle != s_conn) return 0;
             const uint16_t h = event->notify_rx.attr_handle;
             if (h == s_batVal && s_batVal != 0) {
                 uint8_t v = 0;
@@ -729,6 +733,7 @@ int onHidGapEvent(struct ble_gap_event* event, void* arg) {
             // completa sozinho (aqui nada a responder).
             return 0;
         case BLE_GAP_EVENT_ENC_CHANGE:
+            if (event->enc_change.conn_handle != s_conn) return 0;
             s_encSt = event->enc_change.status;
             xEventGroupSetBits(s_evt, EV_ENC);
             return 0;
@@ -760,14 +765,17 @@ bool resolveTarget(const char* id, ble_addr_t* out) {
 // ------------------------------------------------------------------ API
 
 bool BleHid::ensure() {
-    if (s_started) return true;
     // SEM latch: false aqui e "ainda nao" (RAM apertada, ou o init do host
     // em curso em OUTRO task — CelerLink::ensureStarted virou one-shot
     // protegido e devolve false para quem chega no meio). O backoff do
     // driver segura o ritmo das re-tentativas.
     if (!CelerLink::ensureStarted(false)) return false;
-    if (s_evt == nullptr) s_evt = xEventGroupCreate();
-    if (s_evt == nullptr) return false;
+    if (!s_hid.begin()) return s_hid.ready();
+    s_evt = xEventGroupCreate();
+    if (!s_evt) {
+        s_hid.fail(false);
+        return false;
+    }
     // SMP Just Works + bond no NVS do NimBLE. No watch isto sobrescreve o
     // bloco do Phone Link (ver cabecalho): bonds ja gravados seguem valendo.
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
@@ -776,17 +784,28 @@ bool BleHid::ensure() {
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+#if !CONFIG_CELEROS_PHONE_LINK
+    // O Phone Link ja instalou o mesmo store antes do sync.
+    ble_hs_cfg.store_status_cb = ble_store_util_status_overflow;
     ble_store_config_init();
-    s_started = true;
+#endif
     s_phase = K_PHASE_IDLE;
-    return true;
+    s_hid.synced();
+    return CelerLink::started();
 }
 
-bool BleHid::started() { return s_started; }
+bool BleHid::started() { return s_hid.ready() && CelerLink::started(); }
+
+void BleHid::onHostReset() {
+    if (!s_hid.ready()) return;
+    clearConnState();
+    s_phase = K_PHASE_IDLE;
+    xEventGroupSetBits(s_evt, EV_FAIL | EV_DISC | EV_SCANDONE);
+}
 
 bool BleHid::scan(uint32_t ms) {
-    if (!ensure()) return false;
+    linkstate::Procedure proc;
+    if (!proc.held || !ensure()) return false;
     if (s_ready || s_connecting) {
         setErr("pad ja conectado: disconnect antes de escanear");
         return false;
@@ -801,7 +820,6 @@ bool BleHid::scan(uint32_t ms) {
              (unsigned)ms, K_APP_HID_LO, K_APP_HID_HI);
     s_phase = K_PHASE_SCAN;
     s_scanning = true;
-    CelerLink::setExternalBusy(true);  // ANTES do cancel: a malha solta o ar
     if (ble_gap_disc_active()) ble_gap_disc_cancel();
 
     struct ble_gap_disc_params p;
@@ -815,34 +833,25 @@ bool BleHid::scan(uint32_t ms) {
                                // esmagava o pedido+RESPOSTA de scan sob
                                // coexistencia — dezenas de scans na bancada
                                // sem UM evento evtype 4 (2026-11-06)
-    xEventGroupClearBits(s_evt, EV_SCANDONE);
+    xEventGroupClearBits(s_evt, EV_SCANDONE | EV_FAIL);
     int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, (int32_t)ms, &p, onHidGapEvent, nullptr);
     if (rc != 0) {
         ESP_LOGW(TAG, "scan: ble_gap_disc rc=%d", rc);
         snprintf(s_err, sizeof(s_err), "scan: ble_gap_disc rc=%d", rc);
         s_scanning = false;
-        CelerLink::setExternalBusy(false);
         s_phase = K_PHASE_IDLE;
         return false;
     }
-    if (waitBits(EV_SCANDONE, deadlineIn(ms + 1000)) == 0) {
-        ble_gap_disc_cancel();
-        waitBits(EV_SCANDONE, deadlineIn(200));
+    const auto done = waitBits(EV_SCANDONE | EV_FAIL, deadlineIn(ms + 1000));
+    if (done == 0) ble_gap_disc_cancel();
+    if (done != EV_SCANDONE) {
+        s_scanCount = 0;
+        s_scanning = false;
+        s_phase = K_PHASE_IDLE;
+        return false;
     }
-
-    // RSSI mais forte primeiro (insertion sort, <= 16 itens)
-    int n = s_scanCount;
-    for (int i = 1; i < n; i++) {
-        PeerCache t = s_scanCache[i];
-        int j = i - 1;
-        while (j >= 0 && s_scanCache[j].rssi < t.rssi) {
-            s_scanCache[j + 1] = s_scanCache[j];
-            j--;
-        }
-        s_scanCache[j + 1] = t;
-    }
+    linkstate::strongestFirst(s_scanCache, s_scanCount);
     s_scanning = false;
-    CelerLink::setExternalBusy(false);
     s_phase = K_PHASE_IDLE;
     ESP_LOGI(TAG, "scan: fim, %d de %d device(s) sao HID", hidCount(), s_scanCount);
     return true;
@@ -877,7 +886,8 @@ int BleHid::scanResults(Peer* out, int max) {
 }
 
 bool BleHid::connect(const char* id, uint32_t ms) {
-    if (!ensure()) return false;
+    linkstate::Procedure proc;
+    if (!proc.held || !ensure()) return false;
     if (s_connecting) return false;
     if (ms == 0 || ms > K_CONNECT_MS) ms = K_CONNECT_MS;
     if (id == nullptr || id[0] == '\0') return false;
@@ -905,7 +915,6 @@ bool BleHid::connect(const char* id, uint32_t ms) {
     s_battery = -1;
     s_batVal = 0;
     s_usesIds = false;
-    CelerLink::setExternalBusy(true);
     xEventGroupClearBits(s_evt, EV_CONN | EV_FAIL | EV_ENC | EV_SVC | EV_CHR |
                                     EV_DSC | EV_VAL | EV_MAP | EV_WR | EV_DISC |
                                     EV_BATR);
@@ -927,8 +936,8 @@ bool BleHid::connect(const char* id, uint32_t ms) {
         goto fail;
     }
     step = "conexao";
-    if (!(waitBits(EV_CONN | EV_FAIL, deadline) & EV_CONN)) {
-        if (!s_conn && ble_gap_conn_cancel() == 0) {
+    if (waitBits(EV_CONN | EV_FAIL, deadline) != EV_CONN || s_conn == BLE_HS_CONN_HANDLE_NONE) {
+        if (s_conn == BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_cancel() == 0) {
             waitBits(EV_CONN | EV_FAIL, deadlineIn(300));
         }
         snprintf(s_err, sizeof(s_err), "sem conexao no prazo");
@@ -988,12 +997,14 @@ bool BleHid::connect(const char* id, uint32_t ms) {
     step = "reports";
     for (int i = 0; i < s_nChars && s_nReports < BleHid::MAX_REPORTS; i++) {
         if (s_chars[i].uuid16 != K_CHR_REPORT) continue;
-        s_curReport = s_nReports;
-        BleHid::ReportInfo* r = &s_reports[s_nReports];
+        // Um DISCONNECT pode zerar s_nReports enquanto esperamos os descritores.
+        const int slot = s_nReports;
+        s_curReport = slot;
+        BleHid::ReportInfo* r = &s_reports[slot];
         memset(r, 0, sizeof(*r));
         r->handle = s_chars[i].val;
-        s_rrefDsc[s_nReports] = 0;
-        s_cccdDsc[s_nReports] = 0;
+        s_rrefDsc[slot] = 0;
+        s_cccdDsc[slot] = 0;
 
         uint16_t dscEnd = s_svcEnd;
         for (int j = i + 1; j < s_nChars; j++) {
@@ -1016,15 +1027,15 @@ bool BleHid::connect(const char* id, uint32_t ms) {
             snprintf(s_err, sizeof(s_err), "descritores ausentes");
             goto fail;
         }
-        if (s_rrefDsc[s_nReports] == 0) {
+        if (s_rrefDsc[slot] == 0) {
             // sem Report Reference: char de vendor fora do contrato HOGP —
             // descarta (o slot ainda nao foi contabilizado, so sobrescreve)
             s_curReport = -1;
             xEventGroupClearBits(s_evt, EV_FAIL);
             continue;
         }
-        s_nReports++;
-        if (ble_gattc_read(s_conn, s_rrefDsc[s_nReports - 1], onReadVal, nullptr) != 0) {
+        s_nReports = slot + 1;
+        if (ble_gattc_read(s_conn, s_rrefDsc[slot], onReadVal, nullptr) != 0) {
             snprintf(s_err, sizeof(s_err), "read Report Reference falhou");
             goto fail;
         }
@@ -1032,13 +1043,13 @@ bool BleHid::connect(const char* id, uint32_t ms) {
             snprintf(s_err, sizeof(s_err), "Report Reference sem resposta");
             goto fail;
         }
-        if (s_reports[s_nReports - 1].type == 0) {
+        if (r->type == 0) {
             // leitura falhou: descarta a char (o callback setou FAIL)
-            s_nReports--;
+            s_nReports = slot;
             xEventGroupClearBits(s_evt, EV_FAIL);
             continue;
         }
-        if (s_reports[s_nReports - 1].id != 0) s_usesIds = true;
+        if (r->id != 0) s_usesIds = true;
     }
     s_curReport = -1;
     if (s_nReports == 0) {
@@ -1076,7 +1087,7 @@ bool BleHid::connect(const char* id, uint32_t ms) {
             snprintf(s_err, sizeof(s_err), "CCCD falhou");
             goto fail;
         }
-        if (!(waitBits(EV_WR | EV_FAIL, deadline) & EV_WR)) {
+        if (waitBits(EV_WR | EV_FAIL, deadline) != EV_WR) {
             snprintf(s_err, sizeof(s_err), "CCCD recusado");
             goto fail;
         }
@@ -1089,20 +1100,25 @@ bool BleHid::connect(const char* id, uint32_t ms) {
         static const ble_uuid16_t batSvc = BLE_UUID16_INIT(K_SVC_BATTERY);
         s_batVal = 0;
         if (ble_gattc_disc_svc_by_uuid(s_conn, &batSvc.u, onSvcDisc, nullptr) == 0 &&
-            (waitBits(EV_SVC, deadlineIn(2000)) & EV_SVC)) {
+            (waitBits(EV_SVC | EV_FAIL, deadlineIn(2000)) & EV_SVC)) {
             if (ble_gattc_disc_all_chrs(s_conn, s_svcStart, s_svcEnd, onChrDisc, nullptr) == 0 &&
-                (waitBits(EV_CHR, deadlineIn(2000)) & EV_CHR)) {
+                (waitBits(EV_CHR | EV_FAIL, deadlineIn(2000)) & EV_CHR)) {
                 for (int i = 0; i < s_nChars; i++) {
                     if (s_chars[i].uuid16 == K_CHR_BATTERY) s_batVal = s_chars[i].val;
                 }
                 if (s_batVal != 0 &&
                     ble_gattc_read(s_conn, s_batVal, onBatRead, nullptr) == 0) {
-                    waitBits(EV_BATR, deadlineIn(2000));
+                    waitBits(EV_BATR | EV_FAIL, deadlineIn(2000));
                 }
             }
         }
     }
 
+    // O servico de bateria e opcional. Uma queda durante a leitura nao e.
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE || !CelerLink::started()) {
+        snprintf(s_err, sizeof(s_err), "conexao perdida");
+        goto fail;
+    }
     s_ready = true;
     s_connecting = false;
     s_phase = K_PHASE_READY;
@@ -1117,7 +1133,6 @@ bool BleHid::connect(const char* id, uint32_t ms) {
     lastSave(addr.val, addr.type, s_peerName);
     s_peerKind = (uint8_t)HidDesc::classify(s_mapBuf, s_mapLen);
     devSave(addr.val, addr.type, s_peerKind, s_peerName);
-    CelerLink::setExternalBusy(false);
     CelerLink::refreshAdvertising();
     ESP_LOGI(TAG, "device pronto (%s, %s, %d reports, mapa %u B%s)", id,
              HidDesc::kindName((HidDesc::Kind)s_peerKind), s_nReports,
@@ -1126,7 +1141,7 @@ bool BleHid::connect(const char* id, uint32_t ms) {
 
 fail:
     ESP_LOGW(TAG, "connect \"%s\" falhou na etapa %s: %s", id, step, s_err);
-    if (s_conn) {
+    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
         xEventGroupClearBits(s_evt, EV_DISC);
         if (ble_gap_terminate(s_conn, K_CONN_TERM) == 0) {
             waitBits(EV_DISC, deadlineIn(1500));
@@ -1135,13 +1150,12 @@ fail:
     clearConnState();
     s_connecting = false;
     s_phase = K_PHASE_IDLE;
-    CelerLink::setExternalBusy(false);
     CelerLink::refreshAdvertising();
     return false;
 }
 
 bool BleHid::disconnect() {
-    if (!s_started || !s_ready) return false;
+    if (!s_hid.ready() || !s_ready) return false;
     uint16_t c = s_conn;
     xEventGroupClearBits(s_evt, EV_DISC);
     if (ble_gap_terminate(c, K_CONN_TERM) == 0) {
@@ -1179,7 +1193,7 @@ int BleHid::paired(Peer* out, int max) {
 }
 
 bool BleHid::forget(const char* id) {
-    if (!s_started) return false;
+    if (!s_hid.ready()) return false;
     bool ok = false;
     if (id == nullptr || id[0] == '\0') {
         ok = ble_store_clear() == 0;
@@ -1228,7 +1242,7 @@ bool BleHid::poll(uint8_t* id, void* buf, size_t cap, size_t* len) {
 }
 
 bool BleHid::write(const void* data, size_t len) {
-    if (!s_started || !s_ready || data == nullptr || len == 0 ||
+    if (!s_hid.ready() || !s_ready || data == nullptr || len == 0 ||
         len > BleHid::MAX_REPORT) return false;
     // char de output = primeiro report com type 2
     int outIdx = -1;
@@ -1247,7 +1261,7 @@ bool BleHid::write(const void* data, size_t len) {
     }
     if (rc != 0) return false;
     // EV_FAIL cobre erro do write e queda do link
-    return (waitBits(EV_WR | EV_FAIL, deadline) & EV_WR) != 0;
+    return waitBits(EV_WR | EV_FAIL, deadline) == EV_WR;
 }
 
 void BleHid::info(Info* out) {
@@ -1286,7 +1300,7 @@ void BleHid::appReset() {
     s_ringHead = 0;
     s_ringTail = 0;
     portEXIT_CRITICAL(&s_ringMux);
-    s_scanCount = 0;
+    if (!busy()) s_scanCount = 0;
     s_dropped = 0;
     s_err[0] = '\0';
     // falha de ensure() (RAM apertada) nao pode ser permanente: o app que
@@ -1306,11 +1320,10 @@ void BleHid::tick() {
             s_connAt = now;
         } else if (now - s_connAt > 20000) {
             s_connAt = 0;
-            if (s_conn) ble_gap_terminate(s_conn, K_CONN_TERM);
+            if (s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, K_CONN_TERM);
             clearConnState();
             s_connecting = false;
             s_phase = K_PHASE_IDLE;
-            CelerLink::setExternalBusy(false);
         }
         return;
     }

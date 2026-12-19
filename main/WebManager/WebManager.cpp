@@ -68,6 +68,7 @@ static std::atomic_bool s_rebootPending{false};
 // httpd_start aloca e cria task na hora; dentro do trigger isso segurava o
 // Event inteiro do firmware. O handler so seta a flag.
 static std::atomic_bool s_serverStartPending{false};
+static std::atomic<uint32_t> s_wiredIp{0};
 // Porta 80 de outro dono (captive portal de configuracao): bloqueia o start
 // automatico enquanto o portal vive.
 static std::atomic_bool s_serverSuppressed{false};
@@ -195,6 +196,14 @@ bool WebManager::init() {
 
 bool WebManager::startAsync() {
     nvs_flash_init();
+    if (auto start = Board::profile().startEthernet) {
+        start([](uint32_t ip) {
+            if (s_wiredIp.exchange(ip) != ip && ip) {
+                TimeManager::syncNTP();
+                s_serverStartPending = true;
+            }
+        });
+    }
 
     if (cfgFlag("nowifi")) {
         celer_log_println("WiFi desligado pelo usuario (nowifi.txt).");
@@ -255,6 +264,7 @@ void WebManager::disable() {
         return;
     }
     nm().disconnect();
+    if (isWired()) s_serverStartPending = true;
     celer_log_println("WiFi disabled at runtime");
 }
 
@@ -275,7 +285,7 @@ void WebManager::stopWebServer() {
 
 void WebManager::suppressServerStart(bool on) {
     s_serverSuppressed = on;
-    if (!on && nm().isConnected() && cfgFlag("web_on")) {
+    if (!on && isActive() && cfgFlag("web_on")) {
         // Portal acabou (conectou ou foi cancelado) com o WiFi ja de pe:
         // re-arma o start — o tick efetiva na proxima passada. Sem isto o
         // servidor so voltava na PROXIMA transicao Connected.
@@ -334,8 +344,10 @@ void WebManager::tick() {
     }
 }
 
+bool WebManager::isWired() { return s_wiredIp.load() != 0; }
+
 bool WebManager::isActive() {
-    return nm().isConnected();
+    return isWired() || nm().isConnected();
 }
 
 bool WebManager::isWifiConnected() {
@@ -343,6 +355,12 @@ bool WebManager::isWifiConnected() {
 }
 
 std::string WebManager::getIPAddress() {
+    esp_ip4_addr_t ip = {s_wiredIp.load()};
+    if (ip.addr) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), IPSTR, IP2STR(&ip));
+        return buf;
+    }
     if (nm().isConnected()) {
         return nm().getIpAddress();
     }

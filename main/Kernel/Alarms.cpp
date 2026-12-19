@@ -38,7 +38,7 @@ Alarms::Ring s_ring;
 void keyFor(int id, char* buf, size_t n) { snprintf(buf, n, "alarm%d", id); }
 
 void persistSlot(int id) {
-    char key[12];
+    char key[sizeof("alarm-2147483648")];
     keyFor(id, key, sizeof(key));
     if (s_used[id]) {
         CelerSettings::set(key, celer::formatAlarm(s_alarms[id]).c_str());
@@ -74,7 +74,7 @@ void loadLocked() {
     if (s_loaded) return;
     s_loaded = true;
     for (int i = 0; i < Alarms::MAX; i++) {
-        char key[12];
+        char key[sizeof("alarm-2147483648")];
         keyFor(i, key, sizeof(key));
         std::string v = CelerSettings::get(key, "");
         s_used[i] = !v.empty() && celer::parseAlarm(v, s_alarms[i]);

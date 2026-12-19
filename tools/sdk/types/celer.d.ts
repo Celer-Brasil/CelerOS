@@ -1,7 +1,7 @@
 // celer.d.ts — tipos da API JS do CelerOS para o editor (IntelliSense).
 // ARTEFATO GERADO por `node tools/sdk/celer.js types` (manifest do firmware
 // + guia pt-BR). Nao editar a mao; o `celer.js check` acusa drift.
-// API level 62 — 415 funcoes.
+// API level 63 — 416 funcoes.
 
 interface CelerTheme {
     bg: number; card: number; raised: number; stroke: number;
@@ -278,6 +278,8 @@ declare const System: {
     /** atualiza a fita inteira via RMT (sem DMA). Exemplo: System.neopixel(0, [0xFF0000, 0, 0x00FF00]). As fitas apagam quando o app sai. (API 10) */
     /** @permission "gpio" */
     neopixel(strip: number, cores?: number[]): any;
+    /** @permission "system" */
+    btAudio(op: "state" | "scan" | "paired" | "connect" | "disconnect" | "forget", addr?: string): { ok: boolean; phase: "idle" | "scanning" | "connecting" | "ready" | "disconnecting" | "error"; addr: string; name: string; err: string; peers: {addr: string; name: string}[] };
     /** reinicia instantaneamente o hardware ESP32. */
     /** @permission "system" */
     restart(): void;

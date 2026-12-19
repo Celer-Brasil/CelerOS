@@ -1,3 +1,4 @@
+#include <new>
 #include "Resources.h"
 
 #include <stdio.h>
@@ -527,7 +528,7 @@ int localAdd(const char* name, uint8_t type, bool shared, bool ready, bool app,
     for (int i = 0; i < LIST_MAX; i++) {
         if (!s_local[i].used) {
             Local* l = &s_local[i];
-            memset(l, 0, sizeof(*l));
+            *l = Local{};
             l->used = true;
             l->app = app;
             l->type = type;
@@ -774,16 +775,8 @@ void handleOpen(uint16_t from, const uint8_t* body, size_t len, bool usb) {
                 return;
             }
             char who[16];
-            snprintf(who, sizeof(who), usb ? "PC" : "%04X", from);
-            if (!usb) {
-                Pack::Member ms[CelerNet::NODES_MAX];
-                const int nm = Pack::members(ms, CelerNet::NODES_MAX);
-                for (int i = 0; i < nm; i++) {
-                    if (ms[i].id == from && ms[i].name[0] != '\0') {
-                        snprintf(who, sizeof(who), "%s", ms[i].name);
-                    }
-                }
-            }
+            if (usb) strcpy(who, "PC");
+            else if (!CelerNet::nameOf(from, who, sizeof(who))) snprintf(who, sizeof(who), "%04X", from);
             noteUse(type, who, true, type == TYPE_GPIO ? s_local[rid].name : nullptr);
             if (ac.transport == TRANSPORT_USB) {
                 ESP_LOGI(TAG, "sessao %u: %s abriu \"%s\" via cabo", (unsigned)l->sid, who, rq.name);
@@ -977,7 +970,7 @@ CacheNode* cacheFor(uint16_t id, bool create) {
     }
     if (!create) return nullptr;
     CacheNode* c = free_ != nullptr ? free_ : oldest;
-    memset(c, 0, sizeof(*c));
+    new (c) CacheNode{};
     c->used = true;
     c->id = id;
     return c;
@@ -1019,6 +1012,24 @@ void rxPushData(int h, const uint8_t* d, size_t n) {
 }
 
 // ------------------------------------------------------------ despacho
+
+// Sob s_lock. Atualiza o mesmo no mesmo que haja um slot vencido antes dele.
+void recordHello(uint16_t from, const Hello& hello, uint32_t now) {
+    HelloNode* slot = nullptr;
+    for (auto& h : s_hello) {
+        if (h.id == from) {
+            slot = &h;
+            break;
+        }
+        if (!slot && (!h.id || now - h.lastMs > K_HELLO_TTL_MS)) slot = &h;
+    }
+    if (!slot) return;
+    slot->id = from;
+    slot->caps = hello.caps;
+    strcpy(slot->name, hello.name);  // ambos RES_NAME_MAX + 1, decodeHello termina com NUL
+    slot->lastMs = now;
+    s_helloOk++;
+}
 
 void dispatch(const InMsg& m) {
     if (m.len == 0) {  // evento: vizinho saiu
@@ -1200,23 +1211,10 @@ void dispatch(const InMsg& m) {
             return;
         }
         case OP_HELLO: {
-            uint8_t caps = 0;
-            char name[RES_NAME_MAX + 1];
-            if (!decodeHello(m.data + 1, m.len - 1, &caps, name)) return;
-            const uint32_t now = nowMs();
-            HelloNode* slot = nullptr;
-            for (int i = 0; i < HELLOS; i++) {
-                if (s_hello[i].id == m.from) slot = &s_hello[i];
+            Hello hello;
+            if (routeControl(m.data, m.len, true, hello) == ControlRoute::Presence) {
+                recordHello(m.from, hello, nowMs());
             }
-            for (int i = 0; i < HELLOS && slot == nullptr; i++) {
-                if (s_hello[i].id == 0 || now - s_hello[i].lastMs > K_HELLO_TTL_MS) slot = &s_hello[i];
-            }
-            if (slot == nullptr) return;
-            slot->id = m.from;
-            slot->caps = caps;
-            snprintf(slot->name, sizeof(slot->name), "%s", name);
-            slot->lastMs = now;
-            s_helloOk++;
             return;
         }
         case OP_DATA: {
@@ -1392,76 +1390,76 @@ void tickTimers();
 void handleDataRx(const DataLink::Rx& dr);
 void sendHello(uint8_t flags);
 
+// Mesmo caminho para res_rx e para o tick sem task. O Pack deduplica
+// pelo msgId quando a copia BLE chega depois.
+void deliverEnvelope(const DataLink::Rx& rx) {
+    if (!DataLink::forPack(rx, ourNode(), CelerNet::proxyNode())) return;
+    {
+        Guard g;
+        learnPeer(rx.sid, rx.mac);
+    }
+    Pack::onDirectEnvelope(rx.sid, (uint16_t)rx.token, rx.data, rx.len);
+}
+
+// HELLO atualiza a presenca na chegada, sem disputar as seis vagas da
+// caixa com OPEN/KEEP/CLOSE. So o tick pode despachar comandos que usam NVS.
+void receiveControl(const DataLink::Rx& rx, bool defer) {
+    s_ctrlRx++;
+    const uint16_t from = rx.sid, local = ourNode();
+    if (rx.token != 0 && rx.token != local && rx.token != TOKEN_ALL) {
+        s_ctrlNotUs++;
+        return;
+    }
+    if (!from) s_ctrlFrom0++;
+    if (!from || from == local) return;
+    Hello hello;
+    const ControlRoute route = routeControl(rx.data, rx.len, rx.net == 0, hello);
+    if (route == ControlRoute::Drop) return;
+
+    if (route == ControlRoute::Presence) CelerNet::touchAlive(from);
+    if (route != ControlRoute::HuntOnly) {
+        Guard g;
+        s_lastPackMs = nowMs();
+        learnPeer(from, rx.mac);
+        if (route == ControlRoute::Presence) recordHello(from, hello, s_lastPackMs);
+    }
+    if (route == ControlRoute::Command) {
+        if (defer) {
+            inboxPush(from, "", rx.data, rx.len);
+        } else {  // tick sob s_lock, com a caixa alocada
+            InMsg& cm = s_heap->ctrl;
+            cm.from = from;
+            cm.fromName[0] = '\0';
+            cm.len = rx.len;
+            memcpy(cm.data, rx.data, rx.len);
+            dispatch(cm);
+        }
+        return;
+    }
+    // Responde antes que o vizinho pule para o proximo canal.
+    if (hello.flags & HELLO_HUNT) {
+        static uint32_t s_replyMs = 0;
+        const uint32_t now = nowMs();
+        if (now - s_replyMs > 200) {
+            s_replyMs = now;
+            sendHello(0);
+        }
+    }
+}
+
 // Task do plano de dados: o quadro e tratado ao chegar (o stream de audio nao
 // espera o proximo present do app) e os temporizadores rodam a cada 100 ms.
 // Pilha na PSRAM: nada aqui toca a flash — o controle em banda (o OPEN le a
 // politica no NVS) vai para a caixa de entrada, que o tick normal despacha.
-void rxTask(void*) {
-    DataLink::Rx* rx = (DataLink::Rx*)heap_caps_malloc(sizeof(DataLink::Rx),
-                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+void rxTask(void* arg) {
+    auto* rx = static_cast<DataLink::Rx*>(arg);
     uint32_t lastTimers = 0;
     for (;;) {
-        if (rx == nullptr) {
-            // sem RAM para o Rx agora: espera e tenta de novo (spin aqui em
-            // prio 6 matava tudo abaixo)
-            vTaskDelay(pdMS_TO_TICKS(250));
-            rx = (DataLink::Rx*)heap_caps_malloc(sizeof(DataLink::Rx),
-                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            continue;
-        }
         if (DataLink::pollWait(rx, 50)) {
             if (rx->kind == DataLink::KIND_ENV) {
-                // envelope do Pack em banda (API 41): token = destino. So a
-                // rede PRIMARIA entrega (o plano BLE descarta net != 0 antes
-                // do handler; a chave da aberta e publica).
-                const uint16_t from = rx->sid;
-                const uint16_t pc = CelerNet::proxyNode();
-                const bool forUs = rx->net == 0 &&
-                                   (rx->token == ourNode() || (pc != 0 && rx->token == pc));
-                if (forUs && from != 0 && from != ourNode() && rx->len > 0) {
-                    {
-                        Guard g;
-                        learnPeer(from, rx->mac);
-                    }
-                    Pack::onDirectEnvelope(from, (uint16_t)rx->token, rx->data, rx->len);
-                }
+                deliverEnvelope(*rx);
             } else if (rx->kind == DataLink::KIND_CTRL) {
-                s_ctrlRx++;
-                const uint16_t from = rx->sid;  // id do no remetente (ver sendEnv)
-                // broadcast: o token leva o destino (0 = unicast, ja e nosso)
-                const bool forUs = rx->token == 0 || rx->token == ourNode() || rx->token == TOKEN_ALL;
-                if (!forUs) s_ctrlNotUs++;
-                if (from == 0) s_ctrlFrom0++;
-                if (forUs && from != 0 && from != ourNode() && rx->len > 0) {
-                    if (rx->net == 0) {
-                        s_lastPackMs = nowMs();  // a matilha esta neste canal
-                        // HELLO autentico da matilha: o no esta vivo, mesmo com
-                        // os BEATs do BLE perdidos no coex com o WiFi
-                        if (rx->data[0] == OP_HELLO) CelerNet::touchAlive(from);
-                    }
-                    {
-                        Guard g;
-                        learnPeer(from, rx->mac);
-                    }
-                    // alguem cacando o canal: responde ja (o tick so despacharia
-                    // depois que ele ja pulou para o proximo canal)
-                    uint8_t hc = 0, hf = 0;
-                    char hn[RES_NAME_MAX + 1];
-                    if (rx->data[0] == OP_HELLO && decodeHello(rx->data + 1, rx->len - 1, &hc, hn, &hf) &&
-                        (hf & HELLO_HUNT)) {
-                        static uint32_t s_replyMs = 0;
-                        if (nowMs() - s_replyMs > 200) {
-                            s_replyMs = nowMs();
-                            sendHello(0);
-                        }
-                    }
-                    // Controle so da rede PRIMARIA: a aberta "celer" tem chave
-                    // PUBLICA (o mesmo gate do plano BLE, que descarta net != 0
-                    // antes do handleFrame) — OPEN/KEEP/CLOSE vindos de quem so
-                    // tem a chave aberta nao podem abrir recurso algum num no
-                    // provisionado. Presenca (HELLO) e resposta a caca ficam.
-                    if (rx->net == 0) inboxPush(from, "", rx->data, rx->len);
-                }
+                receiveControl(*rx, true);
             } else {
                 Guard g;
                 handleDataRx(*rx);
@@ -1478,8 +1476,12 @@ void rxTask(void*) {
 
 void rxTaskEnsure() {
     if (s_rxTask != nullptr) return;
+    // Sem buffer, deixa o tick usar dlRx. Subir a task antes da alocacao
+    // desativava esse caminho mesmo quando a task nao conseguia receber.
+    void* rx = heap_caps_malloc(sizeof(DataLink::Rx), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     // 6 KB na PSRAM (S3) / 4 KB internos (ESP32 classico, ver TaskCaps.h)
-    if (celerTaskCreate(rxTask, "res_rx", 6144, 4096, nullptr, 6, &s_rxTask) != pdPASS) {
+    if (!rx || celerTaskCreate(rxTask, "res_rx", 6144, 4096, rx, 6, &s_rxTask) != pdPASS) {
+        heap_caps_free(rx);
         s_rxTask = nullptr;  // o tick segue drenando (mais devagar)
         ESP_LOGW(TAG, "task res_rx nao subiu: o tick drena o ESP-NOW");
     }
@@ -1585,10 +1587,13 @@ void tickTimers() {
         const Handle& x = s_h[i];
         if (x.state == ST_OPEN && x.local && x.mode == MODE_SNAP) CamRes::clientTimers(i, x.mac, x.sid, x.token);
     }
+    // A renegociacao acima pode ter gravado sentMs depois de "now".
+    // Rele o relogio para nao repetir o OPEN no mesmo tick por underflow.
+    const uint32_t retryMs = nowMs();
     // cliente: retry do OPEN e KEEP periodico
     for (int i = 0; i < HANDLES_MAX; i++) {
         Handle& x = s_h[i];
-        if (x.state == ST_OPENING && now - x.sentMs >= K_OPEN_RETRY_MS) {
+        if (x.state == ST_OPENING && retryMs - x.sentMs >= K_OPEN_RETRY_MS) {
             if (x.tries >= K_OPEN_TRIES) {
                 x.state = ST_LOST;
                 handleRelease(x);
@@ -1596,11 +1601,11 @@ void tickTimers() {
             } else {
                 sendOpen(i);
             }
-        } else if (x.state == ST_OPEN && now - x.sentMs >= K_LEASE_MS / 4) {
+        } else if (x.state == ST_OPEN && retryMs - x.sentMs >= K_LEASE_MS / 4) {
             // urgente: 1 quadro que fura a fila (atras dos fragmentos de
             // dados ele chegava depois do lease vencer)
             uint8_t b[8];
-            x.sentMs = now;
+            x.sentMs = retryMs;
             sendEnv(x.node, b, encodeSid(OP_KEEP, x.sid, b, sizeof(b)), true);
         }
     }
@@ -1613,24 +1618,13 @@ void handleDataRx(const DataLink::Rx& dr) {
     // estar rodando desde o init: um quadro de controle nessa janela (ou
     // para sempre, se o heap nao alocar) dereferenciava s_heap->ctrl e
     // derrubava o aparelho. Sem caixa nao ha o que entregar — descarta.
-    if (s_heap == nullptr) return;
-    if (dr.kind == DataLink::KIND_CTRL && dr.len > 0 && dr.len <= ENV_PAYLOAD) {
-        // controle em banda: o sid do quadro e o id do no remetente; broadcast
-        // leva o destino no token. SO a rede primaria despacha (a aberta tem
-        // chave publica — ver o gate do rxTask): sem isto um OPEN forjado na
-        // "celer" abria mic/gpio num no provisionado que a esteja escutando.
-        const uint16_t from = dr.sid;
-        if (from == 0 || from == ourNode() || dr.net != 0 ||
-            (dr.token != 0 && dr.token != ourNode() && dr.token != TOKEN_ALL)) {
-            return;
-        }
-        learnPeer(from, dr.mac);
-        InMsg& cm = s_heap->ctrl;
-        cm.from = from;
-        cm.fromName[0] = '\0';
-        cm.len = dr.len;
-        memcpy(cm.data, dr.data, dr.len);
-        dispatch(cm);
+    if (s_heap == nullptr || dr.net != 0) return;
+    if (dr.kind == DataLink::KIND_ENV) {
+        deliverEnvelope(dr);
+        return;
+    }
+    if (dr.kind == DataLink::KIND_CTRL) {
+        receiveControl(dr, false);
         return;
     }
     if (dr.kind == DataLink::KIND_STREAM && dr.len > 0) {
@@ -1688,19 +1682,15 @@ void handleDataRx(const DataLink::Rx& dr) {
     if (l != nullptr && l->transport == TRANSPORT_ESPNOW && l->token == dr.token &&
         memcmp(l->mac, dr.mac, 6) == 0 && s_local[l->rid].used) {
         l->expiresMs = nowMs() + l->leaseMs;
-        Pack::Member who[CelerNet::NODES_MAX];
-        const int nm = Pack::members(who, CelerNet::NODES_MAX);
-        const char* nmName = "";
-        for (int j = 0; j < nm; j++) {
-            if (who[j].id == l->client) nmName = who[j].name;
-        }
-        serverDataIn(*l, l->client, nmName, dr.data, dr.len);
+        char name[CelerNet::MAX_NAME + 1];
+        CelerNet::nameOf(l->client, name, sizeof(name));
+        serverDataIn(*l, l->client, name, dr.data, dr.len);
     }
 }
 
 }  // namespace
 
-void usbMediaTick(int i);  // gateway USB (mais abaixo)
+void usbMediaTick(int i, Handle& x);  // gateway USB (mais abaixo)
 
 void tick() {
     if (!s_inited) return;
@@ -1723,7 +1713,7 @@ void tick() {
         for (int i = 0; i < HANDLES_MAX; i++) {
             Handle& x = s_h[i];
             if (!x.usb) continue;
-            usbMediaTick(i);  // gravacao/toque por procuracao terminou -> ST_DONE
+            usbMediaTick(i, x);  // gravacao/toque por procuracao terminou -> ST_DONE
             if (x.state == x.usbSeen) continue;
             uint8_t ev[8];
             const size_t n = usbres::encodeEvState((uint8_t)i, x.state, x.reason, x.node, ev, sizeof(ev));
@@ -1736,12 +1726,12 @@ void tick() {
                 usbProxyDrop(i);
             }
         }
-    }
-    static uint32_t s_dlTryMs = 0;
-    if (!DataLink::up() && nowMs() - s_dlTryMs > 10000) {
-        s_dlTryMs = nowMs();
-        Guard g;
-        ownLink(false);  // so se o driver ja roda (nunca inicia o WiFi aqui)
+        // Tenta de novo tambem se o ESP-NOW subiu sem RAM para a res_rx.
+        static uint32_t s_dlTryMs = 0;
+        if (!s_rxTask && nowMs() - s_dlTryMs > 10000) {
+            s_dlTryMs = nowMs();
+            ownLink(false);  // so se o driver ja roda (nunca inicia o WiFi aqui)
+        }
     }
     if (s_heap == nullptr) {
         if (!linkAlive()) return;
@@ -1797,7 +1787,7 @@ void tick() {
     // que nao subiu a task) o tick drena o que houver
     if (s_rxTask == nullptr) {
         DataLink::Rx& dr = s_heap->dlRx;  // 1,5 KB na PSRAM (sob s_lock)
-        for (int k = 0; k < 16 && DataLink::poll(&dr); k++) handleDataRx(dr);
+        for (int k = 0; k < 16 && !s_rxTask && DataLink::poll(&dr); k++) handleDataRx(dr);
     }
 
     tickTimers();
@@ -2295,8 +2285,7 @@ bool writeFileAtomic(const char* path, const void* d, size_t n) {
 // Fim de midia por procuracao do PC (tick, pilha interna — grava a flash):
 // gravacao do mic remoto que encheu/venceu vira WAV em PC_REC_PATH; o PCM
 // do PC que terminou de tocar fecha a sessao. Ambos viram ST_DONE.
-void usbMediaTick(int i) {
-    Handle& x = s_h[i];
+void usbMediaTick(int i, Handle& x) {
     if (x.state != ST_OPEN || !x.local) return;
     if (x.mode == MODE_REC && !AudioRes::recActive(x.sid)) {
         size_t len = 0;

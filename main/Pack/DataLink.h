@@ -63,6 +63,12 @@ struct Rx {
     uint8_t data[PAYLOAD_MAX];
 };
 
+/** Envelope do Pack destinado ao no local ou ao seu PC na rede primaria. */
+inline bool forPack(const Rx& rx, uint16_t local, uint16_t pc) {
+    return rx.kind == KIND_ENV && rx.net == 0 && rx.len > 0 && rx.sid != 0 && rx.sid != local &&
+           (rx.token == local || (pc != 0 && rx.token == pc));
+}
+
 struct Stats {
     uint32_t tx, txFail, txNoMem, rx, rxDropped, rxForeign;
     uint32_t rxAuthFail;  // nao autenticou (outra rede/forjado)

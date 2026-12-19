@@ -98,7 +98,9 @@ void taskFunc(void*) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const BoardProfile& bp = Board::profile();
-        const bool hasCodec = bp.audioCodecWake != nullptr;
+        BtAudio::Stream bt;
+        const bool wireless = bt.open(44100);
+        const bool hasCodec = !wireless && bp.audioCodecWake != nullptr;
         const uint32_t rate = hasCodec ? 16000u : 44100u;
 
         const bool go = BoardIO::hasSpeaker() && !(hasCodec && BoardIO::micRecActive());
@@ -109,7 +111,10 @@ void taskFunc(void*) {
         // o canal nasce por musica e morre no fim (pins emprestados do mic).
         i2s_chan_handle_t tx = nullptr;
         bool keep = false;
-        if (hasCodec) {
+        if (wireless) {
+            // O encoder SBC recebe PCM estereo a 44,1 kHz, sem ligar o PA.
+            keep = true;
+        } else if (hasCodec) {
             i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
             chanCfg.auto_clear = true;
             chanCfg.dma_desc_num = 4;  // RAM enxuta, idem AudioPlayer
@@ -135,10 +140,16 @@ void taskFunc(void*) {
             tx = BoardIO::speakerChannel((int)rate);
             keep = tx != nullptr;
         }
-        if (tx == nullptr) { endSession(); continue; }
+        if (!wireless && tx == nullptr) { endSession(); continue; }
 
-        if (hasCodec) bp.audioCodecWake();
-        if (bp.audioPaPin >= 0) {
+        if (hasCodec && !bp.audioCodecWake(rate)) {
+            i2s_channel_disable(tx);
+            i2s_del_channel(tx);
+            BoardIO::micPinsDirty();
+            endSession();
+            continue;
+        }
+        if (!wireless && bp.audioPaPin >= 0) {
             pinMode(bp.audioPaPin, OUTPUT);
             digitalWrite(bp.audioPaPin, HIGH);
             delay(2);  // PA estabiliza antes do primeiro sample
@@ -189,8 +200,12 @@ void taskFunc(void*) {
                 s_frames[i * 2 + 1] = s_mono[i];
             }
             size_t written = 0;
-            i2s_channel_write(tx, s_frames, sizeof(s_frames), &written,
-                              pdMS_TO_TICKS(200));
+            if (wireless) {
+                if (bt.write(s_frames, sizeof(s_frames))) written = sizeof(s_frames);
+                else stalls = 5;
+            } else {
+                i2s_channel_write(tx, s_frames, sizeof(s_frames), &written, pdMS_TO_TICKS(200));
+            }
             AudioPlayer::feedWatchdog();
             // Canal morto = SEM progresso em 5 tentativas seguidas (~1 s), a
             // mesma rede de seguranca do writeAll do AudioPlayer/tom. UM stall
@@ -216,7 +231,7 @@ void taskFunc(void*) {
             }
         }
 
-        if (bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
+        if (!wireless && bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
         if (hasCodec) bp.audioCodecSleep();
         if (!keep) {  // canal por musica (codec): desmonta e solta os pinos
             i2s_channel_disable(tx);

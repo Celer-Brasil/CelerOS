@@ -1,4 +1,4 @@
-"""Prepara um app de bancada com ROMs sinteticas e pares de blobs RV32."""
+"""Prepara um app de bancada com ROMs sinteticas e blobs RV32."""
 from pathlib import Path
 import argparse
 import json
@@ -39,17 +39,23 @@ int main() {
         (out / "lorom.bin").write_bytes(subprocess.check_output([gen]))
 
 
-def build(out):
+def build(out, compare):
     out.mkdir(parents=True, exist_ok=False)
     fixtures(out)
     cmd = [sys.executable, NATIVE / "build_core.py", "--target", "esp32s31"]
     for core, src in [("nes", "NESBlob.cpp"), ("a2600", "A2600Blob.cpp"), ("snes", "SnesBlob.cpp")]:
+        if compare and core != compare:
+            continue
         folder = NATIVE / core
         args = cmd + ["--src", folder / src, "--include", NATIVE / "common",
                       "--include", folder, "--include", folder / "core"]
         for label, flags in [("ref", ["--baseline"]), ("new", [])]:
+            # Os seis blobs juntos ultrapassam os 512 KiB por app no IDF 6.2.
+            if label == "ref" and not compare:
+                continue
             subprocess.run(args + flags + ["--out", out / (core + label + ".bin")], check=True)
-    shutil.copyfile(HERE / "main.js", out / "main.js")
+    script = (HERE / "main.js").read_text()
+    (out / "main.js").write_text("var compareCore = " + json.dumps(compare) + ";\n" + script)
     meta = dict(name="RV31Test", packageName="celeros.rv31test", main="main.js",
                 author="CelerOS", description="Teste A/B dos emuladores no ESP32-S31.",
                 version="0.0.1", api=62, topbar=False, permissions=["fs"],
@@ -60,4 +66,7 @@ def build(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destino", type=Path, help="pasta nova do app de bancada")
-    build(parser.parse_args().destino)
+    parser.add_argument("--compare", choices=("a2600", "nes", "snes"),
+                        help="compara referencia e otimizado de um core (padrao: os tres otimizados)")
+    args = parser.parse_args()
+    build(args.destino, args.compare)

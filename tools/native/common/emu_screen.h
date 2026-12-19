@@ -18,6 +18,7 @@
 // 4848, Pitfall: ~63 ms por quadro renderizado so de video.
 
 #include "emu_compat.h"
+#include "celer_screen.h"
 
 #ifndef CLRN_FAST
 #define CLRN_FAST
@@ -25,17 +26,7 @@
 
 namespace emu {
 
-struct NativeScreen {  // espelho do JsNative.cpp (API 60)
-    uint16_t* px;
-    int32_t stride;
-    int32_t w;
-    int32_t h;
-    int32_t arg;
-    int32_t flags;  // bit0: 1 = framebuffer do painel; bit1: redesenho total
-    // linha pronta para o firmware (GDMA no painel); nullptr = memcpy aqui
-    void (*put)(void* ctx, int32_t y, const uint16_t* src);
-    void* putCtx;
-};
+using NativeScreen = CelerScreen;
 
 class ScreenComposer
 {

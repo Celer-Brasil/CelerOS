@@ -180,7 +180,9 @@ void Canvas::render(const std::function<void(Canvas&)>& fn, bool direct) {
     m_target = s_buf;
     m_offY = 0;
     s_buf->clearClipRect();
-    s_buf->fillScreen(THEME_BG);
+    if (!m_dev.fill565(s_buf->getBuffer(), s_buf->width(), s_buf->height(), 0, 0,
+                       s_buf->width(), s_buf->height(), s_buf->getColorConverter()->convert(THEME_BG)))
+        s_buf->fillScreen(THEME_BG);
     fn(*this);
     const int64_t t1 = esp_timer_get_time();
     composeUs = (uint32_t)(t1 - t0);

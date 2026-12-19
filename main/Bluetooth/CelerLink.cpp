@@ -1,4 +1,9 @@
 #include "CelerLink.h"
+#include "LinkState.h"
+#include "BleHid.h"
+
+#include <atomic>
+#include <new>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +16,6 @@
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
-#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "psa/crypto.h"
@@ -114,11 +118,6 @@ struct Bond {
     uint8_t key[K_BOND_KEY];
 };
 
-struct Msg {
-    uint16_t len;
-    uint8_t data[CelerLink::MAX_MSG];
-};
-
 constexpr int K_SCAN_CACHE = 16;
 struct ScanEntry {
     uint8_t addr[6];  // crua do ble_addr (little-endian)
@@ -135,42 +134,15 @@ constexpr EventBits_t EV_SCAN = 1 << 3;   // scan terminou
 constexpr EventBits_t EV_MTU = 1 << 4;    // troca de MTU terminou (ok ou nao)
 constexpr EventBits_t EV_SUB = 1 << 5;    // escrita do CCCD confirmada
 constexpr EventBits_t EV_DISC = 1 << 6;   // conexao caiu/encerrada
-constexpr EventBits_t EV_PCHR = 1 << 7;   // descoberta da char de pareamento
 constexpr EventBits_t EV_PAIRW = 1 << 8;  // escrita do codigo confirmada
 constexpr EventBits_t EV_PAIRR = 1 << 9;  // leitura do estado confirmada
 
-bool s_started = false;
-bool s_initFail = false;
-// One-shot do ensureStarted (ver InitOnce): so UM task roda o init do
-// NimBLE — a malha (main task) e o gamepad (task do svchost) disputam.
-bool s_initBusy = false;
-portMUX_TYPE s_initMux = portMUX_INITIALIZER_UNLOCKED;
-
-// Guarda RAII: limpa s_initBusy em QUALQUER return do ensureStarted.
-struct InitOnce {
-    bool mine;
-    InitOnce() : mine(false) {
-        portENTER_CRITICAL(&s_initMux);
-        if (!s_initBusy) {
-            s_initBusy = true;
-            mine = true;
-        }
-        portEXIT_CRITICAL(&s_initMux);
-    }
-    ~InitOnce() {
-        if (!mine) return;
-        portENTER_CRITICAL(&s_initMux);
-        s_initBusy = false;
-        portEXIT_CRITICAL(&s_initMux);
-    }
-};
+linkstate::Host s_host;
 SemaphoreHandle_t s_syncSem = nullptr;
 EventGroupHandle_t s_evt = nullptr;
-QueueHandle_t s_rxQueue = nullptr;
-QueueHandle_t s_sealedQueue = nullptr;  // mensagens seladas que autenticaram
 CelerLink::SealedTap volatile s_sealedTap = nullptr;  // kernel (convite da matilha)
-Msg s_rxScratch;  // so a task do host usa (pushRx)
-Msg s_sealScratch;  // idem (abertura do selo)
+uint8_t s_rxScratch[CelerLink::MAX_MSG];  // so a task do host usa
+uint8_t s_sealScratch[CelerLink::MAX_SEALED];
 
 // Quadro selado: 00 'S' 01 | nonce(12) | AES-128-GCM(texto) | tag(16).
 // O cabecalho e o AAD; JSON nunca comeca com 0x00, entao o quadro nao se
@@ -179,6 +151,26 @@ constexpr uint8_t K_SEAL_HDR[3] = {0x00, 'S', 0x01};
 constexpr size_t K_SEAL_NONCE = 12;
 constexpr size_t K_SEAL_TAG = 16;
 constexpr int K_SEALED_DEPTH = 2;
+struct RxQueues {
+    linkstate::Inbox<CelerLink::RX_DEPTH, CelerLink::MAX_MSG> messages;
+    linkstate::Inbox<K_SEALED_DEPTH, CelerLink::MAX_SEALED, true> sealed;
+};
+RxQueues* s_rx = nullptr;
+portMUX_TYPE s_rxMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Regiao curta: so os indices e a copia. Cifra e callbacks ficam fora.
+struct RxGuard {
+    RxGuard() { portENTER_CRITICAL(&s_rxMux); }
+    ~RxGuard() { portEXIT_CRITICAL(&s_rxMux); }
+};
+
+void resetRx(bool newApp) {
+    if (!s_rx) return;
+    RxGuard guard;
+    s_rx->messages.reset();
+    s_rx->sealed.reset();
+    if (newApp) s_rx->messages.dropped = s_rx->sealed.dropped = 0;
+}
 
 uint16_t s_chrValHandle = 0;  // handle da nossa caracteristica (GATT preenche)
 uint16_t s_pairValHandle = 0;  // handle da nossa char de pareamento
@@ -189,15 +181,10 @@ volatile bool s_ready = false;        // pronto para send()/connected()
 volatile bool s_isCentral = false;    // nos conectamos no peer
 volatile bool s_connecting = false;   // connect() em andamento (central)
 volatile bool s_appScanning = false;  // scan() do app em andamento (scanner dele)
-// Procedimento de radio de OUTRO modulo (BleHid, gamepad BLE HID): val true
-// enquanto o scan/connect do pad esta no ar — entra no appBusy() e a malha
-// pausa o scanner dela (mesmo contrato do scan do app).
-volatile bool s_extBusy = false;
 volatile bool s_peerSubscribed = false;  // central inscrito no nosso notify
 volatile uint16_t s_mtu = 0;
-volatile uint32_t s_rxDropped = 0;
-uint16_t s_peerChrVal = 0;
-uint16_t s_peerPairVal = 0;            // char "pair" do peer (0 = peer v1)
+linkstate::Discovery s_peerHandles{};
+std::atomic<uint32_t> s_session{0};  // o NimBLE pode reutilizar o mesmo handle
 volatile uint8_t s_peerPairState = K_PAIR_OFF;  // ultimo estado lido (central)
 uint8_t s_peerAddr[6] = {0};
 volatile bool s_wantAdvertise = false;
@@ -248,6 +235,12 @@ EventBits_t waitBits(EventBits_t bits, TickType_t deadline) {
     }
 }
 
+// Queda ou falha no mesmo lote de eventos tem precedencia sobre o sucesso.
+bool waitStep(EventBits_t bit, TickType_t deadline) {
+    const EventBits_t got = waitBits(bit | EV_FAIL | EV_DISC, deadline);
+    return got == bit && s_connActive && s_isCentral;
+}
+
 TickType_t deadlineIn(uint32_t ms) {
     return xTaskGetTickCount() + pdMS_TO_TICKS(ms) + 1;
 }
@@ -260,48 +253,40 @@ void wipe(void* p, size_t n);  // definicao perto de ctEqual (rascunho de chave)
 // Fila cheia descarta a mensagem MAIS ANTIGA: num controle remoto o
 // comando mais novo e o que importa. Roda so na task do host.
 void pushRx(const struct os_mbuf* om) {
-    if (s_rxQueue == nullptr) return;
+    if (!s_rx || !s_connActive || s_phoneConn) return;
     if (!s_pairVerified) return;  // pareamento pendente: canal de dados fechado
     uint16_t len = OS_MBUF_PKTLEN(om);
     if (len == 0 || len > CelerLink::MAX_MSG) return;
-    if (ble_hs_mbuf_to_flat(om, s_rxScratch.data, sizeof(s_rxScratch.data), &len) != 0) return;
-    s_rxScratch.len = len;
+    if (ble_hs_mbuf_to_flat(om, s_rxScratch, sizeof(s_rxScratch), &len) != 0) return;
     // Quadro selado: abre com o bond do peer e vai para a fila propria —
     // nunca para o poll() comum. Selo que nao autentica e descartado.
-    if (len >= sizeof(K_SEAL_HDR) + K_SEAL_NONCE + K_SEAL_TAG &&
-        memcmp(s_rxScratch.data, K_SEAL_HDR, sizeof(K_SEAL_HDR)) == 0) {
+    if (len >= sizeof(K_SEAL_HDR) &&
+        memcmp(s_rxScratch, K_SEAL_HDR, sizeof(K_SEAL_HDR)) == 0) {
+        if (len <= sizeof(K_SEAL_HDR) + K_SEAL_NONCE + K_SEAL_TAG) return;
         uint8_t key[16];
         size_t plain = 0;
-        const uint8_t* nonce = s_rxScratch.data + sizeof(K_SEAL_HDR);
+        const uint8_t* nonce = s_rxScratch + sizeof(K_SEAL_HDR);
         const uint8_t* ct = nonce + K_SEAL_NONCE;
         const size_t ctLen = len - sizeof(K_SEAL_HDR) - K_SEAL_NONCE;
         const bool opened = sealKey(s_peerAddr, key) &&
-                            sealAead(false, key, nonce, ct, ctLen, s_sealScratch.data,
-                                     sizeof(s_sealScratch.data), &plain);
+                            sealAead(false, key, nonce, ct, ctLen, s_sealScratch,
+                                     sizeof(s_sealScratch), &plain);
         wipe(key, sizeof(key));  // a chave do bond nao fica no rascunho da task do host
-        if (s_sealedQueue == nullptr || !opened) {
+        if (!opened) {
+            wipe(s_sealScratch, sizeof(s_sealScratch));
             ESP_LOGW(TAG, "mensagem selada descartada (sem bond ou selo invalido)");
             return;
         }
-        s_sealScratch.len = (uint16_t)plain;
         const CelerLink::SealedTap tap = s_sealedTap;
-        if (tap != nullptr && tap(s_sealScratch.data, plain)) {
-            memset(s_sealScratch.data, 0, sizeof(s_sealScratch.data));  // segredo nao fica no rascunho
-            return;
+        if (!tap || !tap(s_sealScratch, plain)) {
+            RxGuard guard;
+            s_rx->sealed.push(s_sealScratch, plain);
         }
-        if (xQueueSend(s_sealedQueue, &s_sealScratch, 0) != pdTRUE) {
-            static Msg dropS;
-            xQueueReceive(s_sealedQueue, &dropS, 0);
-            xQueueSend(s_sealedQueue, &s_sealScratch, 0);
-        }
+        wipe(s_sealScratch, sizeof(s_sealScratch));
         return;
     }
-    if (xQueueSend(s_rxQueue, &s_rxScratch, 0) != pdTRUE) {
-        static Msg drop;
-        xQueueReceive(s_rxQueue, &drop, 0);
-        xQueueSend(s_rxQueue, &s_rxScratch, 0);
-        s_rxDropped = s_rxDropped + 1;
-    }
+    RxGuard guard;
+    s_rx->messages.push(s_rxScratch, len);
 }
 
 void clearConnState() {
@@ -309,8 +294,7 @@ void clearConnState() {
     s_ready = false;
     s_conn = 0;
     s_mtu = 0;
-    s_peerChrVal = 0;
-    s_peerPairVal = 0;
+    s_peerHandles = {};
     s_peerPairState = K_PAIR_OFF;
     s_peerSubscribed = false;
     s_pairPending = false;
@@ -511,28 +495,20 @@ int onGapEvent(ble_gap_event* event, void* arg);  // usado pelo advRestart
 // Criado no ensureStarted (antes da task do host existir).
 SemaphoreHandle_t s_advMutex = nullptr;
 
-struct AdvGuard {
-    bool held = false;
-    AdvGuard() {
-        if (s_advMutex != nullptr) {
-            // Nunca portMAX_DELAY: a task do host nao pode ficar parada
-            // esperando um start do app (os eventos de conexao atrasariam).
-            // Em disputa, quem chega depois desiste e o proximo evento/tick
-            // re-tenta.
-            held = xSemaphoreTakeRecursive(s_advMutex, pdMS_TO_TICKS(100)) == pdTRUE;
-        }
-    }
-    ~AdvGuard() {
-        if (held) xSemaphoreGiveRecursive(s_advMutex);
-    }
-};
+// O CONNECT pode chegar depois que o controlador ja liberou o anuncio
+// conectavel e a malha iniciou outro. Parar esse segundo anuncio cancela
+// a entrega do ADV_COMPLETE da malha e prende a fila por um segundo.
+void stopLinkAdv() {
+    CelerLink::AdvGuard lock;
+    if (lock.held && !CelerNet::burstPending() && ble_gap_adv_active()) ble_gap_adv_stop();
+}
 
 // (Re)liga o advertising se o app pediu e o radio esta livre. Chamado
 // da task do host (eventos) e da do app (start).
 void advRestart() {
-    AdvGuard lock;
-    if (!lock.held) return;
-    if (s_connActive || s_connecting) return;
+    CelerLink::AdvGuard lock;
+    if (!lock.held || CelerNet::burstPending()) return;
+    if (!s_host.ready() || s_connActive || s_connecting) return;
 #if CONFIG_CELEROS_PHONE_LINK
     // Sem app usando o Celer Link: o relogio anuncia o Phone Link
     if (!s_wantAdvertise) {
@@ -561,10 +537,7 @@ void advRestart() {
             return;
         }
         int rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, BLE_HS_FOREVER, &p, onGapEvent, nullptr);
-        // So assume a posse quando o anuncio comecou de fato. EALREADY aqui
-        // e o burst da malha (que nao passa por este lock): continua sem
-        // posse e o CelerNet devolve o ar no fim — marcar s_advPhone agora
-        // faria a proxima conexao ser classificada como celular.
+        // So assume a posse quando o anuncio comecou de fato.
         if (rc == 0) {
             s_advPhone = true;
         } else if (rc != BLE_HS_EALREADY) {
@@ -614,7 +587,7 @@ void advRestart() {
 
 // Escrita do peer na nossa caracteristica = mensagem recebida.
 int onChrAccess(uint16_t conn, uint16_t attr, ble_gatt_access_ctxt* ctxt, void* arg) {
-    (void)conn;
+    if (!s_connActive || s_phoneConn || conn != s_conn) return BLE_ATT_ERR_UNLIKELY;
     (void)attr;
     (void)arg;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
@@ -627,7 +600,7 @@ int onChrAccess(uint16_t conn, uint16_t attr, ble_gatt_access_ctxt* ctxt, void* 
 // codigo. O write com resposta volta ATT-ok mesmo errado: o veredito e o
 // estado (o central re-le) — sem erro customizado no ATT.
 int onPairAccess(uint16_t conn, uint16_t attr, ble_gatt_access_ctxt* ctxt, void* arg) {
-    (void)conn;
+    if (!s_connActive || s_phoneConn || conn != s_conn) return BLE_ATT_ERR_UNLIKELY;
     (void)attr;
     (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
@@ -720,43 +693,29 @@ const struct ble_gatt_svc_def kSvcDefs[] = {
 // ------------------------------------------------ procedimentos (central)
 
 int onMtu(uint16_t conn, const struct ble_gatt_error* err, uint16_t mtu, void* arg) {
-    (void)conn;
+    if (!s_connActive || conn != s_conn || !s_isCentral) return 0;
     (void)arg;
     if (err->status == 0) s_mtu = mtu;
     xEventGroupSetBits(s_evt, EV_MTU);  // falha nao e fatal: segue com 23
     return 0;
 }
 
-// Descoberta por UUID: o alvo (handle de saida + bit + se a ausencia e
-// erro) vem no arg — mesma callback para a char de mensagens e a de
-// pareamento.
-struct DiscTarget {
-    uint16_t* out;
-    EventBits_t bit;
-    bool optional;  // nao achou = peer antigo, nao e falha
-};
-DiscTarget s_tgtMsg = {&s_peerChrVal, EV_CHR, false};
-DiscTarget s_tgtPair = {&s_peerPairVal, EV_PCHR, true};
-
-int onDiscChr(uint16_t conn, const struct ble_gatt_error* err, const struct ble_gatt_chr* chr, void* arg) {
-    (void)conn;
-    DiscTarget* t = (DiscTarget*)arg;
-    if (err->status == 0 && chr != nullptr) {
-        if (*t->out == 0) *t->out = chr->val_handle;
-    } else if (err->status == BLE_HS_EDONE) {
-        if (*t->out == 0 && !t->optional) {
-            xEventGroupSetBits(s_evt, t->bit | EV_FAIL);
-        } else {
-            xEventGroupSetBits(s_evt, t->bit);
-        }
+// O NimBLE filtra o UUID localmente depois de ler as declaracoes ATT.
+// Uma unica passagem cobre mensagens e pareamento, inclusive em peers v1.
+int onDiscChr(uint16_t conn, const struct ble_gatt_error* err, const struct ble_gatt_chr* chr, void*) {
+    if (!s_connActive || conn != s_conn || !s_isCentral) return 0;
+    if (err->status == 0 && chr) {
+        s_peerHandles.observe(chr->val_handle, ble_uuid_cmp(&chr->uuid.u, &kChrUuid.u) == 0,
+                              ble_uuid_cmp(&chr->uuid.u, &kPairUuid.u) == 0);
     } else {
-        xEventGroupSetBits(s_evt, EV_FAIL);
+        const bool ok = err->status == BLE_HS_EDONE && s_peerHandles.valid();
+        xEventGroupSetBits(s_evt, ok ? EV_CHR : EV_FAIL);
     }
     return 0;
 }
 
 int onCccdWrite(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt_attr* attr, void* arg) {
-    (void)conn;
+    if (!s_connActive || conn != s_conn || !s_isCentral) return 0;
     (void)attr;
     (void)arg;
     xEventGroupSetBits(s_evt, err->status == 0 ? EV_SUB : EV_FAIL);
@@ -765,7 +724,7 @@ int onCccdWrite(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt
 
 // Escrita do codigo na char "pair" do peer (verify()).
 int onPairWrite(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt_attr* attr, void* arg) {
-    (void)conn;
+    if (!s_connActive || conn != s_conn || !s_isCentral) return 0;
     (void)attr;
     (void)arg;
     xEventGroupSetBits(s_evt, err->status == 0 ? EV_PAIRW : EV_FAIL);
@@ -776,7 +735,7 @@ int onPairWrite(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt
 // falha fechada (pede verify, que por sua vez falha visivel) em vez de
 // abrir o canal por acidente.
 int onPairRead(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt_attr* attr, void* arg) {
-    (void)conn;
+    if (!s_connActive || conn != s_conn || !s_isCentral) return 0;
     (void)arg;
     uint8_t v = K_PAIR_WAIT;
     bool hasChal = false;
@@ -786,7 +745,7 @@ int onPairRead(uint16_t conn, const struct ble_gatt_error* err, struct ble_gatt_
         if (ble_hs_mbuf_to_flat(attr->om, buf, sizeof(buf), &got) != 0 || got < 1) {
             v = K_PAIR_WAIT;
         } else {
-            v = buf[0];
+            if (buf[0] == K_PAIR_OFF || buf[0] == K_PAIR_OK) v = buf[0];
             // peer v2: estado + desafio da conexao (base da resposta e da chave)
             if (got == 1 + K_CHAL) {
                 memcpy(s_peerChallenge, buf + 1, K_CHAL);
@@ -852,6 +811,7 @@ int onGapEvent(ble_gap_event* event, void* arg) {
                 advRestart();
                 return 0;
             }
+            ++s_session;
             s_conn = event->connect.conn_handle;
             s_connActive = true;
 #if CONFIG_CELEROS_PHONE_LINK
@@ -891,13 +851,12 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             s_peerSubscribed = false;
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(s_conn, &desc) == 0) memcpy(s_peerAddr, desc.peer_ota_addr.val, 6);
-            if (ble_gap_adv_active()) ble_gap_adv_stop();  // 1 conexao por vez
+            stopLinkAdv();
             // Sessao nova: nada da conexao anterior vaza para esta.
-            if (s_rxQueue != nullptr) xQueueReset(s_rxQueue);
-            if (s_sealedQueue != nullptr) xQueueReset(s_sealedQueue);
+            resetRx(false);
             s_pairFails = 0;
             s_pairPending = false;
-            s_pairVerified = true;
+            s_pairVerified = !s_isCentral;  // central aguarda a leitura da char pair
             if (!s_isCentral) {
                 if (s_pairRequired) {
                     // gate SEMPRE fechado: codigo e desafio novos por conexao.
@@ -924,6 +883,7 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             return 0;
         }
         case BLE_GAP_EVENT_DISCONNECT: {
+            if (s_connActive && event->disconnect.conn.conn_handle != s_conn) return 0;
 #if CONFIG_CELEROS_PHONE_LINK
             if (s_phoneConn) {
                 s_phoneConn = false;
@@ -943,6 +903,7 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             return 0;
         }
         case BLE_GAP_EVENT_MTU:
+            if (!s_connActive || event->mtu.conn_handle != s_conn) return 0;
             s_mtu = event->mtu.value;
 #if CONFIG_CELEROS_PHONE_LINK
             if (s_phoneConn) PhoneLink::onMtu(event->mtu.value);
@@ -973,6 +934,7 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             return 0;
 #endif
         case BLE_GAP_EVENT_SUBSCRIBE:
+            if (!s_connActive || event->subscribe.conn_handle != s_conn) return 0;
 #if CONFIG_CELEROS_PHONE_LINK
             if (s_phoneConn) {
                 PhoneLink::onSubscribe(event->subscribe.attr_handle, event->subscribe.cur_notify != 0);
@@ -990,15 +952,16 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             // Malha CelerNet primeiro (barato: magic na 1a comparacao); o
             // resto segue para o cache do scan do app.
             CelerNet::onAdvReport(event->disc.data, event->disc.length_data, event->disc.rssi);
-            onDiscAdv(&event->disc);
+            if (s_appScanning) onDiscAdv(&event->disc);
             return 0;
         case BLE_GAP_EVENT_DISC_COMPLETE:
             xEventGroupSetBits(s_evt, EV_SCAN);
             return 0;
         case BLE_GAP_EVENT_NOTIFY_RX:
+            if (!s_connActive || event->notify_rx.conn_handle != s_conn) return 0;
             // Notificacao do peer (somos central): mensagem recebida. O
             // NimBLE libera o om depois do callback.
-            if (event->notify_rx.attr_handle == s_peerChrVal && s_peerChrVal != 0) {
+            if (event->notify_rx.attr_handle == s_peerHandles.message && s_peerHandles.message != 0) {
                 pushRx(event->notify_rx.om);
             }
             return 0;
@@ -1020,13 +983,19 @@ void onSync() {
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN, ESP_PWR_LVL_P9);
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, ESP_PWR_LVL_P9);
 #endif
-    // Tambem chega depois de um reset do host: retoma o advertising.
-    if (s_started) advRestart();
+    // Inclusive se a primeira sincronizacao demorou mais que o prazo do app.
+    ble_att_set_preferred_mtu(K_MTU_WANT);
+    s_host.synced();
     xSemaphoreGive(s_syncSem);
+    advRestart();
 }
 
 void onReset(int reason) {
+    s_host.waiting();
     ESP_LOGW(TAG, "host NimBLE resetou (reason=%d)", reason);
+#if CONFIG_CELEROS_BLE_HID
+    BleHid::onHostReset();
+#endif
 #if CONFIG_CELEROS_PHONE_LINK
     if (s_phoneConn) {
         s_phoneConn = false;
@@ -1121,19 +1090,15 @@ bool retryable(int rc) {
 
 // ------------------------------------------------------------------- API
 
-bool CelerLink::ensureStarted(bool latchFailure) {
-    if (s_started) return true;
-    if (s_initFail) return false;
+CelerLink::AdvGuard::AdvGuard(uint32_t waitMs)
+    : held(s_advMutex && xSemaphoreTakeRecursive(s_advMutex, pdMS_TO_TICKS(waitMs)) == pdTRUE) {}
 
-    // UM init por vez: desde o gamepad (BleHid::ensure roda na task do
-    // svchost) a malha (main task) e o servico disputam este init. Duas
-    // passadas em paralelo = DOIS nimble_port_init = host/radio travados e
-    // ~40 KB de RAM interna extras (4848 congelou na bancada 2026-11-06,
-    // kern.log com dois "Celer Link pronto"). Sem lock blocking: quem chega
-    // no meio recebe false e re-tenta no giro seguinte (a malha re-tenta a
-    // cada tick; o pad tem backoff proprio).
-    InitOnce once;
-    if (!once.mine) return false;
+CelerLink::AdvGuard::~AdvGuard() {
+    if (held) xSemaphoreGiveRecursive(s_advMutex);
+}
+
+bool CelerLink::ensureStarted(bool latchFailure) {
+    if (!s_host.begin()) return s_host.ready();
 
     // O NimBLE nao devolve erro quando falta RAM interna no init do host: o
     // os_mempool_init do ble_hs_init cai num SYSINIT_PANIC_ASSERT e o
@@ -1147,24 +1112,25 @@ bool CelerLink::ensureStarted(bool latchFailure) {
     if (freeInt < K_BLE_MIN_INTERNAL || bigInt < K_BLE_MIN_BLOCK) {
         ESP_LOGE(TAG, "RAM interna insuficiente para o BLE (livre %u, maior bloco %u; precisa %u/%u)",
                  (unsigned)freeInt, (unsigned)bigInt, (unsigned)K_BLE_MIN_INTERNAL, (unsigned)K_BLE_MIN_BLOCK);
-        if (latchFailure) s_initFail = true;
+        s_host.fail(latchFailure);
         return false;
     }
     // criadas uma vez so (re-tentativas reaproveitam)
     if (s_syncSem == nullptr) s_syncSem = xSemaphoreCreateBinary();
     if (s_evt == nullptr) s_evt = xEventGroupCreate();
-    if (s_rxQueue == nullptr) s_rxQueue = xQueueCreate(RX_DEPTH, sizeof(Msg));
-    if (s_sealedQueue == nullptr) s_sealedQueue = xQueueCreate(K_SEALED_DEPTH, sizeof(Msg));
+    if (!s_rx) {
+        void* mem = heap_caps_malloc(sizeof(RxQueues), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (mem) s_rx = new (mem) RxQueues{};
+    }
     if (s_advMutex == nullptr) s_advMutex = xSemaphoreCreateRecursiveMutex();
-    if (s_syncSem == nullptr || s_evt == nullptr || s_rxQueue == nullptr || s_sealedQueue == nullptr ||
-        s_advMutex == nullptr) {
+    if (s_syncSem == nullptr || s_evt == nullptr || s_rx == nullptr || s_advMutex == nullptr) {
         ESP_LOGE(TAG, "sem memoria para as primitivas do link");
-        if (latchFailure) s_initFail = true;
+        s_host.fail(latchFailure);
         return false;
     }
     if (nimble_port_init() != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init falhou");
-        if (latchFailure) s_initFail = true;
+        s_host.fail(latchFailure);
         return false;
     }
     ble_hs_cfg.sync_cb = onSync;
@@ -1182,20 +1148,21 @@ bool CelerLink::ensureStarted(bool latchFailure) {
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_overflow;
     ble_store_config_init();
 #endif
     if (rc != 0) {
         // depois do nimble_port_init nao ha volta: re-tentar faria um 2o init
         // do host (crash/task duplicada) — trava sempre
         ESP_LOGE(TAG, "registro GATT falhou (rc=%d)", rc);
-        s_initFail = true;
+        s_host.fail(true);
         return false;
     }
     ble_svc_gap_init();
     ble_svc_gatt_init();
     defaultName();
     ble_svc_gap_device_name_set(s_advName);
+    s_host.waiting();
     nimble_port_freertos_init(hostTask);
 
     // Espera o sync em fatias, alimentando o watchdog da task do app.
@@ -1204,19 +1171,17 @@ bool CelerLink::ensureStarted(bool latchFailure) {
         esp_task_wdt_reset();
         synced = xSemaphoreTake(s_syncSem, pdMS_TO_TICKS(250)) == pdTRUE;
     }
-    if (!synced) {
-        ESP_LOGE(TAG, "sync do host NimBLE nao chegou");
-        s_initFail = true;  // host ja subiu: sem deinit e sem 2o init
+    if (!synced || !s_host.ready()) {
+        // O host segue vivo. Um sync tardio libera o proximo pedido sem reiniciar.
+        ESP_LOGW(TAG, "aguardando sincronizacao do NimBLE");
         return false;
     }
-    ble_att_set_preferred_mtu(K_MTU_WANT);
-    s_started = true;
     ESP_LOGI(TAG, "Celer Link pronto (NimBLE, \"%s\"; RAM interna %u -> %u)", s_advName,
              (unsigned)freeInt, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return true;
 }
 
-bool CelerLink::started() { return s_started; }
+bool CelerLink::started() { return s_host.ready(); }
 
 bool CelerLink::start(const char* name, bool requirePairing) {
     if (!ensureStarted()) return false;
@@ -1234,33 +1199,27 @@ bool CelerLink::start(const char* name, bool requirePairing) {
     // Gadgetbridge reconecta quando o app sair (appReset re-anuncia)
     if (s_phoneConn) dropConnection(K_DISC_WAIT_MS);
     // Nome novo so entra no ar reiniciando o advertising.
-    if (rename) {
-        AdvGuard lock;
-        if (ble_gap_adv_active()) ble_gap_adv_stop();
-    }
+    if (rename) stopLinkAdv();
     advRestart();
     return true;
 }
 
 bool CelerLink::stop() {
     s_wantAdvertise = false;
-    {
-        AdvGuard lock;
-        if (s_started && ble_gap_adv_active()) ble_gap_adv_stop();
-    }
-    if (s_started) advRestart();  // Phone Link volta ao ar (no-op sem ele)
+    if (s_host.ready()) stopLinkAdv();
+    if (s_host.ready()) advRestart();  // Phone Link volta ao ar (no-op sem ele)
     return true;
 }
 
 void CelerLink::refreshAdvertising() {
-    if (s_started) advRestart();
+    if (s_host.ready()) advRestart();
 }
 
 void CelerLink::dropPhone() {
-    if (!s_started) return;
+    if (!s_host.ready()) return;
     {
         AdvGuard lock;
-        if (s_advPhone && ble_gap_adv_active()) ble_gap_adv_stop();
+        if (lock.held && s_advPhone && !CelerNet::burstPending() && ble_gap_adv_active()) ble_gap_adv_stop();
         s_advPhone = false;
     }
     if (!s_phoneConn || !s_connActive) return;
@@ -1289,7 +1248,8 @@ bool CelerLink::listening() {
 }
 
 int CelerLink::scan(uint32_t ms, Peer* out, int max) {
-    if (!ensureStarted() || max <= 0 || s_connecting) return 0;
+    linkstate::Procedure proc;
+    if (!proc.held || !out || max <= 0 || !ensureStarted()) return 0;
     s_appScanning = true;  // ANTES do cancel: a malha pausa o scanner dela
     if (ble_gap_disc_active()) ble_gap_disc_cancel();
 
@@ -1316,36 +1276,17 @@ int CelerLink::scan(uint32_t ms, Peer* out, int max) {
         waitBits(EV_SCAN, deadlineIn(100));
     }
 
-    int total = s_scanCount;
-    int n = 0;
-    for (int i = 0; i < total && n < max; i++) {
-        formatAddr(s_scanCache[i].addr, out[n].id);
-        snprintf(out[n].name, sizeof(out[n].name), "%s", s_scanCache[i].name);
-        out[n].rssi = s_scanCache[i].rssi;
-        n++;
-    }
-    // Mais forte primeiro (insertion sort: no maximo 16 itens).
-    for (int i = 1; i < n; i++) {
-        Peer t = out[i];
-        int j = i - 1;
-        while (j >= 0 && out[j].rssi < t.rssi) {
-            out[j + 1] = out[j];
-            j--;
-        }
-        out[j + 1] = t;
+    // O convite pede oito pares: um sinal forte pode chegar por ultimo.
+    const int total = s_scanCount;
+    linkstate::strongestFirst(s_scanCache, total);
+    const int n = total < max ? total : max;
+    for (int i = 0; i < n; i++) {
+        formatAddr(s_scanCache[i].addr, out[i].id);
+        memcpy(out[i].name, s_scanCache[i].name, sizeof(out[i].name));
+        out[i].rssi = s_scanCache[i].rssi;
     }
     s_appScanning = false;
     return n;
-}
-
-bool CelerLink::appBusy() {
-    // s_extBusy: procedimento do gamepad BLE HID (BleHid::busy) — a malha
-    // pausa o scanner dela do mesmo jeito que para o scan/connect do app.
-    return s_connecting || s_appScanning || s_extBusy;
-}
-
-void CelerLink::setExternalBusy(bool busy) {
-    s_extBusy = busy;
 }
 
 bool CelerLink::linkActive() {
@@ -1353,7 +1294,8 @@ bool CelerLink::linkActive() {
 }
 
 bool CelerLink::connect(const char* idOrName, uint32_t ms) {
-    if (!ensureStarted() || s_connecting) return false;
+    linkstate::Procedure proc;
+    if (!proc.held || !idOrName || !ensureStarted()) return false;
 
     ble_addr_t addr;
     if (!resolveTarget(idOrName, &addr)) {
@@ -1362,21 +1304,20 @@ bool CelerLink::connect(const char* idOrName, uint32_t ms) {
     }
 
     const TickType_t deadline = deadlineIn(ms);
+    s_connecting = true;  // pausa a malha e o reanuncio antes de liberar o slot
     if (s_connActive) dropConnection(K_DISC_WAIT_MS);
     if (ble_gap_disc_active()) ble_gap_disc_cancel();
 
-    s_connecting = true;
     s_isCentral = true;
     s_ready = false;
-    s_peerChrVal = 0;
-    s_peerPairVal = 0;
+    s_peerHandles = {};
     s_peerPairState = K_PAIR_OFF;
     s_peerHasChallenge = false;
     s_pairPending = false;
-    s_pairVerified = false;  // o passo 5 decide (peer sem gate = true)
-    if (ble_gap_adv_active()) ble_gap_adv_stop();  // volta no fail/disconnect
+    s_pairVerified = false;  // o passo 4 decide (peer sem gate = true)
+    stopLinkAdv();  // volta no fail/disconnect
     xEventGroupClearBits(s_evt, EV_CONN | EV_FAIL | EV_CHR | EV_MTU | EV_SUB | EV_DISC |
-                                  EV_PCHR | EV_PAIRW | EV_PAIRR);
+                                  EV_PAIRW | EV_PAIRR);
 
     struct ble_gap_conn_params cp;
     memset(&cp, 0, sizeof(cp));
@@ -1396,7 +1337,7 @@ bool CelerLink::connect(const char* idOrName, uint32_t ms) {
 
     // 1) enlace
     step = "conexao";
-    if (!(waitBits(EV_CONN | EV_FAIL, deadline) & EV_CONN)) {
+    if (!waitStep(EV_CONN, deadline)) {
         // sem conexao no prazo: cancela o procedimento pendente, senao ela
         // pode surgir depois como "conexao zumbi" sem descoberta
         if (!s_connActive && ble_gap_conn_cancel() == 0) {
@@ -1410,55 +1351,40 @@ bool CelerLink::connect(const char* idOrName, uint32_t ms) {
     // 2) MTU antes de qualquer outro pedido ATT (um por vez no bearer)
     step = "mtu";
     if (ble_gattc_exchange_mtu(s_conn, onMtu, nullptr) == 0) {
-        EventBits_t got = waitBits(EV_MTU | EV_DISC, deadline);
-        if (!(got & EV_MTU)) goto fail;
+        if (!waitStep(EV_MTU, deadline)) goto fail;
     }
 
-    // 3) caracteristica de mensagens (busca direta por UUID, sem passar
-    // pela descoberta do servico: uma ida e volta a menos)
+    // 3) os dois handles na mesma varredura
     step = "descoberta";
-    if (ble_gattc_disc_chrs_by_uuid(s_conn, 1, 0xFFFF, &kChrUuid.u, onDiscChr, &s_tgtMsg) != 0) goto fail;
-    if (!(waitBits(EV_CHR | EV_FAIL, deadline) & EV_CHR)) goto fail;
+    if (ble_gattc_disc_all_chrs(s_conn, 1, 0xFFFF, onDiscChr, nullptr) != 0 ||
+        !waitStep(EV_CHR, deadline)) goto fail;
 
-    // 4) assina notificacoes: o CCCD fica em val_handle+1 (layout do GATT
-    // do NimBLE para caracteristica com NOTIFY). Escrita COM resposta:
-    // so volta pronto depois do peer confirmar.
-    step = "inscricao";
-    {
-        const uint16_t cccd = (uint16_t)(s_peerChrVal + 1);
-        const uint16_t enable = 0x0001;
-        if (ble_gattc_write_flat(s_conn, cccd, &enable, sizeof(enable), onCccdWrite, nullptr) != 0) goto fail;
-        if (!(waitBits(EV_SUB | EV_FAIL, deadline) & EV_SUB)) goto fail;
-    }
-
-    // 5) estado de pareamento do peer: char "pair" opcional — ausente =
+    // 4) estado de pareamento do peer: char "pair" opcional — ausente =
     // peer v1, canal aberto como sempre. WAIT = o peer exige codigo antes
     // do send()/poll() valerem (status().pairing fica true ate o verify()).
     step = "pareamento";
     {
-        if (ble_gattc_disc_chrs_by_uuid(s_conn, 1, 0xFFFF, &kPairUuid.u, onDiscChr, &s_tgtPair) != 0) goto fail;
-        if (!(waitBits(EV_PCHR | EV_FAIL, deadline) & EV_PCHR)) goto fail;
-        if (s_peerPairVal != 0) {
-            if (ble_gattc_read(s_conn, s_peerPairVal, onPairRead, nullptr) != 0) goto fail;
-            if (!(waitBits(EV_PAIRR | EV_FAIL, deadline) & EV_PAIRR)) goto fail;
+        if (s_peerHandles.pair != 0) {
+            if (ble_gattc_read(s_conn, s_peerHandles.pair, onPairRead, nullptr) != 0) goto fail;
+            if (!waitStep(EV_PAIRR, deadline)) goto fail;
         }
         // Bond v2: ja pareamos com este peer — responde ao desafio e re-le
         // o estado (sem pedir codigo ao usuario de novo)
         uint8_t key[K_BOND_KEY];
-        if (s_peerPairState == K_PAIR_WAIT && s_peerPairVal != 0 && s_peerHasChallenge &&
+        if (s_peerPairState == K_PAIR_WAIT && s_peerHandles.pair != 0 && s_peerHasChallenge &&
             bondFind(s_peerAddr, key)) {
             uint8_t resp[K_CHAL];
             bondResponse(key, s_peerChallenge, resp);
             wipe(key, sizeof(key));
             xEventGroupClearBits(s_evt, EV_PAIRW | EV_PAIRR);
-            if (ble_gattc_write_flat(s_conn, s_peerPairVal, resp, K_CHAL, onPairWrite, nullptr) == 0 &&
-                (waitBits(EV_PAIRW | EV_FAIL, deadline) & EV_PAIRW) &&
-                ble_gattc_read(s_conn, s_peerPairVal, onPairRead, nullptr) == 0) {
-                waitBits(EV_PAIRR | EV_FAIL, deadline);
-            }
+            const int wr = ble_gattc_write_flat(s_conn, s_peerHandles.pair, resp, K_CHAL, onPairWrite, nullptr);
+            wipe(resp, sizeof(resp));
+            if (wr != 0 || !waitStep(EV_PAIRW, deadline) ||
+                ble_gattc_read(s_conn, s_peerHandles.pair, onPairRead, nullptr) != 0 ||
+                !waitStep(EV_PAIRR, deadline)) goto fail;
             if (s_peerPairState != K_PAIR_OK) ESP_LOGW(TAG, "bond recusado pelo peer: pede codigo");
         }
-        if (s_peerPairState == K_PAIR_WAIT && s_peerPairVal != 0) {
+        if (s_peerPairState == K_PAIR_WAIT && s_peerHandles.pair != 0) {
             s_pairVerified = false;
             s_pairPending = true;
             // o timeout do info() compara com o deadline: sem armar aqui, um
@@ -1468,6 +1394,17 @@ bool CelerLink::connect(const char* idOrName, uint32_t ms) {
         } else {
             s_pairVerified = true;
         }
+    }
+
+    // 5) assina notificacoes: o CCCD fica em val_handle+1 (layout do GATT
+    // do NimBLE para caracteristica com NOTIFY). Escrita COM resposta:
+    // so volta pronto depois do peer confirmar.
+    step = "inscricao";
+    {
+        const uint16_t cccd = (uint16_t)(s_peerHandles.message + 1);
+        const uint16_t enable = 0x0001;
+        if (ble_gattc_write_flat(s_conn, cccd, &enable, sizeof(enable), onCccdWrite, nullptr) != 0) goto fail;
+        if (!waitStep(EV_SUB, deadline)) goto fail;
     }
 
     s_ready = true;
@@ -1487,7 +1424,7 @@ fail:
 }
 
 bool CelerLink::disconnect() {
-    if (!s_started || !s_connActive) return false;
+    if (!s_host.ready() || !s_connActive) return false;
     bool ok = dropConnection(K_DISC_WAIT_MS);
     s_isCentral = false;
     // Sem confirmacao de DISCONNECT o estado foi limpo a forca: devolve o
@@ -1497,10 +1434,12 @@ bool CelerLink::disconnect() {
 }
 
 bool CelerLink::verify(const char* code) {
-    if (code == nullptr) return false;
-    if (!s_started || !s_connActive || !s_isCentral) return false;
+    linkstate::Procedure proc;
+    if (!proc.held || code == nullptr) return false;
+    const uint32_t session = s_session.load();
+    if (!s_host.ready() || !s_connActive || !s_isCentral || !s_ready) return false;
     if (s_pairVerified) return true;   // idempotente
-    if (s_peerPairVal == 0) return false;  // peer sem a char: nada a verificar
+    if (s_peerHandles.pair == 0) return false;  // peer sem a char: nada a verificar
 
     size_t len = strlen(code);
     if (len != 6) return false;
@@ -1512,19 +1451,18 @@ bool CelerLink::verify(const char* code) {
     // estado: o write errado tambem volta ATT-ok — o veredito e o estado.
     const TickType_t deadline = deadlineIn(K_VERIFY_MS);
     xEventGroupClearBits(s_evt, EV_PAIRW | EV_PAIRR | EV_FAIL);
-    int rc = ble_gattc_write_flat(s_conn, s_peerPairVal, code, 6, onPairWrite, nullptr);
-    if (rc != 0 && retryable(rc)) {
-        for (int i = 0; i < 24 && rc != 0; i++) {  // ~120 ms de reenvio
-            vTaskDelay(pdMS_TO_TICKS(5));
-            rc = ble_gattc_write_flat(s_conn, s_peerPairVal, code, 6, onPairWrite, nullptr);
-        }
+    int rc = ble_gattc_write_flat(s_conn, s_peerHandles.pair, code, 6, onPairWrite, nullptr);
+    for (int i = 0; i < 24 && retryable(rc); i++) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        if (!s_connActive || s_session.load() != session) return false;
+        rc = ble_gattc_write_flat(s_conn, s_peerHandles.pair, code, 6, onPairWrite, nullptr);
     }
     if (rc != 0) return false;
     // EV_FAIL cobre erro do write e queda do link (DISC seta EV_FAIL)
-    if (!(waitBits(EV_PAIRW | EV_FAIL, deadline) & EV_PAIRW)) return false;
-    if (ble_gattc_read(s_conn, s_peerPairVal, onPairRead, nullptr) != 0) return false;
-    if (!(waitBits(EV_PAIRR | EV_FAIL, deadline) & EV_PAIRR)) return false;
-    if (s_peerPairState != K_PAIR_OK) return false;
+    if (!waitStep(EV_PAIRW, deadline) || s_session.load() != session) return false;
+    if (ble_gattc_read(s_conn, s_peerHandles.pair, onPairRead, nullptr) != 0) return false;
+    if (!waitStep(EV_PAIRR, deadline)) return false;
+    if (s_peerPairState != K_PAIR_OK || s_session.load() != session) return false;
 
     // peer v2: memoriza a chave (proximas conexoes respondem ao desafio
     // sem codigo). A chave usa o desafio lido no connect desta conexao.
@@ -1534,13 +1472,14 @@ bool CelerLink::verify(const char* code) {
         bondAdd(s_peerAddr, key);
         wipe(key, sizeof(key));
     }
+    if (!s_connActive || s_session.load() != session) return false;
     s_pairVerified = true;
     s_pairPending = false;
     return true;
 }
 
 bool CelerLink::unpair(const char* id) {
-    if (!s_started && s_initFail) return false;
+    if (s_host.failed()) return false;
     if (id == nullptr || id[0] == '\0') {
         bool ok = bondSave(nullptr, 0);
         if (ok) ESP_LOGI(TAG, "bonds de pareamento apagados");
@@ -1552,11 +1491,11 @@ bool CelerLink::unpair(const char* id) {
 }
 
 bool CelerLink::connected() {
-    return s_ready && s_pairVerified;
+    return s_connActive && s_ready && s_pairVerified;
 }
 
-bool CelerLink::send(const void* data, size_t len) {
-    if (!s_started || !s_ready || !s_pairVerified || len == 0 || len > MAX_MSG) return false;
+static bool sendForSession(uint32_t session, const void* data, size_t len) {
+    if (!s_host.ready() || !CelerLink::connected() || !data || len == 0 || len > CelerLink::MAX_MSG) return false;
     // O ATT trunca em silencio o que passa do MTU: recusa em vez de
     // entregar JSON cortado.
     uint16_t mtu = s_mtu ? s_mtu : K_MTU_DEFAULT;
@@ -1570,25 +1509,25 @@ bool CelerLink::send(const void* data, size_t len) {
     // spam-control: loga a falha so na TRANSICAO (1a apos um sucesso) — a
     // telemetria do Dog Face tenta a cada ~1,6 s com o link caido e o
     // aviso por tentativa afogava ring e logcat (bancada 2026-10-05)
-    static int s_lastFailRc = -99;
+    static std::atomic<int> s_lastFailRc{-99};
     for (;;) {
+        if (s_session.load() != session || !CelerLink::connected()) return false;
         int rc;
         if (s_isCentral) {
             // write sem resposta: o enlace BLE ja confirma cada pacote e
             // nao ocupa um procedimento GATT por mensagem
-            rc = ble_gattc_write_no_rsp_flat(s_conn, s_peerChrVal, data, (uint16_t)len);
+            rc = ble_gattc_write_no_rsp_flat(s_conn, s_peerHandles.message, data, (uint16_t)len);
         } else {
             struct os_mbuf* om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
             rc = om == nullptr ? BLE_HS_ENOMEM : ble_gatts_notify_custom(s_conn, s_chrValHandle, om);
             // notify_custom consome o om em qualquer resultado
         }
         if (rc == 0) {
-            s_lastFailRc = -99;
+            s_lastFailRc.store(-99, std::memory_order_relaxed);
             return true;
         }
         if (!retryable(rc) || !s_ready || (int32_t)(deadline - xTaskGetTickCount()) <= 0) {
-            if (s_lastFailRc != rc) {
-                s_lastFailRc = rc;
+            if (s_lastFailRc.exchange(rc, std::memory_order_relaxed) != rc) {
                 ESP_LOGW(TAG, "send: rc=%d (%u bytes)", rc, (unsigned)len);
             }
             return false;
@@ -1597,9 +1536,14 @@ bool CelerLink::send(const void* data, size_t len) {
     }
 }
 
+bool CelerLink::send(const void* data, size_t len) {
+    return sendForSession(s_session.load(), data, len);
+}
+
 bool CelerLink::sendSealed(const void* data, size_t len) {
     if (data == nullptr || len == 0 || len > MAX_SEALED) return false;
-    if (!s_started || !s_ready || !s_pairVerified) return false;
+    const uint32_t session = s_session.load();
+    if (!s_host.ready() || !connected()) return false;
     uint8_t key[16];
     if (!sealKey(s_peerAddr, key)) {
         ESP_LOGW(TAG, "sendSealed: sem bond com o peer (pareie por codigo)");
@@ -1620,7 +1564,7 @@ bool CelerLink::sendSealed(const void* data, size_t len) {
     if (!sealed) {
         return false;
     }
-    const bool ok = send(frame, sizeof(K_SEAL_HDR) + K_SEAL_NONCE + ctLen);
+    const bool ok = sendForSession(session, frame, sizeof(K_SEAL_HDR) + K_SEAL_NONCE + ctLen);
     memset(frame, 0, sizeof(frame));
     return ok;
 }
@@ -1630,24 +1574,15 @@ void CelerLink::setSealedTap(SealedTap tap) {
 }
 
 bool CelerLink::pollSealed(void* buf, size_t cap, size_t* len) {
-    if (s_sealedQueue == nullptr) return false;
-    static Msg m;  // fora da pilha do app (so a task do app chama)
-    if (xQueueReceive(s_sealedQueue, &m, 0) != pdTRUE) return false;
-    size_t n = m.len < cap ? m.len : cap;
-    memcpy(buf, m.data, n);
-    memset(m.data, 0, sizeof(m.data));  // segredo nao fica na copia estatica
-    *len = n;
-    return true;
+    if (!s_rx) return false;
+    RxGuard guard;
+    return s_rx->sealed.pop(buf, cap, len);
 }
 
 bool CelerLink::poll(void* buf, size_t cap, size_t* len) {
-    if (s_rxQueue == nullptr) return false;
-    static Msg m;  // fora da pilha do app (so a task do app chama poll)
-    if (xQueueReceive(s_rxQueue, &m, 0) != pdTRUE) return false;
-    size_t n = m.len < cap ? m.len : cap;
-    memcpy(buf, m.data, n);
-    *len = n;
-    return true;
+    if (!s_rx) return false;
+    RxGuard guard;
+    return s_rx->messages.pop(buf, cap, len);
 }
 
 void CelerLink::peerId(char* out, size_t cap) {
@@ -1683,7 +1618,7 @@ void CelerLink::info(Info* out) {
             advRestart();  // handle ja sumiu: nenhum DISCONNECT vai voltar
         }
     }
-    out->connected = s_ready && s_pairVerified;
+    out->connected = connected();
     out->listening = s_wantAdvertise;
     out->central = s_ready && s_isCentral;
     out->pairing = s_pairPending;
@@ -1695,26 +1630,45 @@ void CelerLink::info(Info* out) {
     if (s_pairPending && !s_isCentral) snprintf(out->code, sizeof(out->code), "%s", s_pairCode);
     if (s_connActive) {
         out->mtu = s_mtu;
-        int8_t rssi = 0;
-        if (ble_gap_conn_rssi(s_conn, &rssi) == 0) out->rssi = rssi;
+        // Leitura HCI sincrona fora da regiao critica. Varios status()
+        // por quadro compartilham uma amostra por 250 ms.
+        static linkstate::Signal signal{};
+        const uint32_t session = s_session.load();
+        const uint16_t conn = s_conn;
+        const uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        bool request;
+        {
+            RxGuard guard;
+            request = signal.request(session, now);
+            out->rssi = signal.value;
+        }
+        if (request) {
+            int8_t rssi = 0;
+            if (ble_gap_conn_rssi(conn, &rssi) != 0) rssi = 0;
+            RxGuard guard;
+            if (s_connActive && s_session.load() == session && signal.session == session) {
+                out->rssi = signal.value = rssi;
+            }
+        }
     }
-    out->pending = s_rxQueue ? (uint16_t)uxQueueMessagesWaiting(s_rxQueue) : 0;
-    out->dropped = s_rxDropped;
+    if (s_rx) {
+        RxGuard guard;
+        out->pending = s_rx->messages.count;
+        out->dropped = s_rx->messages.dropped;
+    }
 }
 
 void CelerLink::appReset() {
-    if (!s_started) return;
     const bool hadAdv = s_wantAdvertise;
     s_wantAdvertise = false;
-    {
-        AdvGuard lock;
-        // So derruba o anuncio quando ERA o do app: com o Phone Link no ar
-        // (nenhum app usando o link), parar/religar a cada troca de app e
-        // churn de advertising de graca — o controlador ja teve IWDT nesse
-        // ciclo (ver CelerNet) e o Gadgetbridge perde a janela de reconexao.
-        if (hadAdv && ble_gap_adv_active()) ble_gap_adv_stop();
+    if (!s_host.ready()) {
+        s_pairRequired = true;
+        return;
     }
-    if (ble_gap_disc_active()) ble_gap_disc_cancel();
+    // Sem app anunciando, preserve o Phone Link e a janela de reconexao.
+    if (hadAdv) stopLinkAdv();
+    // Scan e connect encerram o proprio procedimento. O scanner ativo
+    // pode pertencer ao HID residente ou a malha.
     // conexao do celular (Phone Link) sobrevive a saida do app
     if (s_connActive && !s_phoneConn) dropConnection(K_DISC_WAIT_MS);
     s_isCentral = false;
@@ -1723,8 +1677,6 @@ void CelerLink::appReset() {
     // O nome dado por um app (start("Celer-Dog")) nao vaza para o proximo.
     defaultName();
     ble_svc_gap_device_name_set(s_advName);
-    s_rxDropped = 0;
-    if (s_rxQueue != nullptr) xQueueReset(s_rxQueue);
-    if (s_sealedQueue != nullptr) xQueueReset(s_sealedQueue);
+    resetRx(true);
     advRestart();  // Phone Link volta ao ar (no-op sem ele)
 }

@@ -143,7 +143,7 @@ public:
         // compose+push full-frame por segundo com o painel aberto (mesmo
         // padrao do relogio do launcher em Screens.cpp)
         std::string clock = TimeManager::getFormattedTime();
-        const bool wifi = WebManager::isActive();
+        const bool wifi = WebManager::isWifiConnected();
         const int pct = BoardIO::batteryPct();
         if (clock != m_lastClock || wifi != m_lastWifi || pct != m_lastBatt) {
             m_lastClock = clock;
@@ -216,7 +216,7 @@ private:
         const uint32_t fg = st == 1 ? THEME_ON_ACCENT : THEME_TEXT;
         char dyn[16];
         const char* name = kNames[id];
-        if (id == 0 && st == 1) name = WebManager::isActive() ? "WiFi ligado" : "WiFi...";
+        if (id == 0 && st == 1) name = WebManager::isWifiConnected() ? "WiFi ligado" : "WiFi...";
 #if CONFIG_CELEROS_PHONE_LINK
         if (id == 6 && st == 1) {
             const uint32_t pk = PhoneLink::passkey();

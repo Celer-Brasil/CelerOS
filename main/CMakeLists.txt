@@ -163,13 +163,15 @@ endif()
 # detector em task propria + objeto WakeWord + o frontend de features
 # (vendored, mesma pipeline do treino). So no build da placa que ligar.
 if(CONFIG_CELEROS_WAKE_WORD)
-    file(GLOB CELEROS_WAKE_FRONTEND CONFIGURE_DEPENDS
-         "Hardware/Wake/frontend/tensorflow/lite/experimental/microfrontend/lib/*.cc")
+    # O kiss_fftr.cc do frontend inclui _kiss_fft_guts.h por nome. Preferir
+    # a copia local antes dos headers diferentes do esp-tflite-micro.
+    set(frontend_dir "${CMAKE_CURRENT_SOURCE_DIR}/Hardware/Wake/frontend/tensorflow/lite/experimental/microfrontend/lib")
+    file(GLOB CELEROS_WAKE_FRONTEND CONFIGURE_DEPENDS "${frontend_dir}/*.cc")
     list(APPEND CELEROS_SRCS "Hardware/WakeWord.cpp" "Runtime/JsWake.cpp"
          ${CELEROS_WAKE_FRONTEND})
     # alocacoes pequenas do frontend na PSRAM (ver Hardware/Wake/psram_alloc.h)
     set_source_files_properties(${CELEROS_WAKE_FRONTEND} PROPERTIES COMPILE_OPTIONS
-        "-include;${CMAKE_CURRENT_SOURCE_DIR}/Hardware/Wake/psram_alloc.h")
+        "-iquote;${frontend_dir};-include;${CMAKE_CURRENT_SOURCE_DIR}/Hardware/Wake/psram_alloc.h")
 endif()
 # esp_driver_usb_serial_jtag: so e puxado pelo SerialLink com
 # CELEROS_LINK_ON_USJ (dog); nas demais boards o linker descarta o driver
@@ -205,6 +207,12 @@ if(CONFIG_CELEROS_BLUETOOTH)
         # Gamepad BLE HID (API 57): transporte cru HOGP + bindings BT.*.
         list(APPEND CELEROS_SRCS "Bluetooth/BleHid.cpp" "Runtime/JsBt.cpp")
     endif()
+elseif(CONFIG_CELEROS_A2DP)
+    list(APPEND CELEROS_BT_REQUIRES bt esp_hid)
+    list(APPEND CELEROS_SRCS "Bluetooth/BtAudio.cpp" "Runtime/JsBtAudio.cpp")
+    if(CONFIG_CELEROS_BLE_HID)
+        list(APPEND CELEROS_SRCS "Bluetooth/BluedroidHid.cpp" "Runtime/JsBt.cpp")
+    endif()
 endif()
 
 # ---- HAL de placas: exatamente um Boards/<placa>/Board.cpp entra no build,
@@ -213,8 +221,17 @@ endif()
 if(NOT CELEROS_BOARD)
     set(CELEROS_BOARD "smartdisplay" CACHE STRING "CelerOS target board")
 endif()
+set(CELEROS_GRAPHICS LovyanGFX)
+if(IDF_TARGET STREQUAL "esp32s31")
+    set(CELEROS_GRAPHICS CelerFramebuffer)
+    list(APPEND CELEROS_PRIV_REQUIRES esp_lcd esp_driver_sdmmc esp_codec_dev esp_eth
+         esp_driver_ppa esp_driver_dma esp_driver_jpeg)
+endif()
 if(CELEROS_BOARD STREQUAL "smartdisplay")
     set(CELEROS_BOARD_DIR Boards/smartdisplay)
+elseif(CELEROS_BOARD STREQUAL "guition-s31")
+    set(CELEROS_BOARD_DIR Boards/guition-s31)
+    list(APPEND CELEROS_SRCS "${CELEROS_BOARD_DIR}/Accelerators.cpp" "${CELEROS_BOARD_DIR}/Fill.S")
 elseif(CELEROS_BOARD STREQUAL "cyd")
     set(CELEROS_BOARD_DIR Boards/cyd)
 elseif(CELEROS_BOARD STREQUAL "cyd-vspi")
@@ -245,7 +262,7 @@ elseif(CELEROS_BOARD STREQUAL "devkit-s3")
 elseif(CELEROS_BOARD STREQUAL "esp32-cam")
     set(CELEROS_BOARD_DIR Boards/esp32-cam)
 else()
-    message(FATAL_ERROR "CELEROS_BOARD='${CELEROS_BOARD}' desconhecida (opcoes: smartdisplay | cyd | cyd-vspi | spotpear-dog | waveshare-watch | devkit | devkit-s3 | esp32-cam)")
+    message(FATAL_ERROR "CELEROS_BOARD='${CELEROS_BOARD}' desconhecida (opcoes: smartdisplay | guition-s31 | cyd | cyd-vspi | spotpear-dog | waveshare-watch | devkit | devkit-s3 | esp32-cam)")
 endif()
 list(APPEND CELEROS_SRCS "${CELEROS_BOARD_DIR}/Board.cpp")
 
@@ -269,7 +286,7 @@ idf_component_register(
         "Compat"
         "Hardware/Wake/frontend"
     REQUIRES
-        LovyanGFX
+        ${CELEROS_GRAPHICS}
         driver
         esp_adc
         esp_driver_rmt
@@ -303,10 +320,29 @@ idf_component_register(
         ${CELEROS_PRIV_REQUIRES}
 )
 
+if(CONFIG_CELEROS_A2DP)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::bt idf::esp_hid)
+endif()
+
+# No S31 o IDF 6.2-beta1 permite executar CLRN com o PMP interno ligado.
+# Um sdkconfig reutilizado pode ter valores explicitos que vencem os defaults.
+if(IDF_TARGET STREQUAL "esp32s31")
+    if(SDKCONFIG_DEFAULTS MATCHES "(^|/)sdkconfig[.]clrn(;|$)" AND
+       (CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION OR NOT CONFIG_CELEROS_JS_NATIVE OR
+        NOT CONFIG_SPIRAM_XIP_FROM_PSRAM OR NOT CONFIG_ESP_SYSTEM_MEMPROT_PMP))
+        message(FATAL_ERROR "Perfil CLRN incompativel com o sdkconfig. Use um diretorio de build novo com os defaults da Guition.")
+    endif()
+    if(CONFIG_SPIRAM AND NOT CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION)
+        message(WARNING "S31 de bancada: toda a PSRAM cacheavel fica RWX, inclusive o firmware XIP. Use apenas apps confiaveis.")
+    endif()
+endif()
+
 # Programa ULP-RISC-V (watch): build externo pelo IDF, binario embutido no
 # componente. O 3o argumento e a fonte que inclui o header gerado (dep. de
 # rebuild). Vars vazias nas outras placas = bloco vira no-op.
 if(CELEROS_ULP_APP)
+    # IDF 6.2: garanta libulp depois de libmain no link do watch e do cao.
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::ulp)
     # IDF 6.1: os includes do componente ulp nao chegam ao projeto externo
     # (COMPONENT_INCLUDES = INTERFACE_INCLUDE_DIRECTORIES do main) pela via
     # normal do REQUIRES — mesma quirk do bt/NimBLE abaixo. Caminho explicito.
@@ -328,6 +364,11 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/$
 # o mesmo conjunto que bt/host/nimble/CMakeLists.txt exporta como publico.
 if(CONFIG_CELEROS_BLUETOOTH)
     set(CELEROS_NIMBLE $ENV{IDF_PATH}/components/bt/host/nimble)
+    if(IDF_TARGET STREQUAL "esp32s31")
+        target_include_directories(${COMPONENT_LIB} PRIVATE
+            "$ENV{IDF_PATH}/components/bt/porting_btdm/controller/ble/include"
+            "$ENV{IDF_PATH}/components/bt/porting_btdm/controller/bredr/include")
+    endif()
     # pasta do esp_bt.h por alvo: o bt mapeia S3 -> esp32c3 (TARGET_SRC_NAME
     # em components/bt/CMakeLists.txt; nao existe include/esp32s3)
     if(CONFIG_IDF_TARGET_ESP32S3)
@@ -386,8 +427,8 @@ foreach(page ${CELEROS_WEB_PAGES})
 endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    CELEROS_VERSION="1.18.0"
-    CELEROS_API_LEVEL=62
+    CELEROS_VERSION="1.19.0"
+    CELEROS_API_LEVEL=63
 )
 
 # F3: app JS em task propria ("celerapp") — opt-in via Kconfig

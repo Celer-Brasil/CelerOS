@@ -291,6 +291,23 @@ inline bool decodeHello(const uint8_t* body, size_t len, uint8_t* caps, char* na
     return true;
 }
 
+/** Destino de um CTRL do ESP-NOW. So comandos da rede primaria vao para a fila. */
+enum class ControlRoute { Drop, Command, Presence, HuntOnly };
+
+struct Hello {
+    uint8_t caps, flags;
+    char name[RES_NAME_MAX + 1];
+};
+
+/** A rede secundaria pode pedir resposta de caca, nunca renovar presenca ou abrir recursos. */
+inline ControlRoute routeControl(const uint8_t* p, size_t len, bool primary, Hello& hello) {
+    if (!len || len > ENV_PAYLOAD) return ControlRoute::Drop;
+    if (p[0] != OP_HELLO) return primary ? ControlRoute::Command : ControlRoute::Drop;
+    if (!decodeHello(p + 1, len - 1, &hello.caps, hello.name, &hello.flags)) return ControlRoute::Drop;
+    if (primary) return ControlRoute::Presence;
+    return (hello.flags & HELLO_HUNT) ? ControlRoute::HuntOnly : ControlRoute::Drop;
+}
+
 inline size_t encodeDescribe(uint8_t* out, size_t cap) {
     Writer w(out, cap);
     w.u8(OP_DESCRIBE);

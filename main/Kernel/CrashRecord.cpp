@@ -9,8 +9,13 @@
 #include <sys/stat.h>
 #include "esp_attr.h"
 #include "esp_system.h"
+#include "esp_memory_utils.h"
+#if defined(__riscv)
+#include "riscv/rvruntime-frames.h"
+#else
 #include "esp_cpu_utils.h"  // esp_cpu_process_stack_pc (mascara o PC do Xtensa)
 #include "esp_debug_helpers.h"
+#endif
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_private/panic_internal.h"
@@ -99,17 +104,21 @@ void recordBasics(uint16_t cause, uint32_t addr, const char* reason,
 // devkit-s3 2026-10-26: crash.txt com "pcs" sem nada). PCs validados contra
 // codigo executavel; frame podre ENCERRA a walk, nao trava.
 void recordBacktrace(const void* excFrame) {
+#if defined(__riscv)
+    // Sem caminhar numa pilha possivelmente corrompida durante o panic.
+    if (!excFrame) return;
+    const auto* rv = static_cast<const RvExcFrame*>(excFrame);
+    if (esp_ptr_executable((void*)rv->mepc)) s_rec.pcs[s_rec.nPcs++] = rv->mepc;
+    if (esp_ptr_executable((void*)rv->ra)) s_rec.pcs[s_rec.nPcs++] = rv->ra;
+#else
     esp_backtrace_frame_t frame;
-#if defined(__XTENSA__)
     if (excFrame != nullptr) {
         const XtExcFrame* xt = (const XtExcFrame*)excFrame;
         frame.pc = xt->pc;
         frame.sp = xt->a1;
         frame.next_pc = xt->a0;
         frame.exc_frame = xt;
-    } else
-#endif
-    {
+    } else {
         uint32_t pc = 0, sp = 0, nextPc = 0;
         esp_backtrace_get_start(&pc, &sp, &nextPc);
         frame.pc = pc;
@@ -131,6 +140,7 @@ void recordBacktrace(const void* excFrame) {
         uint32_t pc = esp_cpu_process_stack_pc(frame.pc);
         if (esp_ptr_executable((void*)pc)) s_rec.pcs[s_rec.nPcs++] = pc;
     }
+#endif
 }
 
 const char* causeLabel(uint16_t cause) {

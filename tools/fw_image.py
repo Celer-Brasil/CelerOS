@@ -58,6 +58,7 @@ CHIP_NAMES = {
     0x0012: "esp32p4",
     0x0014: "esp32c61",
     0x0017: "esp32c5",
+    0x0020: "esp32s31",
 }
 
 # target do CMake (-DCELEROS_BOARD / boards.json) -> chip_id
@@ -66,6 +67,7 @@ TARGET_CHIP = {
     "esp32s2": 0x0002,
     "esp32c3": 0x0005,
     "esp32s3": 0x0009,
+    "esp32s31": 0x0020,
     "esp32c2": 0x000C,
     "esp32c6": 0x000D,
 }

@@ -22,6 +22,10 @@ using namespace kui;
 // ============================================================ Launcher =====
 
 namespace {
+// O passo horizontal dos apps estica com o vidro. Na grade larga, manter
+// raios, margens e glifos proporcionais a altura da barra.
+bool wideGrid() { return LauncherUI::gridCols() > 4; }
+int gridUnit(int v) { return wideGrid() ? UI::sy(v) : UI::sx(v); }
 int gridHeaderH() { return UI::sy(56); }
 int gridTop() { return gridHeaderH() + UI::sy(10); }
 int gridAreaH() { return UI::H - gridTop() - UI::sy(28); }
@@ -39,7 +43,7 @@ int listBottom() { return UI::H - UI::inset / 3; }
 // Area tocavel do status de rede (canto direito do header): abre o WiFi
 kui::Rect wifiStatusRect() {
     int hdr = gridHeaderH();
-    int w = UI::sx(110);
+    int w = wideGrid() ? UI::W / 3 : UI::sx(110);
     return {UI::W - w, 0, w, hdr};
 }
 
@@ -57,9 +61,9 @@ std::string shortDate() {
 // Glifo de WiFi vetorial: 3 arcos + ponto, base em (cx, by)
 void drawWifiGlyph(kui::Canvas& c, int cx, int by, bool on) {
     uint32_t col = on ? THEME_TEXT : THEME_STROKE;
-    int t = UI::sx(3) > 2 ? UI::sx(3) : 2;
+    int t = gridUnit(3) > 2 ? gridUnit(3) : 2;
     for (int i = 1; i <= 3; i++) {
-        int r = UI::sx(5) * i;
+        int r = gridUnit(5) * i;
         c.fillArc(cx, by, r - t, r, 225, 315, (i == 3 && !on) ? THEME_STROKE : col);
     }
     c.fillCircle(cx, by - 1, t - 1 > 0 ? t - 1 : 1, col);
@@ -114,11 +118,6 @@ bool LauncherScreen::partialFrame(kui::Rect& out) {
     // miolo muda) e sem arrasto nao ha o que reaproveitar do quadro anterior.
     if (listMode() || m_dragDx == 0 || m_dragPushed == 0) return false;
     if (m_needClear) return false;  // vidro pode ter conteudo de outra tela
-    // Borda (primeira/ultima pagina): nao ha pagina que entre, a atual
-    // desliza com resistencia (elastico) e a tela INTEIRA muda — quadro
-    // cheio. Passada parcial aqui pintaria a faixa de fundo sobre a pagina
-    // parada: a "faixa preta" que crescia do lado do dedo (bancada
-    // 2026-10-26).
     if (dragPage() < 0 || dragPage() >= LauncherUI::gridTotalPages()) return false;
     // Trocou de lado no meio do gesto (raro): as duas faixas mudam — quadro
     // inteiro e mais barato que compor as duas.
@@ -133,12 +132,14 @@ bool LauncherScreen::partialFrame(kui::Rect& out) {
         out = {0, 0, 0, 0};
         return true;
     }
-    // A capa DESLIZA com o dedo: a area inteira dela muda, nao so a faixa
-    // |dx_novo - dx_anterior| (so a faixa deixava o resto da capa com a
-    // borda esquerda da pagina repetida e fundo escuro — a "faixa preta" do
-    // meio do arrasto, bancada 2026-10-27). A regiao e a uniao das duas
-    // capas; o draw desloca os pixels ja compostos (shiftX) e so desenha a
-    // faixa exposta, entao o custo de compor continua o da faixa.
+    // Em paisagem larga as duas paginas se movem. A grade inteira muda,
+    // mas o cabecalho e o indicador permanecem no lugar.
+    if (wideGrid()) {
+        out = {0, gridTop(), UI::W, gridAreaH()};
+        return true;
+    }
+    // Nas grades compactas a pagina vizinha cobre a atual. Atualizar a
+    // uniao das duas posicoes da capa, inclusive quando o dedo volta.
     const int aw = a < 0 ? -a : a, bw = b < 0 ? -b : b;
     const int mw = aw > bw ? aw : bw;
     out = {b < 0 ? UI::W - mw : 0, gridTop(), mw, gridAreaH()};
@@ -174,24 +175,24 @@ static int drawBatteryGlyph(kui::Canvas& c, int right, int cy) {
     if (pct < 0) return 0;
     const int st = BoardIO::chargeState();
     const bool chg = st > 0 && (st & 1);
-    const int bw = UI::sx(20), bh = UI::sx(10), tip = UI::sx(2) > 1 ? UI::sx(2) : 2;
+    const int bw = gridUnit(20), bh = gridUnit(10), tip = gridUnit(2) > 1 ? gridUnit(2) : 2;
     const int x = right - bw - tip, y = cy - bh / 2;
-    c.drawRoundRect({x, y, bw, bh}, UI::sx(2), THEME_TEXT_DIM);
+    c.drawRoundRect({x, y, bw, bh}, gridUnit(2), THEME_TEXT_DIM);
     c.fillRect({x + bw, y + bh / 4, tip, bh / 2}, THEME_TEXT_DIM);
     const uint32_t col = chg ? THEME_OK : pct <= 15 ? THEME_ERR : pct <= 30 ? THEME_WARN : THEME_TEXT;
     const int inner = (bw - 4) * pct / 100;
     if (inner > 0) c.fillRect({x + 2, y + 2, inner, bh - 4}, col);
     if (chg) {  // raio por cima do nivel
         const int mx = x + bw / 2;
-        c.fillTriangle(mx + UI::sx(2), y - 1, mx - UI::sx(4), cy + 1, mx, cy + 1, THEME_ON_ACCENT);
-        c.fillTriangle(mx - UI::sx(2), y + bh + 1, mx + UI::sx(4), cy - 1, mx, cy - 1, THEME_ON_ACCENT);
+        c.fillTriangle(mx + gridUnit(2), y - 1, mx - gridUnit(4), cy + 1, mx, cy + 1, THEME_ON_ACCENT);
+        c.fillTriangle(mx - gridUnit(2), y + bh + 1, mx + gridUnit(4), cy - 1, mx, cy - 1, THEME_ON_ACCENT);
     }
     char b[16];
     snprintf(b, sizeof(b), "%d%%", pct);
     const lgfx::IFont* f = kui::type::caption();
     const int tw = c.textWidth(b, f);
-    c.text(b, x - UI::sx(4), cy, f, chg ? THEME_OK : THEME_TEXT_DIM, MR_DATUM);
-    return bw + tip + UI::sx(4) + tw;
+    c.text(b, x - gridUnit(4), cy, f, chg ? THEME_OK : THEME_TEXT_DIM, MR_DATUM);
+    return bw + tip + gridUnit(4) + tw;
 }
 
 void LauncherScreen::clampScroll() {
@@ -207,41 +208,44 @@ void LauncherScreen::drawStatusBar(kui::Canvas& c) {
     c.fillGradient({0, 0, UI::W, hdr}, 0, THEME_CARD, THEME_BG);
 
     // relogio + data (esquerda; inset = cantos arredondados do vidro)
-    int x = UI::sx(14) + UI::inset;
+    int x = gridUnit(14) + UI::inset;
     std::string now = TimeManager::getFormattedTime();
     std::string date = shortDate();
     if (date.empty()) {
         c.text(now, x, hdr / 2, kui::type::display(), THEME_TEXT, ML_DATUM);
     } else {
         c.text(now, x, hdr * 2 / 5, kui::type::display(), THEME_TEXT, ML_DATUM);
-        c.text(date, x + UI::sx(1), hdr * 4 / 5, kui::type::caption(), THEME_TEXT_DIM, ML_DATUM);
+        c.text(date, x + gridUnit(1), hdr * 4 / 5, kui::type::caption(), THEME_TEXT_DIM, ML_DATUM);
     }
     // ponto de nao-lidas ao lado do relogio: ha historico novo na central
     if (Notifications::unread() > 0) {
-        int dx = x + c.textWidth(now.c_str(), kui::type::display()) + UI::sx(10);
+        int dx = x + c.textWidth(now.c_str(), kui::type::display()) + gridUnit(10);
         int dy = date.empty() ? hdr / 2 : hdr * 2 / 5;
-        c.fillCircle(dx, dy, UI::sx(4), THEME_ACCENT);
+        c.fillCircle(dx, dy, gridUnit(4), THEME_ACCENT);
     }
 
     // rede (direita): glifo + pilula "Sem WiFi" quando offline
-    bool wifi = WebManager::isActive();
+    bool wifi = WebManager::isWifiConnected();
+    bool wired = WebManager::isWired();
     kui::Rect st = wifiStatusRect();
-    if (kui::isPressed(st)) c.fillRoundRect({st.x + UI::sx(4), UI::sy(8), st.w - UI::sx(8), hdr - UI::sy(16)}, UI::sx(8), THEME_RAISED);
-    int gx = UI::W - UI::sx(26) - UI::inset;
-    drawWifiGlyph(c, gx, hdr / 2 + UI::sx(8), wifi);
+    if (kui::isPressed(st)) c.fillRoundRect({st.x + gridUnit(4), UI::sy(8), st.w - gridUnit(8), hdr - UI::sy(16)}, gridUnit(8), THEME_RAISED);
+    int gx = UI::W - gridUnit(26) - UI::inset;
+    if (wired) c.text("LAN", gx, hdr / 2, kui::type::caption(), THEME_ACCENT, MC_DATUM);
+    else drawWifiGlyph(c, gx, hdr / 2 + gridUnit(8), wifi);
     // bateria a esquerda do glifo de rede; o resto anda junto
-    int bat = drawBatteryGlyph(c, gx - UI::sx(22), hdr / 2);
-    if (bat > 0) gx -= bat + UI::sx(10);
+    int bat = drawBatteryGlyph(c, gx - gridUnit(22), hdr / 2);
+    if (bat > 0) gx -= bat + gridUnit(10);
+    if (wired) return;
     if (!wifi && !m_noWifiPref) {
         const lgfx::IFont* f = kui::type::caption();
         const char* msg = "Sem WiFi";
-        int pw = c.textWidth(msg, f) + UI::sx(16);
+        int pw = c.textWidth(msg, f) + gridUnit(16);
         int ph = UI::sy(20);
-        kui::Rect pill{gx - UI::sx(22) - pw, (hdr - ph) / 2, pw, ph};
+        kui::Rect pill{gx - gridUnit(22) - pw, (hdr - ph) / 2, pw, ph};
         c.drawRoundRect(pill, ph / 2, THEME_WARN);
         c.text(msg, pill.x + pw / 2, pill.y + ph / 2, f, THEME_WARN, MC_DATUM);
     } else if (!wifi) {
-        c.text("offline", gx - UI::sx(22), hdr / 2, kui::type::caption(), THEME_TEXT_DIM, MR_DATUM);
+        c.text("offline", gx - gridUnit(22), hdr / 2, kui::type::caption(), THEME_TEXT_DIM, MR_DATUM);
     }
 }
 
@@ -287,7 +291,7 @@ void LauncherScreen::draw(kui::Canvas& c) {
             kui::Rect card{r.x, r.y + UI::sy(3), r.w, r.h - UI::sy(6)};
             c.fillRoundRect(card, card.h / 2, kui::isPressed(card) ? THEME_RAISED : THEME_CARD);
             if (entry == m_focus) c.drawRoundRect(card, card.h / 2, THEME_ACCENT);  // foco do gamepad
-            const int iconX = card.x + UI::sx(8);
+            const int iconX = card.x + gridUnit(8);
             const int iconY = card.y + (card.h - Icon::SIZE) / 2;
             const std::string& label = LauncherUI::appEntryName(entry);
             const std::string& icon = LauncherUI::appEntryIcon(entry);
@@ -296,23 +300,18 @@ void LauncherScreen::draw(kui::Canvas& c) {
             } else {
                 c.drawAppTile(label.c_str(), iconX, iconY);
             }
-            const int tx = iconX + Icon::SIZE + UI::sx(10);
-            c.text(c.ellipsize(label, f, card.x + card.w - tx - UI::sx(12)), tx, card.y + card.h / 2, f,
+            const int tx = iconX + Icon::SIZE + gridUnit(10);
+            c.text(c.ellipsize(label, f, card.x + card.w - tx - gridUnit(12)), tx, card.y + card.h / 2, f,
                    THEME_TEXT, ML_DATUM);
         }
         c.clearClip();
         return;
     }
 
-    // grid: a pagina atual fica parada e a que entra desliza POR CIMA,
-    // acompanhando o dedo (transicao de capa). Antes as duas paginas andavam
-    // juntas — bonito, mas cada evento do arrasto mudava a tela INTEIRA, e
-    // no 4848 um quadro completo custa ~76 ms (compor 47 + push 30): o gesto
-    // rodava a 13 fps e "agarrava" (bancada 2026-10-26). Com a capa so ela
-    // muda entre dois eventos: a passada PARCIAL desloca os pixels dela no
-    // buffer, compoe so a faixa |dx_novo - dx_anterior| e empurra a capa
-    // (renderRegion) — ~25 ms contra 74 do quadro cheio (bancada 2026-10-27).
-    const lgfx::IFont* labelFont = kui::type::caption();
+    // Em telas largas as paginas ficam lado a lado. A grade compacta
+    // preserva a transicao de capa para limitar o trafego do display.
+    const bool slide = wideGrid() && m_dragDx != 0;
+    const lgfx::IFont* labelFont = wideGrid() ? kui::type::body() : kui::type::caption();
     const int labelGap = UI::big ? 8 : 4;
     kui::Rect cull{0, 0, UI::W, UI::H};  // passada parcial: so as celulas da faixa
     auto drawPage = [&](int pg, int xOff) {
@@ -330,15 +329,15 @@ void LauncherScreen::draw(kui::Canvas& c) {
             int iconY = cell.y + (cell.h - Icon::SIZE - labelGap - labelH) / 2;
 
             if (xOff == 0 && kui::canvasBuffered() && kui::isPressed(cell)) {
-                int pad = UI::sx(6);
+                int pad = gridUnit(6);
                 c.fillRoundRect({cell.x + pad, iconY - pad, cell.w - 2 * pad, Icon::SIZE + labelGap + labelH + 2 * pad},
-                                UI::sx(12), THEME_RAISED);
+                                gridUnit(12), THEME_RAISED);
             }
             // foco do gamepad (API 61): contorno na celula em foco
             if (xOff == 0 && entry == m_focus) {
-                int pad = UI::sx(6);
+                int pad = gridUnit(6);
                 c.drawRoundRect({cell.x + pad, iconY - pad, cell.w - 2 * pad, Icon::SIZE + labelGap + labelH + 2 * pad},
-                                UI::sx(12), THEME_ACCENT);
+                                gridUnit(12), THEME_ACCENT);
             }
 
             const std::string& label = LauncherUI::appEntryName(entry);
@@ -348,39 +347,37 @@ void LauncherScreen::draw(kui::Canvas& c) {
             } else {
                 c.drawAppTile(label.c_str(), iconX, iconY);
             }
-            c.text(c.ellipsize(label, labelFont, cell.w - UI::sx(6)), cell.x + cell.w / 2,
+            c.text(c.ellipsize(label, labelFont, cell.w - gridUnit(6)), cell.x + cell.w / 2,
                    iconY + Icon::SIZE + labelGap, labelFont, THEME_TEXT, TC_DATUM);
         }
     };
-    // Passada PARCIAL do arrasto (so com pagina vizinha): o buffer/vidro ja
-    // tem a pagina atual e a capa da passada anterior. A capa e deslocada no
-    // buffer e so a faixa exposta e desenhada: crescendo, a borda de fora
-    // mostra mais da pagina que entra; encolhendo, volta a pagina atual.
+    auto drawGrid = [&]() {
+        drawPage(page, slide ? m_dragDx : 0);
+        if (m_dragDx == 0) return;
+        const int xOff = dragXOff();
+        if (!slide) c.fillRect({std::max(0, xOff), gridTop(), abs(m_dragDx), gridAreaH()}, THEME_BG);
+        drawPage(dragPage(), xOff);
+    };
+
     if (c.partial()) {
-        kui::Rect ch{};
-        partialFrame(ch);
-        const int a = m_dragPushed, b = m_dragDx;
-        const int aw = a < 0 ? -a : a, bw = b < 0 ? -b : b;
-        // a capa anterior anda b - a junto com o dedo
-        const kui::Rect oldCov{b < 0 ? UI::W - aw : 0, gridTop(), aw, gridAreaH()};
-        const int d = bw - aw;
-        if (ch.w > 0 && c.shiftX(oldCov, b - a)) {
-            kui::Rect strip = d > 0 ? kui::Rect{b < 0 ? UI::W - d : 0, gridTop(), d, gridAreaH()}
-                                    : kui::Rect{b < 0 ? UI::W - aw : bw, gridTop(), -d, gridAreaH()};
-            cull = strip;
-            c.setClip(strip);
-            c.fillRect(strip, THEME_BG);
-            if (d > 0) drawPage(dragPage(), dragXOff());
-            else drawPage(page, 0);
-        } else if (ch.w > 0) {
-            // sem buffer para deslocar: recompoe a regiao inteira
-            cull = ch;
-            c.setClip(ch);
-            c.fillRect(ch, THEME_BG);
-            drawPage(page, 0);
-            const int xOff = dragXOff();
-            c.fillRect({xOff < 0 ? 0 : xOff, gridTop(), bw, gridAreaH()}, THEME_BG);
-            drawPage(dragPage(), xOff);
+        kui::Rect changed{};
+        partialFrame(changed);
+        const int dx = m_dragDx - m_dragPushed;
+        const int oldWidth = slide ? UI::W : abs(m_dragPushed);
+        const kui::Rect old{m_dragDx < 0 ? UI::W - oldWidth : 0, gridTop(), oldWidth, gridAreaH()};
+        // Deslocar a grade ja composta. A faixa descoberta fica do lado
+        // oposto ao movimento, inclusive ao inverter o sentido do gesto.
+        if (changed.w > 0 && c.shiftX(old, dx)) {
+            cull = {dx < 0 ? old.x + old.w + dx : old.x, old.y, abs(dx), old.h};
+            c.setClip(cull);
+            c.fillRect(cull, THEME_BG);
+            if (abs(m_dragDx) > abs(m_dragPushed)) drawPage(dragPage(), dragXOff());
+            else drawPage(page, slide ? m_dragDx : 0);
+        } else if (changed.w > 0) {
+            cull = changed;
+            c.setClip(changed);
+            c.fillRect(changed, THEME_BG);
+            drawGrid();
         }
         c.clearClip();
         m_dragPushed = m_dragDx;
@@ -388,21 +385,7 @@ void LauncherScreen::draw(kui::Canvas& c) {
     }
 
     c.setClip({0, gridHeaderH(), UI::W, UI::H - gridHeaderH()});
-    if (m_dragDx != 0 && (dragPage() < 0 || dragPage() >= LauncherUI::gridTotalPages())) {
-        // Borda: elastico — a pagina desliza com resistencia e o fundo aparece
-        // atras dela (quadro cheio; partialFrame() devolve false aqui).
-        drawPage(page, m_dragDx);
-    } else {
-        drawPage(page, 0);
-        if (m_dragDx != 0) {
-            // capa: preenche a faixa e desenha por cima a pagina que entra
-            const int xOff = dragXOff();
-            c.fillRect({xOff < 0 ? 0 : xOff, gridTop(),
-                        (m_dragDx < 0 ? -m_dragDx : m_dragDx), gridAreaH()},
-                       THEME_BG);
-            drawPage(dragPage(), xOff);
-        }
-    }
+    drawGrid();
     c.clearClip();
     m_dragPushed = m_dragDx;
 
@@ -410,9 +393,9 @@ void LauncherScreen::draw(kui::Canvas& c) {
     int tp = LauncherUI::gridTotalPages();
     if (tp > 1) {
         int dotsY = UI::H - UI::sy(14);
-        int d = UI::sx(3);
-        int activeW = UI::sx(16);
-        int gap = UI::sx(8);
+        int d = gridUnit(3);
+        int activeW = gridUnit(16);
+        int gap = gridUnit(8);
         int total = (tp - 1) * (2 * d + gap) + activeW;
         int x = UI::cx() - total / 2;
         for (int i = 0; i < tp; i++) {
@@ -724,6 +707,7 @@ bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
             // do canto sumiam ao arrastar para fora da primeira/ultima).
             if ((page == 0 && dx > 0) || (page == tp - 1 && dx < 0)) dx = 0;
             if (dx != m_dragDx) {
+                m_headerOnly = false;
                 m_dragDx = dx;
                 return true;
             }
@@ -751,7 +735,8 @@ bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
         return true;
     }
 
-    if (!ev.isTap()) return false;
+    // Um arrasto que voltou ao ponto inicial nao e um toque no icone.
+    if (kui::touchState().moved || !ev.isTap()) return false;
 
     if (wifiStatusRect().contains(ev.x, ev.y)) {
         // API 52: a tela nativa de WiFi virou o app "celeros.wifi"; o pedido
@@ -830,11 +815,13 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     if (m_pollAccumMs < 250) return;
     m_pollAccumMs = 0;
     std::string clock = TimeManager::getFormattedTime();
-    bool wifi = WebManager::isActive();
+    bool wifi = WebManager::isWifiConnected();
+    bool wired = WebManager::isWired();
     int unread = Notifications::unread();
-    if (clock != lastClock || wifi != lastWifi || unread != lastUnread) {
+    if (clock != lastClock || wifi != lastWifi || wired != lastWired || unread != lastUnread) {
         lastClock = clock;
         lastWifi = wifi;
+        lastWired = wired;
         lastUnread = unread;
         markHeaderDirty();
     }

@@ -131,6 +131,8 @@ int LauncherUI::totalEntries() {
 }
 
 int LauncherUI::cols() {
+    // Paisagem larga: celulas de pelo menos 160 px para legendas e toque.
+    if (UI::W >= 800 && UI::W > UI::H) return UI::W / 160;
     // 4 colunas a partir de 300px (SmartDisplay 480 e CYD landscape 320,
     // celula de 80px com icone de 48); retrato estreito fica com 3
     return (UI::W >= 300) ? 4 : 3;

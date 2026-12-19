@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "NativeSupport.h"
 #include <stdio.h>
 #include <algorithm>
 #include <new>
@@ -857,6 +858,10 @@ duk_ret_t JSBindings::js_drawJPG(duk_context *ctx) {
         duk_push_boolean(ctx, 0);
         return 1;
     }
+    if (s_nativeCanvas && BoardDisplay::drawJpeg(gfx(), path, jsx(x), jsy(y))) {
+        duk_push_boolean(ctx, 1);
+        return 1;
+    }
     CelerFileWrapper file;
     duk_push_boolean(ctx, gfx()->drawJpgFile(&file, path, jsx(x), jsy(y), 0, 0, 0, 0,
                                             s_nativeCanvas ? 1.0f : (float)UI::W / 240.0f,
@@ -1388,8 +1393,8 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     putFns(ctx, kFnsAccel);
 #endif
 
-#if CONFIG_CELEROS_JS_NATIVE
-    // Codigo nativo carregavel (SPIKE API 57): blob Xtensa de arquivo ->
+#if CELEROS_NATIVE_AVAILABLE
+    // Codigo nativo carregavel (SPIKE API 57): blob de arquivo ->
     // PSRAM -> esp_cache_msync -> ponteiro (JsNative.cpp). Ring-0 por
     // natureza: o gate do spike e a flag de build (smartdisplay);
     // assinatura/consentimento sao a infra pos-spike.
@@ -1410,7 +1415,7 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         {"nativeGrab", js_nativeGrab, 6},
     };
     putFns(ctx, kFnsNative);
-#endif  // CONFIG_CELEROS_JS_NATIVE
+#endif  // CELEROS_NATIVE_AVAILABLE
 
 #if CONFIG_CELEROS_UI
     static const JsFn kFns3[] = {
@@ -1622,6 +1627,9 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
 
     // Chamadas que comprometem o aparelho: capability "system" (F4)
     static const JsFn kFnsSysDanger[] = {
+#if CONFIG_CELEROS_A2DP
+        {"btAudio", js_btAudio, 2},
+#endif
         {"restart", js_restart, 0},
         {"openWifiSetup", js_openWifiSetup, 0},
 #if CONFIG_CELEROS_UI

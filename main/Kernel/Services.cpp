@@ -33,6 +33,9 @@
 #include "../../Bluetooth/CelerNet.h"
 #include "../../Pack/Pack.h"
 #endif
+#if CONFIG_CELEROS_A2DP
+#include "../../Bluetooth/BtAudio.h"
+#endif
 #if CONFIG_CELEROS_BLE_HID
 #include "../../Bluetooth/BleHid.h"
 // Gamepad BLE HID: so o watchdog de connect preso (20 s sem evento solta o
@@ -187,6 +190,9 @@ const CelerServices::Service kServices[] = {
 #endif
 #if CONFIG_CELEROS_BLE_HID
     {"blehid", svcBleHid, CelerServices::ALWAYS},
+#endif
+#if CONFIG_CELEROS_A2DP
+    {"a2dp", [](bool) { BtAudio::tick(); }, CelerServices::ALWAYS},
 #endif
 #if CONFIG_CELEROS_APP_SERVICES
     // Servicos em segundo plano de APPS instalados (API 42): depois do pack

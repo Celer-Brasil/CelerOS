@@ -682,8 +682,11 @@ duk_ret_t JSBindings::js_deepSleep(duk_context *ctx) {
     if (duk_is_number(ctx, 1)) {
         int pin = duk_require_int(ctx, 1);
         if (pin >= 0) {
-            // ext0 (nivel alto): disponivel no ESP32 classico e no S3
+#if SOC_PM_SUPPORT_EXT0_WAKEUP
             esp_sleep_enable_ext0_wakeup((gpio_num_t)pin, 1);
+#elif SOC_PM_SUPPORT_EXT1_WAKEUP
+            if (pin < 64) esp_sleep_enable_ext1_wakeup_io(1ULL << pin, ESP_EXT1_WAKEUP_ANY_HIGH);
+#endif
         }
     }
     esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000ULL);

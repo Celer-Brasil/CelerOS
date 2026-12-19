@@ -245,7 +245,13 @@ static const char* oomHint() {
 // Com PSRAM: interna so enquanto sobrar folga para o sistema (WiFi/lwIP/
 // timers); passou disso, PSRAM. Sem PSRAM (CYD): malloc padrao.
 // ---------------------------------------------------------------------------
+#if CONFIG_CELEROS_A2DP
+// O host dual-mode pode subir depois do svchost e do Settings. O pico de
+// partida na Guition e de 62 KiB alem da reserva de Wi-Fi e timers.
+static constexpr size_t kInternalReserve = (72 + 64) * 1024;
+#else
 static constexpr size_t kInternalReserve = 72 * 1024;
+#endif
 // Sem PSRAM (CYD): o heap Duktape compete com WiFi/lwIP pela RAM interna
 // (~70KB livres no boot). Sem piso, ele comia o heap ate o ultimo byte
 // (heap_min de 48 BYTES medido no device) e o sistema abortava — agora
@@ -284,7 +290,12 @@ static void duk_caps(size_t size, uint32_t* first, uint32_t* second) {
     // mesmas regras de antes: sem PSRAM, DRAM enquanto sobrar kDramReserve
     // alem do bloco (senao IRAM de transbordo); com PSRAM, interna enquanto
     // sobrar kInternalReserve (senao PSRAM)
+#if CONFIG_CELEROS_A2DP
+    // Um unico bloco grande (ex.: compile) tambem precisa respeitar o piso.
+    const bool preferred = s_capsHeadroom > size;
+#else
     const bool preferred = psram ? s_capsHeadroom > 0 : s_capsHeadroom > size;
+#endif
     if (preferred) s_capsHeadroom -= (size < s_capsHeadroom ? size : s_capsHeadroom);
     if (!psram) {
         *first = preferred ? MALLOC_CAP_8BIT : MALLOC_CAP_IRAM_8BIT;

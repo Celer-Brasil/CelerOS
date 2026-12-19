@@ -112,19 +112,13 @@ Boot order: BootGuard::noteBoot (RTC boot counter / safe mode) -> Board::init ->
 # espelho em caminho ASCII (C:\fw), como o RibanenseESP faz. O
 # sdkconfig_check.py e o celerctl doctor rodam no clone normal.
 #
-# ESP-IDF 6.1 REQUIRED (~/esp/v6.1/esp-idf). `get_idf` in ~/.bashrc activates it (fixed 2026-10-17:
-# it used to point to v6.0/py3.13). It uses the system python3 3.14 (tools env idf6.1_py3.14_env).
-# PITFALL: never put uv's py3.13 on PATH before export.sh — export then looks for idf6.1_py3.13_env
-# (does not exist) and fails silently, printing rc 0. Verify activation: `get_idf` must print
-# "ESP-IDF ativo: ESP-IDF v6.1". In the ZCode sandbox shell `command -v idf.py` may stay empty even
-# after export — call `python3 $IDF_PATH/tools/idf.py ...` directly there.
-# Existing bench build dirs (build*, build-dog, build-cyd*) were all configured under 6.1.
-# PITFALL 2 (hit in 2026-10-28): the cached CMake wants the interpreter it was configured with —
-#   "configured with .../bin/python while .../bin/python3 is active. Run 'idf.py fullclean'".
-#   Do NOT fullclean (it throws away the bench build dirs): call idf.py with that exact python, e.g.
-#   PY=$HOME/.espressif/python_env/idf6.1_py3.14_env/bin/python; $PY $IDF_PATH/tools/idf.py -B build ...
-#   (in a fresh shell also `source $IDF_PATH/export.sh` first, or idf.py dies with
-#   "expected string or bytes-like object" on a missing ESP_IDF_VERSION).
+# Project default matches .tool-versions and both CI containers.
+export IDF_PATH="$HOME/esp/v6.2-beta1/esp-idf"
+source "$IDF_PATH/export.sh"
+idf.py --version  # ESP-IDF v6.2-beta1
+# Use a fresh build dir when changing SDKs. Keep existing bench builds.
+# Never fullclean a bench dir to fix a mismatched Python or IDF version.
+idf.py -B build-guition-s31-62 -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 build
 
 # SmartDisplay (ESP32-S3)
 idf.py -B build -DSDKCONFIG=build/sdkconfig \
@@ -198,4 +192,3 @@ python3 tools/size_report.py --board cyd --check-ledger tools/size_ledger.json  
 - **Celer Studio projects are file-first**: `celergame.project.json` + `Assets/**` (`*.meta` sidecars with stable GUIDs) + `*.scene.json`/`*.prefab.json`. `studio build` emits a flat ES5 app with the runtime inlined into `main.js` (no new hub dep); `.studio/` is cache. `runtime:"studio"` (game) uses the engine (`E.spr.meta/animOf/box`, `E.anchor`, `E.prof`) and `game.data.js`; `runtime:"app"` (program) emits **telas Kui** with zero engine deps (`app.data.js`, no psram, fits the CYD). GUI, CLI, `POST /api/command` and the built-in copilot (`studio ai`, env keys only) share `tools/studio/lib/ops.js`, so an agent can build an app without the browser. Docs: `Documentation/Studio_Guide.md` (+ `.pt-BR`).
 - `test/README`, `include/`, `lib/` are stale PlatformIO leftovers.
 - **Board guard on `ota push` (celerctl):** the tool reads the `chip_id` from the `.bin` header (`tools/fw_image.py`) and the board from the device INFO, mapping the firmware's `BoardProfile.id` (`smartdisplay_4in`, `waveshare-amoled206`) to the `boards/boards.json` key via `main/Boards/<b>/Board.cpp`. A bin of another chip is refused before any byte is written (`--force` overrides). A wrong-chip image is the one OTA mistake that costs a USB recovery — the bootloader refuses it and the board falls into rollback.
-- **Build env reality check (2026-10-18):** the firmware targets ESP-IDF **6.1** (`~/esp/v6.1/esp-idf`, python 3.14), but `~/.bashrc` has REGRESSED to v6.0/py3.13 — `get_idf` activates 6.0 today even though it was fixed once on 2026-10-17. Verify `idf.py --version` after activating; if it prints 6.0, activate manually: `export IDF_PATH=$HOME/esp/v6.1/esp-idf IDF_TOOLS_PATH=$HOME/.espressif && source $IDF_PATH/export.sh`. Every bench build dir is configured under 6.1: the wrong env fails with a fullclean request — do NOT fullclean, fix the env instead.

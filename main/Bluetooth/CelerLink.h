@@ -69,6 +69,15 @@ public:
     // Phone Link (API 15): reavalia o advertising (sem app no Celer Link o
     // relogio anuncia o NUS do Gadgetbridge) e derruba o celular.
     static void refreshAdvertising();
+
+    /** Serializa a troca do anunciante legado entre Link, celular e malha. */
+    struct AdvGuard {
+        bool held;
+        explicit AdvGuard(uint32_t waitMs = 100);
+        ~AdvGuard();
+        AdvGuard(const AdvGuard&) = delete;
+        AdvGuard& operator=(const AdvGuard&) = delete;
+    };
     // Para o anuncio do celular e encerra o enlace do Phone Link (mesmo sem
     // criptografia). Se o handle ja sumiu, limpa o estado local — senao o
     // s_connActive preso impede qualquer advertising para sempre.
@@ -125,14 +134,6 @@ public:
     // advertising, volta o nome default e limpa a fila. O NimBLE segue
     // inicializado.
     static void appReset();
-
-    // Scan/connect do app em andamento (procedimentos que tomam o scanner
-    // ou criam conexao): a malha CelerNet pausa o scanner dela enquanto
-    // isto for true (CelerNet::tick).
-    static bool appBusy();
-    // Procedimento de radio de outro modulo (gamepad BLE HID): entra no
-    // mesmo contrato do appBusy() acima.
-    static void setExternalBusy(bool busy);
 
     // Enlace GATT de pe (central OU peripheral, inclusive o Phone Link): a
     // malha troca o scanner continuo por duty-cycle enquanto isto for true

@@ -3205,6 +3205,17 @@ class TestGuardaDePlaca(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(bytes(dev.ota), self._img(0x0009))
 
+    def test_guition_s31_distingue_s3_antes_do_primeiro_chunk(self):
+        for chip, ok in [(0x0020, True), (0x0009, False)]:
+            with self.subTest(chip=chip):
+                link, dev, path, argv = self._setup("guition-s31", chip)
+                try:
+                    _, err, code = run_cli(argv, link)
+                finally:
+                    os.unlink(path)
+                self.assertEqual(code, 0 if ok else 1, err)
+                self.assertEqual(bytes(dev.ota), self._img(chip) if ok else b"")
+
     def test_chip_errado_recusa_sem_gravar(self):
         link, dev, path, argv = self._setup("smartdisplay_4in", 0x0000)
         try:
@@ -3301,7 +3312,7 @@ class TestDoctor(unittest.TestCase):
             C.find_net_devices = orig_net
         texto = out.getvalue()
         self.assertIn("versao em CMakeLists.txt", texto)
-        self.assertIn("chave publica do OTA", texto)
+        self.assertRegex(texto, r"chave publica do (?:OTA|firmware x chave privada do publish)")
         self.assertIn("checklist de hardware pulado", texto)
         self.assertIn(code, (0, 1))
 

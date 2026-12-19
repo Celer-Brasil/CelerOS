@@ -4,7 +4,7 @@ name: build
 # - harness JS (Node, sem hardware) e testes host C++ rodam primeiro
 # - app_lint cobre tambem os apps de board (Dog Face) e o modo `check`
 #   (drift codigo x docs x stubs — erros falham, avisos passam)
-# - firmware compila no container oficial do ESP-IDF 6.1 (matrix de placas)
+# - firmware compila no container oficial do ESP-IDF v6.2-beta1 (matrix de placas)
 # - size_report fecha o orcamento do slot OTA (min 64 KB livres) por placa
 # - binarios sobem como artifacts (flash manual/OTA de teste)
 #
@@ -28,6 +28,15 @@ jobs:
         run: node test/js_harness/run.js
       - name: app_lint tests (linter de apps JS)
         run: node test/app_lint/run.js
+      # SDK e Studio compilam o core nativo do Detona no host. Pin e hash
+      # do tools/tools.json do ESP-IDF v6.2-beta1.
+      - name: Compilador Xtensa para os testes nativos
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xtensa.tar.xz https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-x86_64-linux-gnu.tar.xz
+          echo 'f708752ebb35cab21f184b2574114ed1187619db0edb8a4ba913c06ca2fa675e  xtensa.tar.xz' | sha256sum -c -
+          tar xf xtensa.tar.xz
+          echo "$RUNNER_TEMP/xtensa-esp-elf/bin" >> "$GITHUB_PATH"
       - name: SDK tests (scaffold/types/renderer/emu)
         run: node test/sdk/run.js
       - name: Celer Studio tests (formato/ops/build/runtime/CLI x HTTP)
@@ -105,6 +114,8 @@ jobs:
         include:
           - board: smartdisplay
             target: esp32s3
+          - board: guition-s31
+            target: esp32s31
           - board: cyd
             target: esp32
           - board: cyd-vspi
@@ -120,12 +131,8 @@ jobs:
           - board: esp32-cam
             target: esp32
     container:
-      # PINADO: a tag release-v6.1 flutua (snapshot do dia) e uma build nova
-      # do IDF 6.1 removeu os dac_ll_* que o LovyanGFX 1.2.30 usa no
-      # Panel_CVBS (firmware job vermelho em todas as placas desde 30/09).
-      # O pin bate com o IDF local (v6.1.0). Ao trocar o IDF local, troque
-      # aqui tambem — e valide o LovyanGFX antes.
-      image: espressif/idf:v6.1@sha256:f81b6e077e6af93c312181cd7d4e7936cfbafc5c7f77cbacba8fdd34994f218a  # v6.1.0 GA (26/08/2026)
+      # Mesmo SDK em build.yml, release.yml e .tool-versions.
+      image: espressif/idf:v6.2-beta1@sha256:18a1092f3eb26f6fa9b94ffea7ccfce3f0cc4436d93790bfe9e2e7dad91e5fc9
     env:
       # cache do component manager limpo por job: runners publicos podem ter
       # um archive envenenado (~/.cache/espressif) e o "esp_littlefs

@@ -19,6 +19,7 @@
 // (jsNativeReset, malloc incluso) — molde jsPhysicsReset.
 
 #include "JsInternal.h"
+#include "../../tools/native/common/celer_screen.h"
 #include "../Kernel/CrashRecord.h"
 #include "JsFsJail.h"
 #include "../USBDevice/LogSink.h"
@@ -726,31 +727,23 @@ duk_ret_t JSBindings::js_nativeDraw(duk_context* ctx) {
 // Pixels RGB565 com bytes TROCADOS nos dois (convencao do quadro). Sem
 // alvo (sprite do app ativo, placa sem quadro) a entrada NAO roda e o
 // retorno e 0xFFFFFFFF: o app cai no caminho nativeCall + nativeDraw.
-struct NativeScreen {
-    uint16_t* px;
-    int32_t stride;
-    int32_t w;
-    int32_t h;
-    int32_t arg;
-    int32_t flags;  // bit0: 1 = framebuffer do painel, 0 = quadro do app; bit1: redesenho total
-    // Escrita de linha pronta (opcional): o core entrega a linha y (w px,
-    // RAM interna) em vez de escrever no alvo pela CPU. No painel o
-    // firmware junta linhas contiguas e despeja por GDMA — a CPU escrevendo
-    // na PSRAM fica presa na latencia de cada linha de cache (fill +
-    // writeback): 432 KB custavam ~21 ms. nullptr = o core escreve direto.
-    void (*put)(void* ctx, int32_t y, const uint16_t* src);
-    void* putCtx;
-};
+using NativeScreen = CelerScreen;
+static_assert(sizeof(NativeScreen) == 32, "ABI nativeScreen");
 
 // ---- GDMA do nativeScreen ---------------------------------------------------
-// Blocos de kDmaRows linhas na RAM interna (DMA): a linha entra no bloco
+// Blocos de linhas na RAM interna (DMA): a linha entra no bloco
 // corrente; bloco cheio (ou linha fora de sequencia) vai por esp_async_memcpy
 // e o proximo bloco livre assume. A GDMA corre em paralelo com o core (que
 // segue emulando as scanlines seguintes). Sem canal/RAM interna: CPU.
 namespace {
 constexpr int kDmaSlots = 3;
-constexpr int kDmaRows = 8;
-constexpr size_t kDmaRowMax = 480 * 2;
+// Mesmo orcamento de RAM interna: 8 linhas a 480 px ou 3 a 1024 px.
+constexpr size_t kDmaBlockBytes = 8 * 480 * sizeof(uint16_t);
+constexpr int rowsPerBlock(size_t rowBytes) {
+    return rowBytes ? int(kDmaBlockBytes / rowBytes) : 0;
+}
+static_assert(rowsPerBlock(960) == 8 && rowsPerBlock(2048) == 3 &&
+              rowsPerBlock(kDmaBlockBytes + 1) == 0);
 async_memcpy_handle_t s_mcp = nullptr;
 uint8_t* s_dmaBuf[kDmaSlots];
 volatile bool s_dmaBusy[kDmaSlots];
@@ -760,6 +753,7 @@ struct DmaPut {
     uint8_t* base;      // pixel (x, 0) do retangulo no framebuffer
     size_t strideB;     // bytes por linha do framebuffer
     size_t rowB;        // bytes por linha do retangulo (== strideB: contiguo)
+    int maxRows;
     int slot;           // bloco corrente (-1 = nenhum)
     int y0, rows;       // linhas acumuladas no bloco
     uint32_t cpuRows;   // linhas que cairam na CPU (diagnostico)
@@ -770,24 +764,33 @@ bool dmaDone(async_memcpy_handle_t, async_memcpy_event_t*, void* arg) {
     return false;
 }
 
-bool dmaInit() {
+void freeDmaBuffers() {
+    for (int i = 0; i < kDmaSlots; i++) {
+        heap_caps_free(s_dmaBuf[i]);
+        s_dmaBuf[i] = nullptr;
+    }
+}
+
+bool dmaInit(size_t rowBytes) {
     if (s_mcp != nullptr) return true;
     if (s_dmaTried) return false;
     s_dmaTried = true;
     for (int i = 0; i < kDmaSlots; i++) {
-        s_dmaBuf[i] = (uint8_t*)heap_caps_aligned_alloc(32, kDmaRows * kDmaRowMax,
+        s_dmaBuf[i] = (uint8_t*)heap_caps_aligned_alloc(32, kDmaBlockBytes,
                                                         MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (s_dmaBuf[i] == nullptr) {
+            freeDmaBuffers();
             celer_log_printf("[Native] dma: sem RAM interna para os blocos\n");
             return false;
         }
     }
     async_memcpy_config_t cfg = ASYNC_MEMCPY_DEFAULT_CONFIG();
     cfg.backlog = kDmaSlots;
-    cfg.dma_burst_size = 32;
+    cfg.dma_burst_size = rowBytes > 960 ? 16 : 32;
     esp_err_t err = esp_async_memcpy_install_gdma_ahb(&cfg, &s_mcp);
     if (err != ESP_OK) {
         celer_log_printf("[Native] dma: canal GDMA indisponivel (%d)\n", (int)err);
+        freeDmaBuffers();
         s_mcp = nullptr;
         return false;
     }
@@ -801,10 +804,7 @@ void dmaFree() {
         esp_async_memcpy_uninstall(s_mcp);
         s_mcp = nullptr;
     }
-    for (int i = 0; i < kDmaSlots; i++) {
-        heap_caps_free(s_dmaBuf[i]);
-        s_dmaBuf[i] = nullptr;
-    }
+    freeDmaBuffers();
     s_dmaTried = false;
 }
 
@@ -827,7 +827,7 @@ void dmaSubmit(DmaPut* d) {
 
 void dmaPut(void* ctx, int32_t y, const uint16_t* src) {
     DmaPut* d = (DmaPut*)ctx;
-    if (d->slot >= 0 && (d->rows == kDmaRows || y != d->y0 + d->rows)) dmaSubmit(d);
+    if (d->slot >= 0 && (d->rows == d->maxRows || y != d->y0 + d->rows)) dmaSubmit(d);
     if (d->slot < 0) {
         int k = 0;
         for (;;) {  // proximo bloco livre (a GDMA de 8 linhas leva ~0,1 ms)
@@ -898,23 +898,21 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     // alinhado ao que a GDMA de PSRAM exige)
     DmaPut dp = {};   // sentinelas antes do if: o build do cao (-Werror) provou
     dp.slot = -1;     // caminho lendo slot/rows nao inicializados
-    dp.rows = 0;
+    dp.rowB = (size_t)w * sizeof(uint16_t);
+    dp.maxRows = rowsPerBlock(dp.rowB);
     if (fb != nullptr && w == stride && ((uintptr_t)scr.px & 31u) == 0 &&
-        ((size_t)w * 2 & 31u) == 0 && (size_t)w * 2 <= kDmaRowMax && dmaInit()) {
+        (dp.rowB & 31u) == 0 && dp.maxRows > 0 && dmaInit(dp.rowB)) {
         dp.base = (uint8_t*)scr.px;
         dp.strideB = (size_t)stride * 2;
-        dp.rowB = (size_t)w * 2;
-        dp.slot = -1;
-        dp.rows = 0;
-        dp.y0 = 0;
-        dp.cpuRows = 0;
         scr.put = &dmaPut;
         scr.putCtx = &dp;
     }
     CelerKernel::noteAppYield();
     NativeScreenEntry fn = (NativeScreenEntry)(m->code + m->entries[fnIdx]);
     uint32_t r = fn(m->scratch, a0, &scr);
-    if (scr.put != nullptr) {
+    // Mesmo com put disponivel o blob pode ter escrito em px. So ha
+    // um bloco pendente se o core realmente entregou linhas a dmaPut.
+    if (dp.slot >= 0) {
         dmaFinish(&dp);  // espera a GDMA: o proximo quadro reusa os blocos
     } else if (fb != nullptr) {
         tftInstance->directFbFlush(y, h);  // o DMA do painel le a PSRAM
@@ -961,7 +959,7 @@ duk_ret_t JSBindings::js_nativeGrab(duk_context* ctx) {
 }
 
 duk_ret_t JSBindings::js_nativeAudio(duk_context* ctx) {
-    // PCM16 mono LE do scratch -> PcmFeed (44,1 kHz, fila de 32 KB). A fila
+    // PCM16 mono LE do scratch -> PcmFeed (44,1 kHz, interativo). A fila
     // nasce no primeiro write (begin SEM acquireOutput: o begin ja toma a
     // guarda — o double-acquire do antigo Nes.audioStart impedia o audio).
     // O player drena em task propria; bloqueia so com a fila cheia.
@@ -976,7 +974,7 @@ duk_ret_t JSBindings::js_nativeAudio(duk_context* ctx) {
     }
     if (m->feed == nullptr) {
         m->feed = new (std::nothrow) AudioPlayer::PcmFeed();
-        if (m->feed == nullptr || !m->feed->begin(44100, 32 * 1024)) {
+        if (m->feed == nullptr || !m->feed->begin(44100, 32 * 1024, true)) {
             delete m->feed;
             m->feed = nullptr;
             duk_push_boolean(ctx, 0);

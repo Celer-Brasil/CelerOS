@@ -76,7 +76,23 @@ def check(build):
     # defaults da RAIZ a mesma coisa e esperada: ele carrega opcoes de todas
     # as placas e o kconfig de um alvo nao conhece as dos outros.
     root_defaults = parse(ROOT / "sdkconfig.defaults")
-    board_defaults = parse(ROOT / "boards" / board / "sdkconfig.defaults")
+    folder = ROOT / "boards" / board
+    board_defaults = parse(folder / "sdkconfig.defaults")
+    # O perfil e uma escolha explicita do build. Conferir tambem as
+    # chaves do overlay, sem inferir o perfil do sdkconfig a validar.
+    cache = (build / "CMakeCache.txt").read_text(errors="replace")
+    sources = re.search(r"^SDKCONFIG_DEFAULTS:\w+=(.+)$", cache, re.M)
+    audio = folder / "sdkconfig.audio"
+    if sources and audio.is_file() and any(
+        (ROOT / path).resolve() == audio.resolve()
+        for path in sources.group(1).strip().split(";")
+    ):
+        overlay = parse(audio)
+        if overlay.get("CONFIG_BT_NIMBLE_ENABLED") == "n":
+            # Sem NimBLE, o Kconfig oculta os subitens do host padrao.
+            board_defaults = {k: v for k, v in board_defaults.items()
+                              if not k.startswith("CONFIG_BT_NIMBLE_")}
+        board_defaults.update(overlay)
     want = dict(root_defaults)
     want.update(board_defaults)
     have = parse(build / "sdkconfig")

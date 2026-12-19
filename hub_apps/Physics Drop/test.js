@@ -74,26 +74,30 @@ module.exports.wire = function (env) {
         if (drop.world().sticks().length < 80) throw new Error('vinculos baixos: ' + drop.world().sticks().length / 2);
     }, 1600);
 
-    // 2000ms: PEGAR — seleciona a ferramenta e arrasta o no 1 do pano
+    // 2000ms: PEGAR — seleciona a ferramenta e arrasta o no 1 da corda
     at(function () { need(); h.tap(chipX(1), drop.BAR_Y + 39); }, 2000);
     at(function () {
         var xy = drop.world().xy();
         var y0 = xy[3];
         var x0 = xy[2];
+        // A corda nasce em X aleatorio. Manter o gesto na tela de 240 px
+        // mesmo quando o no comeca perto da borda direita.
+        var dir = x0 + 55 >= 240 ? -1 : 1;
+        var alvoX = x0 + dir * 55;
         // sem o "up": o no fica seguro no dedo e a conferencia acontece
         // com ele ainda pego (solto, o elastico do pano puxa de volta)
         var frames = [
             { x: x0, y: y0, touched: 1 },
-            { x: x0 + 30, y: y0 + 30, touched: 1 },
-            { x: x0 + 55, y: y0 + 45, touched: 1 }
+            { x: x0 + dir * 30, y: y0 + 30, touched: 1 },
+            { x: alvoX, y: y0 + 45, touched: 1 }
         ];
         // dedo seguro: sem novos eventos o harness soltaria o toque (fila
         // vazia = dedo levantou); 12 frames parado no alvo cobrem a checagem
         for (var hf = 0; hf < 12; hf++) {
-            frames.push({ x: x0 + 55, y: y0 + 45, touched: 1 });
+            frames.push({ x: alvoX, y: y0 + 45, touched: 1 });
         }
         h.pushTouch(frames);
-        drop.__alvo = { x: x0 + 55, y: y0 + 45 };
+        drop.__alvo = { x: alvoX, y: y0 + 45 };
         env.System.print('grab: tool=' + drop.tool() + ' count=' + drop.world().count() + ' pega xy=' + x0.toFixed(0) + ',' + y0.toFixed(0));
     }, 2400);
     at(function () {

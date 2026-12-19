@@ -1,0 +1,16 @@
+{
+  "name": "Faísca",
+  "packageName": "celeros.faisca",
+  "author": "CelerOS",
+  "version": "1.0.0",
+  "api": 62,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Exclusivo da Guition S31 com CLRN. Guie a raposa Faísca por oito ilhas flutuantes, recolha cristais e acenda os faróis. FASE escolhe a ilha na abertura. START inicia ou pausa, A pula e B corre. Use o toque ou um controle Bluetooth.",
+  "changelog": "1.0.0 - Oito ilhas, trilha original e controles simultâneos. Roda na PSRAM da Guition S31 sem ROM.",
+  "boards": ["guition-s31"],
+  "requires": ["native", "psram"],
+  "permissions": ["input"],
+  "topbar": false,
+  "main": "main.js"
+}

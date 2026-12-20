@@ -27,7 +27,7 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 if("${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}" VERSION_LESS "6.2")
     message(FATAL_ERROR "CelerOS usa NimBLE e I2S do ESP-IDF 6.2. Ative v6.2-beta1 (ver .tool-versions) e use um novo diretorio de build.")
 endif()
-project(CelerOS VERSION 1.19.0)
+project(CelerOS VERSION 1.20.0)
 
 # O IDF ja fornece -march (inclui XespV e XespLoop), -mtune e ABI ilp32f
 # para o S31. Preservar essas flags e a semantica IEEE do JavaScript.

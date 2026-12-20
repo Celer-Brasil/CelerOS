@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 63
+### API Level: 64
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance

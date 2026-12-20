@@ -16,6 +16,12 @@ desenvolvimento.
 
 ## Novidades
 
+**Firmware 1.20.0 · API JS 64**
+
+* O [CelerLink por Wi-Fi](Documentation/JS_API_Guide.pt-BR.md#58-celerlink-por-wi-fi) usa o vínculo BLE já salvo. A opção `auto:` tenta Wi-Fi e depois BLE. O dispositivo remoto precisa oferecer o servidor TLS do CelerLink.
+* Música e efeitos do app param ao sair. No perfil A2DP da Guition, ajuste o volume pela barra superior.
+* Os [jogos para Guition S31](tools/native/README.md) exigem o perfil experimental CLRN. A imagem padrão mantém a proteção da PSRAM.
+
 **Firmware 1.19.0 · API JS 63**
 
 * A Guition JC1060F570C ganha pacote de fábrica e canal OTA próprio. O launcher de seis colunas acompanha o arrasto no painel de 1024 × 600.
@@ -135,7 +141,7 @@ toque resistivo), então a experiência é visivelmente mais simples:
 
 ## Funcionalidades
 
-* **Runtime de apps JavaScript** — apps interativos em ES5 rodam nativamente via Duktape (API nível 63): desenho estilo canvas, toque e teclado na tela acoplado (`System.keypad*`), sistema de arquivos com storage privado por app, timers, rede HTTP/JSON (bloqueante e assíncrona) e pacotes multi-arquivo com `require()` (API 23).
+* **Runtime de apps JavaScript** — apps interativos em ES5 rodam nativamente via Duktape (API nível 64): desenho estilo canvas, toque e teclado na tela acoplado (`System.keypad*`), sistema de arquivos com storage privado por app, timers, rede HTTP/JSON (bloqueante e assíncrona) e pacotes multi-arquivo com `require()` (API 23).
 * **IA e voz no aparelho** — `AI.chat()` conversa com a DeepSeek ou a OpenRouter de qualquer app (assíncrono, TLS, function calling; as chaves ficam fora da sandbox JS) e o `AI.speak()` (API 24) transforma texto em **voz no alto-falante**, tocada ao vivo direto do TTS sem nada passar pela RAM. O `Mic.*` grava WAV de 16 kHz atrás de uma permissão `mic` (com corte do silêncio das pontas no `stop`), e os apps **Chat IA** e **Qwen** são um cliente de chat e um assistente de voz push-to-talk. No cão robô, a wake word **"Hi Celer"** roda no próprio aparelho (detector microWakeWord próprio, TFLite Micro) e comandos de voz ("hi celer, senta") dirigem as pernas — que a LLM também coreografa diretamente, chegando a escrever o próprio script (`WakeWord.*`, API 20; `dog_script`, Dog Face 1.10).
 * **Debugger JavaScript** — `celerctl debug MeuApp` anexa um debugger Duktape pelo USB: breakpoints (inclusive condicionais), step into/over/out, eval, watches, call stack, reinício com sync do fonte e pausa automática em erros não capturados (alvos ESP32-S3).
 * **UI immediate-mode** — layout adaptativo (`main/Display/Layout.h`): os mesmos apps escalam de 240x320 até 480x480, com ícones PNG decodificados para um cache RGB565+A4.

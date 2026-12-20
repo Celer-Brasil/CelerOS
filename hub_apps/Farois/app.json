@@ -1,0 +1,16 @@
+{
+  "name": "Faróis",
+  "packageName": "celeros.farois",
+  "author": "CelerOS",
+  "version": "1.2.1",
+  "api": 62,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Estratégia em tempo real na Guition S31 com CLRN. Evolua sua vila, proteja comboios, derrube o farol rival ou conquiste o mar. Toque para comandar, arraste para explorar e use dois dedos para ampliar.",
+  "changelog": "1.2.1 - Quadro montado em PSRAM para evitar piscadas nos menus e no mapa. Carta náutica, três ilhas, canhão com mira por toque, defesa costeira e vitória naval. Importa partidas da 1.0 e da 1.1.",
+  "boards": ["guition-s31"],
+  "requires": ["native", "psram"],
+  "permissions": [],
+  "topbar": false,
+  "main": "main.js"
+}

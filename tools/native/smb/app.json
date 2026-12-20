@@ -1,0 +1,14 @@
+{
+  "name": "SMB Vanilla",
+  "packageName": "local.smbvanilla",
+  "version": "1.0.0",
+  "api": 62,
+  "author": "SMB-Vanilla / CelerOS",
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Super Mario Bros. nativo para Guition S31. START inicia ou pausa, A pula e B corre ou atira.",
+  "requires": ["native", "psram"],
+  "permissions": ["input"],
+  "topbar": false,
+  "main": "main.js"
+}

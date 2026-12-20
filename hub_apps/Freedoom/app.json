@@ -1,0 +1,16 @@
+{
+  "name": "Freedoom",
+  "packageName": "celeros.freedoom",
+  "author": "CelerOS",
+  "version": "1.1.0",
+  "api": 64,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Phase 1 e Phase 2 do Freedoom 0.13.0 na Guition S31. Requer firmware CLRN com CIO1 e os dois WADs em /sd/freedoom. Pacote Freedoom-S31.zip na versão v1.20.0 do GitHub.",
+  "changelog": "1.1.0 - Vídeo com interpolação até 42 FPS, uso dos dois núcleos da S31 com firmware compatível e menos cópias na PSRAM. A simulação mantém 35 passos por segundo.",
+  "boards": ["guition-s31"],
+  "requires": ["native", "psram"],
+  "permissions": ["input"],
+  "topbar": false,
+  "main": "main.js"
+}

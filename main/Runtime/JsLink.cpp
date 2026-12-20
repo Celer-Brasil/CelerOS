@@ -1,6 +1,10 @@
 #include "JSBindings.h"
 #include "JsInternal.h"
 #include "../Bluetooth/CelerLink.h"
+#include "../Bluetooth/LinkWifi.h"
+#include "../Utils/AppPerms.h"
+#include "esp_timer.h"
+#include <cstring>
 #include "../Pack/PackId.h"
 #include "../Kernel/Core/CelerKernel.h"
 
@@ -31,7 +35,7 @@ duk_ret_t JSBindings::js_linkStart(duk_context *ctx) {
         duk_pop(ctx);
     }
     present();  // a 1a chamada inicializa o NimBLE (~300ms)
-    duk_push_boolean(ctx, CelerLink::start(name, pairing) ? 1 : 0);
+    duk_push_boolean(ctx, !linkwifi::active() && CelerLink::start(name, pairing) ? 1 : 0);
     return 1;
 }
 
@@ -71,13 +75,26 @@ duk_ret_t JSBindings::js_linkConnect(duk_context *ctx) {
     if (timeoutMs < 1000) timeoutMs = 1000;
     if (timeoutMs > 8000) timeoutMs = 8000;
 
-    bool ok = jsBlocking([&] { return CelerLink::connect(id, (uint32_t)timeoutMs); });  // espera de 1-8s
+    bool ok = jsBlocking([&] {
+        if (linkwifi::active()) return false;
+        const bool automatic = !strncmp(id, "auto:", 5);
+        if (automatic || !strncmp(id, "wifi:", 5)) {
+            const int64_t start = esp_timer_get_time();
+            if (perm(celer::PERM_NET) && linkwifi::open(id+5, automatic ? timeoutMs/2 : timeoutMs)) return true;
+            if (!automatic) return false;
+            timeoutMs -= (int)((esp_timer_get_time()-start)/1000);
+            if (timeoutMs<500) return false;
+            return CelerLink::connect(id+5, (uint32_t)timeoutMs);
+        }
+        return CelerLink::connect(id, (uint32_t)timeoutMs);
+    });
     duk_push_boolean(ctx, ok ? 1 : 0);
     return 1;
 }
 
 duk_ret_t JSBindings::js_linkDisconnect(duk_context *ctx) {
-    duk_push_boolean(ctx, CelerLink::disconnect() ? 1 : 0);
+    if (linkwifi::active()) { linkwifi::close(); duk_push_true(ctx); }
+    else duk_push_boolean(ctx, CelerLink::disconnect() ? 1 : 0);
     return 1;
 }
 
@@ -94,6 +111,7 @@ duk_ret_t JSBindings::js_linkUnpair(duk_context *ctx) {
     if (!duk_is_null_or_undefined(ctx, 0)) {
         id = duk_require_string(ctx, 0);
     }
+    linkwifi::close();
     duk_push_boolean(ctx, CelerLink::unpair(id) ? 1 : 0);
     return 1;
 }
@@ -105,7 +123,7 @@ duk_ret_t JSBindings::js_linkSend(duk_context *ctx) {
     uint8_t buf[CelerLink::MAX_MSG];
     size_t len;
     const char* data = jsMsgBytes(ctx, 0, buf, CelerLink::MAX_MSG, "mensagem", &len);
-    duk_push_boolean(ctx, CelerLink::send(data, len) ? 1 : 0);
+    duk_push_boolean(ctx, !linkwifi::active() && CelerLink::send(data, len) ? 1 : 0);
     return 1;
 }
 
@@ -116,7 +134,7 @@ duk_ret_t JSBindings::js_linkSendSealed(duk_context *ctx) {
     uint8_t buf[CelerLink::MAX_MSG];
     size_t len;
     const char* data = jsMsgBytes(ctx, 0, buf, CelerLink::MAX_SEALED, "mensagem selada", &len);
-    const bool ok = CelerLink::sendSealed(data, len);
+    const bool ok = linkwifi::active() ? linkwifi::send(data, len) : CelerLink::sendSealed(data, len);
     memset(buf, 0, sizeof(buf));  // segredo nao fica na pilha
     duk_push_boolean(ctx, ok ? 1 : 0);
     return 1;
@@ -127,7 +145,7 @@ duk_ret_t JSBindings::js_linkSendSealed(duk_context *ctx) {
 duk_ret_t JSBindings::js_linkPollSealed(duk_context *ctx) {
     char buf[CelerLink::MAX_MSG];
     size_t len = 0;
-    if (!CelerLink::pollSealed(buf, sizeof(buf), &len)) {
+    if (!(linkwifi::active() ? linkwifi::poll(buf, sizeof(buf), &len) : CelerLink::pollSealed(buf, sizeof(buf), &len))) {
         duk_push_null(ctx);
         return 1;
     }
@@ -139,7 +157,7 @@ duk_ret_t JSBindings::js_linkPollSealed(duk_context *ctx) {
 duk_ret_t JSBindings::js_linkPoll(duk_context *ctx) {
     char buf[CelerLink::MAX_MSG];
     size_t len = 0;
-    if (!CelerLink::poll(buf, sizeof(buf), &len)) {
+    if (linkwifi::active() || !CelerLink::poll(buf, sizeof(buf), &len)) {
         duk_push_null(ctx);
         return 1;
     }
@@ -149,8 +167,11 @@ duk_ret_t JSBindings::js_linkPoll(duk_context *ctx) {
 
 duk_ret_t JSBindings::js_linkStatus(duk_context *ctx) {
     CelerLink::Info st;
-    CelerLink::info(&st);
+    if (linkwifi::active()) linkwifi::info(st);
+    else CelerLink::info(&st);
     duk_push_object(ctx);
+    putBool(ctx, "wifiAvailable", linkwifi::available && perm(celer::PERM_NET));
+    putStr(ctx, "transport", linkwifi::active() ? "wifi" : st.connected ? "ble" : "");
     putBool(ctx, "connected", st.connected);
     putStr(ctx, "peer", st.peer);
     putInt(ctx, "node", packid::nodeFromLinkId(st.peer));  // 0 sem conexao (API 40)

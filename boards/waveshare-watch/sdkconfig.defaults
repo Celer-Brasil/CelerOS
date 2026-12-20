@@ -130,3 +130,6 @@ CONFIG_CELEROS_MIC=y
 # Era nativa (API 57/58): blob CLRN carregado pelo app (o emulador
 # de NES saiu do firmware; o core viaja no pacote do Anemoia).
 CONFIG_CELEROS_JS_NATIVE=y
+
+# CelerLink sobre Wi-Fi com vinculo v2
+CONFIG_ESP_TLS_PSK_VERIFICATION=y

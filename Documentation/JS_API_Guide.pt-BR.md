@@ -1499,6 +1499,8 @@ exige código, `status().pairing` vem `true` e o canal de dados só abre após
 `verify()` (nesse estado `connected`/`send()` seguem `false`). Substitui a
 conexão atual.
 
+Veja [CelerLink por Wi-Fi](#58-celerlink-por-wi-fi) para os prefixos `wifi:` e `auto:` (API 64).
+
 #### `CelerLink.disconnect()` → Boolean
 Derruba a conexão atual (inclusive uma pendente de pareamento).
 
@@ -1535,11 +1537,13 @@ Chame no loop do app, como o `keypadPoll` — de preferência num laço até
 `null`, para não acumular comandos velhos.
 
 #### `CelerLink.status()` → Object
-`{connected, peer, node, listening, role, name, pairing, verified, code, mtu, rssi, pending, dropped}`:
+`{connected, peer, node, listening, role, name, pairing, verified, code, mtu, rssi, pending, dropped, wifiAvailable, transport}`:
 
 | Campo | Significado |
 |-------|-------------|
-| `connected` | Boolean — link **autorizado** para `send()` (false durante o pareamento pendente) |
+| `connected` | Conexão autorizada. No Wi-Fi use apenas mensagens seladas. |
+| `wifiAvailable` | API 64. Firmware compatível e permissão `net` concedida. |
+| `transport` | API 64. `wifi`, `ble` ou `""` sem conexão autorizada. |
 | `peer` | `"AA:BB:CC:DD:EE:FF"` ou `""` |
 | `node` | Number (API 40) — id do peer na matilha (`0` sem conexão) |
 | `listening` | Boolean — advertising pedido via `start()` |
@@ -4491,3 +4495,9 @@ o sistema aceitou o comando. As fases são `idle`, `scanning`, `connecting`,
 `ready`, `disconnecting` e `error`. Novas reproduções usam os fones em
 `ready` (SBC estéreo a 44,1 kHz). A queda do enlace interrompe a reprodução.
 O perfil não inclui chamadas, microfone do fone nem LE Audio.
+
+## 58. CelerLink por Wi-Fi
+
+A API 64 aceita `wifi:AA:BB:CC:DD:EE:FF` e `auto:AA:BB:CC:DD:EE:FF` na central com endereço BLE já pareado. Com permissão `net`, `status().wifiAvailable` indica suporte do firmware. Os dispositivos devem estar na mesma rede local e o outro lado precisa implementar o servidor TLS do CelerLink. Desconecte antes de trocar. O Wi-Fi usa descoberta UDP e TLS 1.2 PSK com chave derivada do vínculo v2. Apenas `sendSealed` e `pollSealed` trocam dados, até 209 bytes. Consulte a fila regularmente para detectar o fim da conexão. Auto tenta Wi-Fi primeiro e depois BLE dentro do mesmo prazo. O app gerencia reconexões e novas sessões. `status().transport` informa `wifi`, `ble` ou texto vazio. No Wi-Fi o RSSI mede o sinal do ponto de acesso.
+
+A central está disponível nos perfis NimBLE de Guition S31, SmartDisplay, SpotPear ZZPET, Waveshare AMOLED 2.06 e ESP32-CAM. O firmware inclui o cliente. Para implementar o servidor, responda na porta UDP 7381 a `CLK1?` seguido pelos seis bytes do endereço BLE em ordem little-endian. Devolva `CLK1!` com os mesmos seis bytes. Use a porta TCP 7382 para TLS e envie cada mensagem com um byte de tamanho seguido de 1 a 209 bytes de dados.

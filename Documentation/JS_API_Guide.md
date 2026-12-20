@@ -1165,6 +1165,8 @@ code, `status().pairing` comes back `true` and the data channel only opens
 after `verify()` (until then `connected`/`send()` stay `false`). Replaces any
 current connection.
 
+See [CelerLink over Wi-Fi](#58-celerlink-over-wi-fi) for the `wifi:` and `auto:` prefixes (API 64).
+
 #### `CelerLink.disconnect()` → Boolean
 Drops the current connection (including one pending pairing).
 
@@ -1202,11 +1204,13 @@ empty. Call it from your loop, like `keypadPoll` — ideally draining it until
 `null` so stale commands do not pile up.
 
 #### `CelerLink.status()` → Object
-`{connected, peer, node, listening, role, name, pairing, verified, code, mtu, rssi, pending, dropped}`:
+`{connected, peer, node, listening, role, name, pairing, verified, code, mtu, rssi, pending, dropped, wifiAvailable, transport}`:
 
 | Field | Meaning |
 |-------|---------|
-| `connected` | Boolean — link **authorized** for `send()` (false while pairing is pending) |
+| `connected` | Authorized connection. Use sealed messages only over Wi-Fi. |
+| `wifiAvailable` | API 64. Firmware support and the `net` permission are both present. |
+| `transport` | API 64. `wifi`, `ble`, or `""` without an authorized connection. |
 | `peer` | `"AA:BB:CC:DD:EE:FF"` or `""` |
 | `node` | Number (API 40) — the peer's pack node id (`0` when disconnected) |
 | `listening` | Boolean — advertising requested via `start()` |
@@ -4151,3 +4155,9 @@ indicates acceptance. Phases are `idle`, `scanning`, `connecting`, `ready`,
 `disconnecting` and `error`. New playback starts on the headphones only
 in `ready` (stereo SBC, 44.1 kHz). A dropped link stops that playback.
 Calls, headset microphones and LE Audio are outside this profile.
+
+## 58. CelerLink over Wi-Fi
+
+API 64 adds `wifi:AA:BB:CC:DD:EE:FF` and `auto:AA:BB:CC:DD:EE:FF` for a central using a previously paired BLE address. With permission `net`, `status().wifiAvailable` indicates support in the firmware. Both endpoints must be on the same local network and the peer must implement the CelerLink TLS server. Disconnect before switching. Wi-Fi uses UDP discovery and TLS 1.2 PSK, with a key derived from the v2 bond. Only `sendSealed` and `pollSealed` exchange data, up to 209 bytes. Poll regularly to detect a closed socket. Auto tries Wi-Fi first, then BLE within the same timeout. The app handles reconnection and new sessions. `status().transport` is `wifi`, `ble` or an empty string. Over Wi-Fi, RSSI refers to the access point.
+
+The NimBLE profiles for Guition S31, SmartDisplay, SpotPear ZZPET, Waveshare AMOLED 2.06 and ESP32-CAM include the client. A peer server listens on UDP port 7381 for `CLK1?` followed by the six BLE address bytes in little-endian order. Reply with `CLK1!` and those same six bytes. Use TCP port 7382 for TLS and prefix each message with a one-byte length followed by 1 to 209 data bytes.

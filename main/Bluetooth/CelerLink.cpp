@@ -1,4 +1,5 @@
 #include "CelerLink.h"
+#include "LinkWifi.h"
 #include "LinkState.h"
 #include "BleHid.h"
 
@@ -1658,7 +1659,21 @@ void CelerLink::info(Info* out) {
     }
 }
 
+bool CelerLink::wifiKey(const char* id, uint8_t mac[6], uint8_t out[32]) {
+    static constexpr char label[]="celer-link-tls-v1";
+    uint8_t buf[sizeof(label)-1+K_BOND_KEY];
+    if (!parseMac(id,mac) || !bondFind(mac,buf+sizeof(label)-1)) return false;
+    memcpy(buf,label,sizeof(label)-1);
+    size_t n=0;
+    bool ok=psa_crypto_init()==PSA_SUCCESS &&
+            psa_hash_compute(PSA_ALG_SHA_256,buf,sizeof(buf),out,32,&n)==PSA_SUCCESS && n==32;
+    wipe(buf,sizeof(buf));
+    if (!ok) wipe(out,32);
+    return ok;
+}
+
 void CelerLink::appReset() {
+    linkwifi::close();
     const bool hadAdv = s_wantAdvertise;
     s_wantAdvertise = false;
     if (!s_host.ready()) {

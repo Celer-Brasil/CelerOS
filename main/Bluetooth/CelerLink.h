@@ -134,6 +134,8 @@ public:
     // advertising, volta o nome default e limpa a fila. O NimBLE segue
     // inicializado.
     static void appReset();
+    /** PSK do canal TLS local, derivada do vinculo v2. Nunca exposta ao JS. */
+    static bool wifiKey(const char* id, uint8_t mac[6], uint8_t out[32]);
 
     // Enlace GATT de pe (central OU peripheral, inclusive o Phone Link): a
     // malha troca o scanner continuo por duty-cycle enquanto isto for true

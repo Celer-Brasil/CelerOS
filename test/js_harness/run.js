@@ -1571,9 +1571,10 @@ function makeEnv() {
     // do handshake; verify() aceita so o codigo corrente.
     var linkRx = [];
     var linkSealedRx = [];  // API 21: mensagens seladas que "autenticaram"
-    var linkConn = false, linkPairing = false, linkPairCode = '123456';
+    var wifiAvailable = true, linkWifi = false, linkConn = false, linkPairing = false, linkPairCode = '123456';
     env.CelerLink = {
     start: function(name, opts) {
+        if (linkWifi) return false;
         log.push('[link] adv ' + (name || 'Celer-TEST') + (opts && opts.pairing ? ' +pairing' : ''));
         return true;
     },
@@ -1581,13 +1582,20 @@ function makeEnv() {
     scan: function() {
         return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-TEST', rssi: -55, node: 0xEEFF }];
     },
-    connect: function(id) { return String(id).indexOf('AA:BB') >= 0; },
-    disconnect: function() { return true; },
+    connect: function(id) {
+        if (linkWifi || !/^(?:(?:auto|wifi):)?AA:BB:CC:DD:EE:FF$/i.test(id)) return false;
+        if (/^wifi:/.test(id) && !wifiAvailable) return false;
+        linkWifi = wifiAvailable && /^(auto|wifi):/.test(id);
+        linkConn = true;
+        return true;
+    },
+    disconnect: function() { linkConn = linkWifi = linkPairing = false; return true; },
     send: function(m) {
+        if (linkWifi) return false;
         log.push('[link] tx ' + (typeof m === 'object' ? JSON.stringify(m) : String(m)));
         return true;
     },
-    poll: function() { return linkRx.length ? linkRx.shift() : null; },
+    poll: function() { return !linkWifi && linkRx.length ? linkRx.shift() : null; },
     // API 21: selo AES-GCM com o bond — no host so registra/entrega
     sendSealed: function(m) {
         log.push('[link] txs ' + (typeof m === 'object' ? JSON.stringify(m) : String(m)));
@@ -1595,14 +1603,15 @@ function makeEnv() {
     },
     pollSealed: function() { return linkSealedRx.length ? linkSealedRx.shift() : null; },
     verify: function(code) { log.push('[link] verify ' + code); return linkPairing && code === linkPairCode; },
-    unpair: function() { log.push('[link] unpair'); return true; },
+    unpair: function() { log.push('[link] unpair'); return env.CelerLink.disconnect(); },
     status: function() {
-        return { connected: linkConn && !linkPairing, peer: linkConn ? 'AA:BB:CC:DD:EE:FF' : '',
+        return { wifiAvailable: wifiAvailable, transport: linkWifi ? 'wifi' : linkConn ? 'ble' : '',
+                 connected: linkConn && !linkPairing, peer: linkConn ? 'AA:BB:CC:DD:EE:FF' : '',
                  node: linkConn ? 0xEEFF : 0,
                  listening: false, role: linkConn ? 'central' : '', name: 'Celer-TEST',
                  pairing: linkPairing, verified: !linkPairing,
                  code: linkPairing ? linkPairCode : '',
-                 mtu: 0, rssi: 0, pending: linkRx.length, dropped: 0 };
+                 mtu: 0, rssi: 0, pending: linkWifi ? 0 : linkRx.length, dropped: 0 };
     }
     };
 
@@ -2099,7 +2108,9 @@ function makeEnv() {
     wake: function() { wakeQueue.push(true); },
     wakeState: wakeState,
     setLink: function(st) {
+        if (st.hasOwnProperty('wifiAvailable')) wifiAvailable = !!st.wifiAvailable;
         if (st.hasOwnProperty('conn')) linkConn = !!st.conn;
+        if (!linkConn) linkWifi = false;
         if (st.hasOwnProperty('pairing')) linkPairing = !!st.pairing;
         if (st.hasOwnProperty('code')) linkPairCode = String(st.code);
     },
@@ -2432,6 +2443,22 @@ function runInline(src, env) {
     var fn = Function.apply(null, GLOBAL_NAMES.concat([(env.__prelude || '') + '\n' + src]));
     fn.apply(null, globalValues(env, env.__require || makeRequire(null)));
 }
+
+(function() {
+    var env = makeEnv(), link = env.CelerLink, id = link.scan()[0].id;
+    check('CelerLink: recusa endereco incompleto', !link.connect('wifi:AA:BB'));
+    check('CelerLink: auto prefere Wi-Fi', link.connect('auto:' + id) &&
+          link.status().transport === 'wifi' && link.status().connected);
+    env.__harness.pushLink(['aberto']);
+    env.__harness.pushSealed(['resposta']);
+    check('CelerLink: somente canal selado no Wi-Fi', !link.send('aberto') && link.poll() === null &&
+          link.sendSealed('consulta') && link.pollSealed() === 'resposta');
+    check('CelerLink: desconectar antes de trocar', !link.start() && !link.connect(id) &&
+          link.disconnect() && link.status().transport === '');
+    env.__harness.setLink({wifiAvailable: false});
+    check('CelerLink: sem Wi-Fi, so auto tenta BLE', !link.status().wifiAvailable &&
+          !link.connect('wifi:' + id) && link.connect('auto:' + id) && link.status().transport === 'ble');
+})();
 
 // --- Terminal ---------------------------------------------------------------
 (function() {

@@ -998,7 +998,7 @@ duk_ret_t JSBindings::js_playMusic(duk_context *ctx) {
         if (tr.count > 0) song.nTracks++;  // trilha sem nota nao ocupa slot
     }
     duk_pop(ctx);  // tracks
-    duk_push_boolean(ctx, MusicSynth::play(song, startMs) ? 1 : 0);
+    duk_push_boolean(ctx, MusicSynth::play(song, startMs, true) ? 1 : 0);
     return 1;
 }
 

@@ -7,6 +7,9 @@
 
 #include "../UI/Kui.h"
 #include "../UI/Keyboard.h"
+#if CONFIG_CELEROS_A2DP
+#include "../UI/AudioControls.h"
+#endif
 
 // ---------------------------------------------------------------- Launcher --
 class LauncherScreen : public kui::Screen {
@@ -33,6 +36,10 @@ private:
     std::string lastClock;
     bool lastWifi = false;
     bool lastWired = false;
+#if CONFIG_CELEROS_A2DP
+    AudioControls::Output m_audio;
+    kui::Rect m_audioRect;
+#endif
     int lastUnread = -1;          // ponto de nao-lidas na barra (notificacoes)
     bool m_noWifiPref = false;     // /local/nowifi.txt (lido no onEnter, nao por frame)
     uint32_t m_pollAccumMs = 0;    // relogio/wifi checados a cada 250 ms

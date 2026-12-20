@@ -2254,6 +2254,10 @@ neighbor exactly where the music stopped.
 - **Returns:** Boolean — `true` when the song started; `false` when the speaker is busy, the board has no I2S audio or the song has no notes.
 - **Description:** one song at a time; a new `playMusic` only starts after the previous one ends (or is stopped). While it plays the on-device wake word detector sleeps (same as any playback).
 
+When an app exits, CelerOS stops its music and sound effects, including
+queued effects. Music received from another board through Pack has its
+own lifetime. Bluetooth headphones stay connected.
+
 #### `System.musicStop()` (API 25)
 Cuts the song at the next mixer block (~15 ms). Returns `true` when
 something was playing. Idempotent.

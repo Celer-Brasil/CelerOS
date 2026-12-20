@@ -37,12 +37,16 @@ constexpr size_t capacity = 4096 * 4;
 uint8_t* ring;
 size_t head, used;
 
+void discardLocked() {
+    head = used = 0;
+    ++epoch;
+}
+
 void stopStream() {
     ready = false;
     media.paused();
     delivered = peak = 0;
-    head = used = 0;
-    ++epoch;
+    discardLocked();
 }
 
 int32_t pull(uint8_t* data, int32_t len) {
@@ -317,6 +321,20 @@ void tick() {
         if (esp_a2d_media_ctrl_by_handle(handle, ESP_A2D_MEDIA_CTRL_SUSPEND) != ESP_OK)
             media.started(now);
     }
+}
+
+void discardOutput() {
+    Lock guard(mu);
+    // Cancela inclusive o write que aguarda START. O tick suspende o SBC
+    // normalmente e a proxima reproducao abre outra sessao no mesmo enlace.
+    discardLocked();
+}
+
+Route route(Peer* active) {
+    Lock guard(mu);
+    if (active) *active = state.active;
+    return scanning ? Route::Scanning : closing ? Route::Disconnecting :
+           connecting ? Route::Connecting : ready ? Route::Headphones : Route::Speaker;
 }
 
 bool command(const char* op, const char* addr, State& out) {

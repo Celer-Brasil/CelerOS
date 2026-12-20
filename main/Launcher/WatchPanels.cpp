@@ -11,6 +11,9 @@
 #include "../Kernel/TimeManager.h"
 #include "../WebManager/WebManager.h"
 #include "sdkconfig.h"
+#if CONFIG_CELEROS_A2DP
+#include "../UI/AudioControls.h"
+#endif
 #if CONFIG_CELEROS_PHONE_LINK
 #include "../Bluetooth/PhoneLink.h"
 #endif
@@ -81,9 +84,18 @@ public:
         m_bright.onLiveChange = [](int v) { Backlight::set(v < 5 ? 5 : v, false); };
         m_bright.onChange = [](int v) { Backlight::set(v < 5 ? 5 : v, true); };
         m_vol.value = BoardIO::volumePct();
+#if CONFIG_CELEROS_A2DP
+        m_audio.refresh();
+        m_vol.onLiveChange = [](int v) { BoardIO::setVolumePct(v, false); };
+#endif
         m_vol.onChange = [](int v) {
             BoardIO::setVolumePct(v, true);
+#if CONFIG_CELEROS_A2DP
+            // O primeiro START dos fones pode demorar segundos. Nao bloquear o painel.
+            if (v) BoardIO::toneAsync(1200, 40);
+#else
             BoardIO::tone(1200, 40);  // amostra do volume novo
+#endif
         };
         m_clockAccum = 0;
     }
@@ -106,8 +118,24 @@ public:
         c.text("Brilho", m, UI::sy(46), kui::type::caption(), THEME_TEXT_DIM, ML_DATUM);
         m_bright.rect = {m + UI::sx(8), UI::sy(52), UI::W - 2 * m - UI::sx(16), UI::sy(26)};
         m_bright.draw(c);
-        c.text("Volume", m, UI::sy(88), kui::type::caption(), THEME_TEXT_DIM, ML_DATUM);
         m_vol.rect = {m + UI::sx(8), UI::sy(94), UI::W - 2 * m - UI::sx(16), UI::sy(26)};
+#if CONFIG_CELEROS_A2DP
+        const int cy = UI::sy(107), size = UI::su(28);
+        m_mute = {m, cy - size / 2, size, size};
+        c.fillRoundRect(m_mute, size / 3, kui::isPressed(m_mute) ? THEME_ACCENT_D : THEME_RAISED);
+        AudioControls::speaker(c, m + size / 2, cy, UI::su(9), m_vol.value);
+        m_vol.rect.x += size;
+        m_vol.rect.w -= size;
+        const auto font = kui::type::caption();
+        std::string label = "Volume  ·  ";
+        if (m_audio.route == BtAudio::Route::Headphones) label += "A2DP  ·  ";
+        label += m_audio.label();
+        c.text(c.ellipsize(label, font, UI::W - 2*m - UI::su(40)), m, UI::sy(86),
+               font, m_audio.color(), ML_DATUM);
+        AudioControls::percent(c, UI::W - m, UI::sy(86), m_vol.value);
+#else
+        c.text("Volume", m, UI::sy(88), kui::type::caption(), THEME_TEXT_DIM, ML_DATUM);
+#endif
         m_vol.draw(c);
         // tiles 2 colunas x N linhas
         for (int i = 0; i < tileCount(); i++) drawTile(c, i);
@@ -125,6 +153,13 @@ public:
             return true;
         }
         if (!ev.isTap()) return true;
+#if CONFIG_CELEROS_A2DP
+        if (m_mute.contains(ev.startX, ev.startY) && m_mute.contains(ev.x, ev.y)) {
+            m_vol.value = AudioControls::toggleMute(m_vol.value);
+            BoardIO::setVolumePct(m_vol.value);
+            return true;
+        }
+#endif
         for (int i = 0; i < tileCount(); i++) {
             if (tileRect(i).contains(ev.x, ev.y)) {
                 tap(tileAt(i));
@@ -145,6 +180,12 @@ public:
         std::string clock = TimeManager::getFormattedTime();
         const bool wifi = WebManager::isWifiConnected();
         const int pct = BoardIO::batteryPct();
+#if CONFIG_CELEROS_A2DP
+        if (m_audio.refresh()) {
+            m_vol.value = m_audio.volume;
+            markDirty();
+        }
+#endif
         if (clock != m_lastClock || wifi != m_lastWifi || pct != m_lastBatt) {
             m_lastClock = clock;
             m_lastWifi = wifi;
@@ -172,6 +213,10 @@ private:
 
     kui::Slider m_bright;
     kui::Slider m_vol;
+#if CONFIG_CELEROS_A2DP
+    AudioControls::Output m_audio;
+    kui::Rect m_mute;
+#endif
     uint32_t m_clockAccum = 0;
     std::string m_lastClock;
     bool m_lastWifi = false;

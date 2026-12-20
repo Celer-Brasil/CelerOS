@@ -77,6 +77,27 @@ the headphones in pairing mode. Select the device, lower its volume and use
 **Testar som** when connected. **Adicionar HID** scans separately for BLE
 keyboards, mice and gamepads.
 
+The launcher shows the volume beside Wi-Fi. An amber headphone icon
+indicates a Bluetooth operation in progress. A blue icon and device name
+indicate that the headphones are ready, even between sounds. Tap the
+audio area to open quick settings. Drag the volume slider or tap the
+speaker to mute and restore the previous level.
+
+In apps with enough space beside the title and buttons, the system bar
+has its own volume slider and mute button. In full screen, swipe down
+from the top-right third to reveal it without leaving the app. Volume
+changes apply to ongoing playback and are saved on the board. The
+speaker and headphones share this setting. Headphone hardware volume
+remains separate.
+
+To check audio cleanup, start Detona with paired headphones, wait for
+the menu music and close the app with the system X. Repeat using the
+top-left swipe to quick settings. In both cases, `celerctl stats` should
+show `celermusic` suspended (`S`). Allow one last five-second report for
+samples delivered before exit. Further `A2DP PCM` reports in
+`celerctl logcat --dump --grep A2DP` should stop until the next sound.
+Reopen the game to verify that the same headphones can play again.
+
 The last headphones to reach A2DP ready are remembered. After a reboot
 the board checks for their Classic bond and attempts to reconnect at
 about 5, 30 and 90 seconds. Opening a scan or selecting a device stops

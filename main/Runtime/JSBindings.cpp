@@ -34,6 +34,7 @@ static constexpr bool kUiExtras = false;
 #include "../Display/ScreenPower.h"
 #include "../Hardware/Buttons.h"
 #include "../Hardware/BoardIO.h"
+#include "../Hardware/MusicSynth.h"
 #include "../Display/Theme.h"
 #include "../Display/Icon.h"
 #include "../OTA/OtaManager.h"
@@ -42,6 +43,9 @@ static constexpr bool kUiExtras = false;
 #include <lgfx/v1/misc/DataWrapper.hpp>
 #include "JsInternal.h"
 #include "../UI/TextLayout.h"
+#if CONFIG_CELEROS_A2DP && CONFIG_CELEROS_UI
+#include "../UI/VolumeBar.h"
+#endif
 #if CONFIG_CELEROS_WAKE_WORD
 #include "../Hardware/WakeWord.h"
 #endif
@@ -93,6 +97,7 @@ static uint32_t s_launchIdle = 0;
 bool s_hwTouched = false;  // JsSystemApps marca ao aplicar sem persistir
 
 void JSBindings::appExitCleanup() {
+    MusicSynth::appExit();
     ScreenPower::keepAwake(false);   // latched (keepAwake(true)) de um app
     ScreenPower::keepAwakeFor(0);    // e o prazo (Clock: 30 min depois de sair)
     // app saiu no meio de uma gravacao: o mic seguia ate o ms (10 s) e o
@@ -214,11 +219,19 @@ static bool s_tbDirty = false;                 // faixa precisa recompor
 static int s_tbHotOnGlass = -2;                // hot state ja composto (-2 = nada)
 
 #if CONFIG_CELEROS_UI
+#if CONFIG_CELEROS_A2DP
+static AudioControls::VolumeBar s_volumeBar;
+static int s_barVolume = -1;
+static bool s_volumeDown = false;
+#endif
 // expira a faixa retratil; true se ela acabou de sair. Um press armado no X
 // SOBREVIVE ao expiry: o dedo pousou quando a faixa estava visivel — cortar
 // o armamento no auto-hide engolia o tap na fronteira dos 3 s (o release
 // chegava depois do hide e o X nao fazia nada).
 static bool retractTick() {
+#if CONFIG_CELEROS_A2DP
+    if (s_volumeBar.gesture != AudioControls::VolumeBar::Idle) return false;
+#endif
     if (!s_topbarFixed && s_barShown && millis() - s_barShownAt > RETRACT_MS) {
         s_barShown = false;
         celer_log_println("[TB] auto-hide");
@@ -315,6 +328,21 @@ static void drawAppTopbarRaw(lgfx::LGFXBase& g, bool hot) {
     int rightLimit = UI::W - UI::topbarExitW() - UI::inset;
     if (!s_tbButtons.empty()) rightLimit = UI::sx(s_tbButtons.back().x);
     const int left = UI::sx(6) + UI::inset;
+#if CONFIG_CELEROS_A2DP
+    auto& volume = s_volumeBar;
+    if (volume.layout(left + UI::sx(42), rightLimit, h)) {
+        kui::Canvas c(*s_jsTft, &g);
+        const int v = BoardIO::volumePct();
+        const int cy = h / 2;
+        AudioControls::speaker(c, volume.left + h*3/4, cy, h/3, v);
+        c.fillRoundRect({volume.start(), cy - h/10, volume.width(), h/5}, h/10, THEME_STROKE);
+        const int fill = volume.width() * v / 100;
+        if (fill) c.fillRoundRect({volume.start(), cy - h/10, fill, h/5}, h/10, THEME_ACCENT);
+        c.fillCircle(volume.start() + fill, cy, h/4, THEME_TEXT);
+        AudioControls::percent(c, volume.right + h*7/4, cy, v);
+        rightLimit = volume.left;
+    }
+#endif
     const int width = std::max(0, rightLimit - left - UI::sx(4));
     if (s_tbLabelWidth != width) {
         s_tbLabelWidth = width;
@@ -405,6 +433,10 @@ static bool pollWatchEdges(bool touched, uint16_t x, uint16_t y) {
 
 bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
     const int slopX = UI::sx(18), slopY = UI::sy(18);
+#if CONFIG_CELEROS_A2DP
+    const bool began = touched && !s_volumeDown;
+    s_volumeDown = touched;
+#endif
 
     if (Board::profile().watchGestures && pollWatchEdges(touched, x, y)) {
         touched = false;
@@ -441,6 +473,27 @@ bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
         // (X/chips armaveis, faixa mascarada)
     }
 
+#if CONFIG_CELEROS_A2DP
+    // Captura apenas um gesto iniciado no controle visivel. O arrasto pode
+    // cruzar o X ou sair da faixa sem entregar esse dedo ao jogo.
+    using Bar = AudioControls::VolumeBar;
+    if (s_volumeBar.gesture != Bar::Idle || (began && s_volumeBar.begin(x, y))) {
+        if (!s_topbarFixed) {
+            s_barShown = true;
+            s_barShownAt = millis();
+        }
+        int v = s_volumeBar.update(touched, x, y);
+        if (s_volumeBar.gesture == Bar::Drag) s_edgeKind = 0;
+        if (v == Bar::Mute) v = AudioControls::toggleMute(BoardIO::volumePct());
+        if (v >= 0 && v != BoardIO::volumePct()) {
+            BoardIO::setVolumePct(v);
+            s_launchVol = v;  // a restauracao de ajustes temporarios respeita o usuario
+            s_tbDirty = true;
+        }
+        touched = false;
+        return false;
+    }
+#endif
     if (touched && UI::inTopbar(x, y)) {
         // dedo na faixa mantem a janela de revelacao aberta: ler o titulo e
         // mirar o X custa mais que RETRACT_MS (o auto-hide comia o tap)
@@ -637,6 +690,12 @@ void JSBindings::present() {
     ScreenCapture::service();  // captura pedida por outra task (navegador/celerctl)
     retractTick();
     bool wantBar = s_topbarFixed || s_barShown;
+#if CONFIG_CELEROS_A2DP
+    if (wantBar && s_barVolume != BoardIO::volumePct()) {
+        s_barVolume = BoardIO::volumePct();
+        s_tbDirty = true;
+    }
+#endif
     if (s_frame != nullptr) {
         // A topbar vai DENTRO do quadro, antes do push: chega ao vidro atomica
         // com o conteudo do app (nao pisca) e o app nao consegue cobri-la. No
@@ -1215,6 +1274,11 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     s_tbHotOnGlass = -2;
 #if CONFIG_CELEROS_UI
     s_tbLabelWidth = -1;
+#if CONFIG_CELEROS_A2DP
+    s_volumeBar = {};
+    s_volumeDown = false;
+    s_barVolume = -1;
+#endif
     // Gesto de borda do relogio nao atravessa apps (ver pollWatchEdges): o
     // dedo que continua no vidro apos a saida vira um pouso novo.
     s_edgeKind = 0;

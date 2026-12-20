@@ -23,6 +23,11 @@ struct Stream {
 
 #if CONFIG_CELEROS_A2DP
 struct Peer { char addr[18], name[48]; };
+enum class Route { Speaker, Scanning, Connecting, Headphones, Disconnecting };
+/** Consulta leve para a barra. Nao inicia o radio nem copia a lista do scan. */
+Route route(Peer* active = nullptr);
+/** Apenas o dono da saida pode descartar a fila e invalidar o escritor atual. */
+void discardOutput();
 struct State {
     const char* phase = "idle";
     const char* error = "";
@@ -47,5 +52,7 @@ void tick();
 bool command(const char* op, const char* addr, State& out);
 void formatAddress(char* out, const uint8_t* bda);
 bool parseAddress(const char* str, uint8_t* bda);
+#else
+inline void discardOutput() {}
 #endif
 } // namespace BtAudio

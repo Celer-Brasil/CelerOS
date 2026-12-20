@@ -39,6 +39,7 @@ MusicEngine::Song s_song;
 volatile bool s_session = false;
 volatile bool s_musicOn = false;        // trilha tocando (playing())
 bool s_songPending = false;             // play() pediu (re)carga da trilha
+bool s_appSong = false;                 // a trilha recebida da matilha e independente
 bool s_sfxPending = false;              // sfx() pediu um efeito novo
 MusicEngine::SfxTone s_sfxBuf[MusicEngine::kMaxSfxTones];
 int s_sfxN = 0;
@@ -158,7 +159,6 @@ void taskFunc(void*) {
         // Bloco a bloco: consome os pedidos (trilha nova, efeito novo,
         // stop) sob o lock e renderiza fora dele. A sessao acaba quando nem
         // a trilha nem o efeito tem o que tocar.
-        const int32_t master = BoardIO::volumePct() * 200;  // = Renderer::reset
         uint32_t total = 0;
         int stalls = 0;  // writes sem progresso seguidos (vigia do canal)
         for (;;) {
@@ -179,7 +179,8 @@ void taskFunc(void*) {
             }
             if (s_sfxPending) {
                 s_sfxPending = false;
-                s_sfx.load(s_sfxBuf, s_sfxN, rate);
+                if (s_sfxN) s_sfx.load(s_sfxBuf, s_sfxN, rate);
+                else s_sfx.stop();
             }
             const bool musicOn = s_musicOn;
             if (!musicOn && !s_sfx.active()) {
@@ -189,7 +190,9 @@ void taskFunc(void*) {
             }
             xSemaphoreGive(mu());
 
+            const int32_t master = BoardIO::volumePct() * 200;  // = Renderer::reset
             if (musicOn) {
+                s_renderer.master = master;
                 s_renderer.render(s_mono, kFrames);
             } else {
                 for (uint32_t i = 0; i < kFrames; i++) s_mono[i] = 0;
@@ -246,7 +249,7 @@ void taskFunc(void*) {
 
 }  // namespace
 
-bool play(const MusicEngine::Song& song, uint32_t startMs) {
+bool play(const MusicEngine::Song& song, uint32_t startMs, bool fromApp) {
     if (!BoardIO::hasSpeaker()) return false;
     xSemaphoreTake(mu(), portMAX_DELAY);
     // uma trilha por vez (contrato da API 25: a nova so entra quando a
@@ -261,6 +264,7 @@ bool play(const MusicEngine::Song& song, uint32_t startMs) {
         return false;
     }
     s_song = song;
+    s_appSong = fromApp;
     s_songPending = true;
     s_musicOn = true;
     s_startMs = startMs;
@@ -291,6 +295,27 @@ void stop() {
     xSemaphoreTake(mu(), portMAX_DELAY);
     s_musicOn = false;  // a task para de renderizar a trilha no proximo bloco
     s_songPending = false;
+    xSemaphoreGive(mu());
+}
+
+void appExit() {
+    xSemaphoreTake(mu(), portMAX_DELAY);
+    if (s_session) {
+        if (s_appSong) {
+            s_musicOn = false;
+            s_songPending = false;
+        }
+        // So a task toca em s_sfx (mix roda fora do mutex). Substitui
+        // tanto o efeito em curso quanto um pedido ainda nao consumido.
+        s_sfxN = 0;
+        s_sfxPending = true;
+        if (!s_musicOn) {
+            // Nao aceitar nova trilha no escritor que acaba de ser cancelado.
+            // A task ainda detem a guarda de saida ate o fim deste bloco.
+            s_session = false;
+            BtAudio::discardOutput();
+        }
+    }
     xSemaphoreGive(mu());
 }
 

@@ -1,6 +1,7 @@
 #include "Screens.h"
 #include "../Kernel/AppRunner.h"
 #include "LauncherUI.h"
+#include "WatchPanels.h"
 #include "../Utils/AppGrants.h"
 #include "../Display/Icon.h"
 #include "../Kernel/Notifications.h"
@@ -44,6 +45,9 @@ int listBottom() { return UI::H - UI::inset / 3; }
 kui::Rect wifiStatusRect() {
     int hdr = gridHeaderH();
     int w = wideGrid() ? UI::W / 3 : UI::sx(110);
+#if CONFIG_CELEROS_A2DP
+    if (wideGrid()) w = gridUnit(WebManager::isWifiConnected() || WebManager::isWired() ? 92 : 150) + UI::inset;
+#endif
     return {UI::W - w, 0, w, hdr};
 }
 
@@ -228,6 +232,31 @@ void LauncherScreen::drawStatusBar(kui::Canvas& c) {
     bool wifi = WebManager::isWifiConnected();
     bool wired = WebManager::isWired();
     kui::Rect st = wifiStatusRect();
+#if CONFIG_CELEROS_A2DP
+    m_audio.refresh();
+    const int cy = hdr / 2, gap = gridUnit(8);
+    const int right = st.x - gap, speakerX = right - gridUnit(44);
+    const int left = speakerX - gridUnit(18);
+    const int clockEnd = x + c.textWidth(now.c_str(), kui::type::display()) + gridUnit(24);
+    m_audioRect = {};
+    if (left >= clockEnd) {
+        const auto font = kui::type::caption();
+        const int room = std::min(gridUnit(110), left - clockEnd - gridUnit(40));
+        const bool showBt = m_audio.route != BtAudio::Route::Speaker && room > 0;
+        const auto label = showBt ? c.ellipsize(m_audio.label(), font, room) : std::string();
+        const int start = showBt ? left - gridUnit(40) - c.textWidth(label.c_str(), font) : left;
+        m_audioRect = {start, 0, right - start, hdr};
+        c.fillRoundRect({start, gap, right - start, hdr - 2 * gap}, gridUnit(12),
+                        kui::isPressed(m_audioRect) ? THEME_ACCENT_D : THEME_RAISED);
+        if (showBt) {
+            AudioControls::headphones(c, start + gridUnit(17), cy, gridUnit(10), m_audio.color());
+            c.text(label, left - gap, cy, font, m_audio.color(), MR_DATUM);
+            c.fillRect({left, cy - gap, 1, 2 * gap}, THEME_STROKE);
+        }
+        AudioControls::speaker(c, speakerX, cy, gridUnit(9), m_audio.volume);
+        AudioControls::percent(c, right - gap, cy, m_audio.volume);
+    }
+#endif
     if (kui::isPressed(st)) c.fillRoundRect({st.x + gridUnit(4), UI::sy(8), st.w - gridUnit(8), hdr - UI::sy(16)}, gridUnit(8), THEME_RAISED);
     int gx = UI::W - gridUnit(26) - UI::inset;
     if (wired) c.text("LAN", gx, hdr / 2, kui::type::caption(), THEME_ACCENT, MC_DATUM);
@@ -661,6 +690,13 @@ bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
     if (ev.type == TouchEvent::Release) {
         m_pressEntry = -1;
         if (kui::canvasBuffered()) m_needClear = true;
+#if CONFIG_CELEROS_A2DP
+        if (ev.isTap() && !kui::touchState().moved && m_audioRect.contains(ev.startX, ev.startY)
+            && m_audioRect.contains(ev.x, ev.y)) {
+            WatchPanels::request(WatchPanels::Panel::Quick, false);
+            return true;
+        }
+#endif
     }
 
     if (listMode()) {
@@ -818,6 +854,9 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     bool wifi = WebManager::isWifiConnected();
     bool wired = WebManager::isWired();
     int unread = Notifications::unread();
+#if CONFIG_CELEROS_A2DP
+    if (m_audio.refresh()) markHeaderDirty();
+#endif
     if (clock != lastClock || wifi != lastWifi || wired != lastWired || unread != lastUnread) {
         lastClock = clock;
         lastWifi = wifi;

@@ -2603,6 +2603,10 @@ exatamente de onde a música parou.
 - **Retorna:** Boolean — `true` quando a música começou; `false` com o alto-falante ocupado, placa sem áudio I2S ou música sem notas.
 - **Descrição:** uma música por vez; um novo `playMusic` só entra quando a anterior acaba (ou é cortada). Enquanto toca, o detector de wake word on-device dorme (como qualquer reprodução).
 
+Ao fechar o app, o CelerOS interrompe a música e os efeitos sonoros dele,
+inclusive os efeitos pendentes. A música recebida de outra placa pela
+matilha continua independente do app. Os fones Bluetooth permanecem conectados.
+
 #### `System.musicStop()` (API 25)
 Corta a música no próximo bloco do mixer (~15 ms). Retorna `true` quando
 havia algo tocando. Idempotente.

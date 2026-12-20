@@ -81,7 +81,7 @@ public:
     // Para o player, fecha o canal e solta a guarda (idempotente).
     // Sem finish() previo (AudioRes::playStop), DRENA a fila antes de parar
     // (ate ~1,2 s): o corte seco comia o PCM ja recebido. Cancelamento
-    // (requestStop) e o fim normal (finish) saem na hora.
+    // (requestStop), jogos interativos e o fim normal (finish) saem na hora.
     void end();
     // Audio enfileirado ainda nao tocado (ms) e telemetria de engasgo.
     uint32_t bufferedMs() const;
@@ -94,7 +94,7 @@ private:
     i2s_chan_handle_t _tx = nullptr;
     bool _keep = false;   // canal persistente (sem codec): fica no silencio
     bool _held = false;   // posse da guarda s_playing (end() so solta o que pegou)
-    int _vol = 100;
+    bool _interactive = false;  // ao fechar um jogo, cortar o PCM pendente
     uint32_t _rate = 0;
     bool _hasCarry = false;   // byte baixo de uma amostra partida entre chunks
     uint8_t _carry = 0;

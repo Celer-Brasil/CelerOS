@@ -3,6 +3,7 @@
 #include "PowerPolicy.h"  // gravacao de mic segura o light sleep
 
 #include <Arduino.h>
+#include <atomic>
 #include <math.h>
 #include "../Boards/Board.h"
 #include "../Utils/CelerSettings.h"
@@ -1423,18 +1424,15 @@ void micRecCancel() {
 // ---- volume (System.setVolume, API 13) --------------------------------------
 
 namespace {
-int s_volume = -1;  // 0..100; -1 = ainda nao carregou do NVS
-
-void volumeLoad() {
-    if (s_volume >= 0) return;
-    int v = Settings::getInt("volume", 100);
-    s_volume = (v < 0 || v > 100) ? 100 : v;
-}
+std::atomic<int> s_volume{-1};  // UI escreve, as tasks de audio leem por bloco
 }  // namespace
 
 int volumePct() {
-    volumeLoad();
-    return s_volume;
+    int v = s_volume.load(std::memory_order_relaxed);
+    if (v >= 0) return v;
+    const int saved = Settings::getInt("volume", 100);
+    const int initial = (saved < 0 || saved > 100) ? 100 : saved;
+    return s_volume.compare_exchange_strong(v, initial) ? initial : v;
 }
 
 void setVolumePct(int pct, bool persist) {

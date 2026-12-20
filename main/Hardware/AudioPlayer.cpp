@@ -290,7 +290,6 @@ WavError playQoaStream(FILE* f) {
     }
 
     TxSink sink;
-    const int vol = BoardIO::volumePct();
     uint32_t played = 0;
     bool anyFrame = false;   // pelo menos um frame valido decodificado
     bool ioOk = true;        // canal de saida aceitou tudo (false = morreu)
@@ -328,6 +327,7 @@ WavError playQoaStream(FILE* f) {
         anyFrame = true;
 
         for (uint32_t b = 0; b < frameLen; b += 256) {
+            const int vol = BoardIO::volumePct();
             const uint32_t m = (frameLen - b < 256) ? frameLen - b : 256;
             for (uint32_t i = 0; i < m; i++) {
                 const int32_t l = pcm[(b + i) * q.channels];
@@ -427,7 +427,6 @@ static WavError playWavLocked(const char* path) {
     const int kFrames = 256;                    // 256 frames = 1 KB por canal de leitura
     int16_t* src = (int16_t*)malloc(kFrames * wi.channels * sizeof(int16_t));
     int16_t (*frames)[2] = (int16_t(*)[2])malloc(kFrames * 2 * sizeof(int16_t));
-    const int vol = BoardIO::volumePct();
 
     // malloc falhou nao e sucesso silencioso: antes devolvia None e o
     // fallback do AI.speak jurava played:true sem ter tocado nada. Mesmo
@@ -441,6 +440,7 @@ static WavError playWavLocked(const char* path) {
             uint32_t want = remaining < (uint32_t)kFrames ? remaining : kFrames;
             size_t got = fread(src, 2 * wi.channels, want, f);
             if (got == 0) break;
+            const int vol = BoardIO::volumePct();
             for (uint32_t i = 0; i < got; i++) {
                 int32_t l = src[i * wi.channels];
                 int32_t r = wi.channels == 2 ? src[i * wi.channels + 1] : l;
@@ -516,8 +516,9 @@ void PcmFeed::playerTask(void* arg) {
             f->_starveMs = f->_starveMs + (uint32_t)((esp_timer_get_time() - starveT0) / 1000);
         }
         const size_t m = avail < 256 ? avail : 256;
+        const int vol = BoardIO::volumePct();
         for (size_t i = 0; i < m; i++) {
-            int32_t v = ((int32_t)f->_ring[(r + i) % f->_cap] * f->_vol) / 100;
+            int32_t v = ((int32_t)f->_ring[(r + i) % f->_cap] * vol) / 100;
             // Transicao de ~1 ms ao cortar audio antigo, sem degrau no sinal.
             if (skip && i < 48) v = previous + (v - previous) * int32_t(i + 1) / 48;
             frames[i][0] = (int16_t)v;
@@ -578,14 +579,13 @@ bool PcmFeed::begin(uint32_t sampleRate, size_t capBytes, bool interactive) {
         return false;
     }
     _bt = s.bt;
+    _interactive = interactive;
 #if CONFIG_CELEROS_A2DP
     _bt.live = interactive && _bt;
-#else
-    (void)interactive;
 #endif
     _tx = s.tx;
     _keep = s.keep;
-    _vol = BoardIO::volumePct();
+    BoardIO::volumePct();  // carregar NVS antes de iniciar a task de tempo real
     // Player acima da worker do AI (3), do wake word (3) e da main (1): o
     // DMA do I2S segura so ~40 ms. Stack na PSRAM (a task nao toca a flash;
     // durante escrita de flash ninguem roda mesmo — o LogPersist segura o
@@ -681,7 +681,7 @@ void PcmFeed::end() {
         // seco comia ate ~1 s de PCM recebido. finish() deixou a fila vazia
         // (sai na hora) e cancelamento (s_stopReq) corta na hora tambem.
         // Trade-off: esta espera pode somar ate kEndDrainMaxMs.
-        if (!s_stopReq && _go && !_eof && !_done && _w != _r) {
+        if (!_interactive && !s_stopReq && _go && !_eof && !_done && _w != _r) {
             const uint32_t ms = bufferedMs();
             const uint32_t cap = ms < kEndDrainMaxMs ? ms : kEndDrainMaxMs;
             const int64_t lim = esp_timer_get_time() + (int64_t)(cap + 250) * 1000;
@@ -712,6 +712,7 @@ void PcmFeed::end() {
         }
     }
     if (!seguro) return;
+    if (_bt.live && _held) BtAudio::discardOutput();
     _bt = {};
     if (_tx != nullptr) {
         TxSink s{{}, _tx, _keep};

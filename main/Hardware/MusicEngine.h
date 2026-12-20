@@ -301,8 +301,10 @@ struct Renderer {
         // chimbal: ruido curto e agudo
         const uint32_t dur = rate / 20;                        // 50 ms
         if (dt >= dur) return 0;
-        const uint32_t x = dt * 256 / dur;
-        return nextNoise() * (256 - x) / 64;                   // brilhante
+        // Manter o sinal do ruido antes da divisao. Com env sem sinal a
+        // metade negativa virava um pico mesmo com o volume quase zerado.
+        const int32_t env = 256 - int32_t(dt * 256 / dur);
+        return nextNoise() * env / 64;
     }
 
     // Renderiza n amostras MONO s16 (o chamador duplica p/ estereo do I2S).

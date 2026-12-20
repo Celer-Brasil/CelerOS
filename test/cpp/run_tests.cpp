@@ -5,6 +5,7 @@
 // é subir a cada PR o que antes só era validado no device.
 
 #include "../../main/Bluetooth/BtPcm.h"
+#include "../../main/UI/VolumeBar.h"
 #include "../../main/Utils/SemVer.h"
 #include "../../main/Utils/AppPerms.h"
 #include "../../main/Utils/AppManifest.h"
@@ -807,6 +808,29 @@ static void testMusicEngine() {
     bool kick = false;
     for (int i = 0; i < 2000; i++) if (one[i] > 1000 || one[i] < -1000) kick = true;
     CHECK(kick);
+
+    // Chimbal isolado a 10%: ruido bipolar de ate 512 * 2000 / 1024.
+    // A multiplicacao sem sinal saturava mesmo com o volume baixo.
+    Song hat = s;
+    hat.nTracks = 1;
+    hat.tracks[0].vol = 60;
+    hat.tracks[0].count = 1;
+    hat.tracks[0].notes[0] = {42, 2};
+    for (uint32_t rate : {16000u, 44100u}) {
+        Compiled ch;
+        CHECK(compile(hat, rate, ch));
+        r.reset(&ch, 10);
+        r.render(one, 2000);
+        int lo = 0, hi = 0;
+        for (auto v : one) {
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+        CHECK(lo < 0 && hi > 0 && lo >= -600 && hi <= 600);
+        r.master = 0;
+        r.render(one, 2000);
+        CHECK(std::all_of(one, one + 2000, [](int16_t v) { return v == 0; }));
+    }
 
     // teto de amplitude: nunca estoura o int16
     Song loud = s;
@@ -4070,7 +4094,33 @@ static void testBtPcm() {
     }
 }
 
+static void testVolumeBar() {
+    using Bar = AudioControls::VolumeBar;
+    Bar b;
+    CHECK(!b.begin(0, 0));
+    CHECK(b.layout(204, 854, 33)); // S31, sem chips
+    CHECK(!b.begin(854, 16) && !b.begin(960, 16)); // X
+    CHECK(!b.begin(b.start(), 33)); // area do app
+    CHECK(b.begin(b.left + 20, 16));
+    CHECK(b.update(false, 0, 0) == Bar::Mute);
+    CHECK(b.begin(b.start() + b.width()/2, 15));
+    CHECK(b.update(false, 0, 0) == 50);
+    CHECK(b.begin(b.start(), 15));
+    CHECK(b.update(true, b.start(), 60) == Bar::Unchanged); // gesto de borda
+    CHECK(b.update(false, 0, 0) == Bar::Unchanged);
+    CHECK(b.begin(b.start(), 15));
+    CHECK(b.update(true, b.right, 15) == 100);
+    CHECK(b.update(true, 1023, 200) == 100);
+    CHECK(b.update(true, 0, 200) == 0);
+    CHECK(b.update(false, 0, 0) == Bar::Unchanged);
+    CHECK(b.layout(204, 512, 33)); // chips a direita
+    CHECK(!b.begin(512, 12));
+    CHECK(!b.layout(204, 256, 33)); // tres chips longos
+    CHECK(!b.begin(220, 16));
+}
+
 int main() {
+    testVolumeBar();
     testBtPcm();
     testSemVer();
     testFsJail();

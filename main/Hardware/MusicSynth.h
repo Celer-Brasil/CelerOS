@@ -16,7 +16,7 @@ namespace MusicSynth {
 // ocupado (fala/tom/playWav em curso), sem audio na placa ou musica vazia.
 // startMs pula para o meio da musica (handoff da matilha: retoma de onde
 // parou no vizinho; alem do total a task encerra na hora, posMs final).
-bool play(const MusicEngine::Song& song, uint32_t startMs = 0);
+bool play(const MusicEngine::Song& song, uint32_t startMs = 0, bool fromApp = false);
 
 // Efeito curto (System.sfx, API 32) misturado por cima da trilha — nao
 // bloqueia; sem trilha a task abre uma sessao so para ele. Substitui o
@@ -27,6 +27,9 @@ int sfx(const MusicEngine::SfxTone* tones, int n);
 // Corta a trilha no proximo bloco (~6 ms); um efeito em curso termina.
 // Idempotente.
 void stop();
+
+/** Encerra trilha e efeitos do app, preservando a musica recebida da matilha. */
+void appExit();
 
 // true enquanto a trilha toca (ate acabarem os loops ou chegar um stop()).
 bool playing();
@@ -50,9 +53,10 @@ bool currentSong(MusicEngine::Song* out);
 
 namespace MusicSynth {
 
-inline bool play(const MusicEngine::Song&, uint32_t = 0) { return false; }
+inline bool play(const MusicEngine::Song&, uint32_t = 0, bool = false) { return false; }
 inline int sfx(const MusicEngine::SfxTone*, int) { return 0; }
 inline void stop() {}
+inline void appExit() {}
 inline bool playing() { return false; }
 inline int32_t posMs() { return -1; }
 inline bool currentSong(MusicEngine::Song*) { return false; }

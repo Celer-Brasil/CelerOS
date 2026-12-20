@@ -1,0 +1,16 @@
+{
+  "name": "FreeHeroes",
+  "packageName": "celeros.freeheroes",
+  "author": "CelerOS",
+  "version": "0.3.0",
+  "api": 62,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "A Coroa de Cinzas. Campanha em três capítulos. Requer CLRN e os cenários em /sd/freeheroes/v030 do pacote FreeHeroes-S31-0.3.0.zip da versão v1.20.0 do GitHub.",
+  "changelog": "0.3.0 - Cenas sob demanda no SD, academia, 15 tropas, quatro batalhas livres e rotas de missão.",
+  "boards": ["guition-s31"],
+  "requires": ["native", "psram"],
+  "permissions": [],
+  "topbar": false,
+  "main": "main.js"
+}

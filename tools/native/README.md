@@ -1,4 +1,26 @@
-# Cores de emulador nativos (blobs CLRN)
+# Jogos e emuladores nativos (CLRN)
+
+## Jogos da Guition S31
+
+A [versão 1.20.0](https://github.com/Celer-Brasil/CelerOS/releases/tag/v1.20.0) oferece pacotes para o cartão microSD. Os cinco jogos também estão na Loja. Use o [perfil experimental CLRN](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs) somente com módulos e cartões confiáveis. Ele permite executar código privilegiado na PSRAM. A OTA padrão restaura a proteção e desativa esse carregador.
+
+| Jogo | ZIP da versão | Copiar para a raiz do cartão | Dados adicionais para quem instalou pela Loja |
+|---|---|---|---|
+| [Faróis](farois/README.md) | `Farois-S31.zip` | Conteúdo de `sd/` | Nenhum |
+| [FreeHeroes](freeheroes/README.md) | `FreeHeroes-S31-0.3.0.zip` | Conteúdo de `sd/` | `sd/freeheroes/v030/` |
+| [Freedoom](fps/README.md) | `Freedoom-S31.zip` | Conteúdo de `sd/` | `sd/freedoom/` com os dois WADs livres |
+| [Hypersomnia S31](hypersomnia/README.md) | `Hypersomnia-S31.zip` | `apps/` | Nenhum |
+| [Hypersomnia RV](hypersomnia/engine/README.md) | `Hypersomnia-RV-S31.zip` | `apps/` e `hyperrv/` | `hyperrv/mini.bin` |
+
+Para instalar apenas os dados adicionais, preserve o caminho a partir da raiz do cartão. Por exemplo, o arquivo `sd/freeheroes/v030/city.bin` do ZIP fica em `/freeheroes/v030/city.bin` no cartão. Confira os arquivos com `sha256sum -c GAMES-SHA256SUMS` na pasta dos cinco ZIPs.
+
+O [HyperCore](hypersomnia/original/README.md) depende do serviço de arena de um firmware de bancada separado. O [adaptador SMB](smb/README.md) usa um cartucho pessoal e gera apenas um pacote local.
+
+## Interface CIO1
+
+No CelerOS 1.20.0, `build_core.py --io` marca o cabeçalho CLRN v2 no byte 112. Confira o marcador e o tamanho da [tabela CelerIO](common/celer_io.h) no início da memória de trabalho antes de usá-la. Cada módulo pode abrir um arquivo para leitura por posição nas mesmas pastas permitidas a `nativeLoadFile`. Durante `nativeScreen`, se `forkFrame` devolver zero, desenhe no núcleo atual. Caso contrário, chame `joinFrame` antes de reutilizar os dados do quadro.
+
+## Cores de emulador nativos
 
 Emulador no CelerOS **nao entra no firmware**: o nucleo do console compila como
 blob CLRN (`tools/native/build_core.py`) e viaja no pacote do app; o JS fala

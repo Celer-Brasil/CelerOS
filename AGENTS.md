@@ -1,11 +1,11 @@
 # PROJECT KNOWLEDGE BASE
 
-**Updated:** 2026-11-07
-**Commit:** main @ API 62 (era NES/Atari: blobs nativos CLRN + `System.nativeScreen`, gamepad como input do OS via `Input.pad`, teclado/mouse BLE HID no OS)
+**Updated:** 2026-12-20
+**Commit:** main @ CelerOS 1.20.0, API 64 (CelerLink over Wi-Fi)
 **Branch:** main
 
 ## OVERVIEW
-CelerOS: an ESP-IDF (C++) firmware OS for ESP32 devices (8 boards, from the headless 4MB devkit and the USB-host S3 devkit to the camera-node esp32-cam and the 32MB AMOLED smartwatch; most have touch displays). It has a LovyanGFX UI, runs user apps in Duktape JS (ES5) from LittleFS or SD, talks to Android via Gadgetbridge (Phone Link), and updates over the air from the hub `https://os.celer.tec.br`.
+CelerOS: an ESP-IDF (C++) firmware OS for ESP32 devices (9 boards, from the headless 4MB devkit and the USB-host S3 devkit to the camera-node esp32-cam and the 32MB AMOLED smartwatch; most have touch displays). It has a LovyanGFX UI, runs user apps in Duktape JS (ES5) from LittleFS or SD, talks to Android via Gadgetbridge (Phone Link), and updates over the air from the hub `https://os.celer.tec.br`.
 
 ## STRUCTURE
 ```
@@ -31,11 +31,13 @@ CelerOS/
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
+| Local Quadrupede robot and Guition S31 controller | `~/Modelos3D/Quadrupede/AGENTS.md` (when present) | Read the external project's `BANCADA.md` for wiring, S3 Zero OTA, CelerLink and S31 app installation. Check the installed GPIO map before any motion. |
 | Boot flow, kernel, UI, launcher, BLE, power | `main/AGENTS.md` | entry `main/main.cpp` |
 | Multitouch (fingers, injector, `System.getTouches`, `celerctl mtap`) | `main/AGENTS.md` "TOUCH PIPELINE" | primary = oldest finger; system chrome consumes ONLY the primary; call ONE of `getTouch`/`getTouches` per loop |
-| Add or change a JS API call / API level | `main/Runtime/AGENTS.md` | bump `CELEROS_API_LEVEL` (now 62) |
+| Add or change a JS API call / API level | `main/Runtime/AGENTS.md` | bump `CELEROS_API_LEVEL` (now 64) |
 | Physical keyboard / mouse / BT HID devices | `main/UI/Keyboard.{h,cpp}` + `main/Bluetooth/BleHid.*` + `tools/sdk/engine/celeros.hid.js` | keys go through `InputBus`; `BT.state().kind` is classified from the Report Map; one HID link at a time |
 | Gamepad as OS input (API 61) | `main/Runtime/JsInput.cpp` + `main/Hardware/InputBus.*` + `main/Launcher/Screens.cpp` | `Input.pad`/`padState` = broadcast channel fed by the resident Controle BT driver (boards/*/data/apps); launcher focus/A/B/guide + right-stick pointer |
+| CelerLink over Wi-Fi | `main/Bluetooth/LinkWifi.*`, `main/Runtime/JsLink.cpp` | API 64 central, v2 bond, `net` permission, sealed messages only. The peer runs a separate TLS server. |
 | Emulator apps and native blobs (NES/Atari/SNES, CLRN) | `tools/native/{nes,a2600,snes,common}/` + `tools/native/build_core.py` + `tools/sdk/engine/celeros.emu.js` | cores host-tested in CI (`test/cpp/nes_*_test`, `test/cpp/a2600_test`, `test/cpp/snes_test`); blob format/loader documented in `Documentation/JS_API_Guide.md` §52; emulator shell is the `celeros.emu` dep; SNES perf/layout/bench method in `tools/native/README.md` |
 | Change system edge gestures / panels | `main/Launcher/WatchPanels.*` + `main/Runtime/JSBindings.cpp` | the gesture map lives TWICE (native hook `edgeGestureHook` + in-app `pollWatchEdges`) and must stay in sync; see both AGENTS.md |
 | Component membership, reviving archived code | `components/AGENTS.md` | git tag `archive/esp_components`; `components/README.md` (PT) = patch list |

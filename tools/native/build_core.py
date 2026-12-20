@@ -241,6 +241,13 @@ def build():
         # distintas. A ordem de --src tambem e a ordem de link.
         opt = "-O3" if rv and not args.baseline else "-O2"
         common = [opt] + arch + COMMON_FLAGS
+        link_options = []
+        if args.compact:
+            # __FILE__ nao deve expor o caminho pessoal de quem compilou o app.
+            common += ["-ffile-prefix-map=" + os.path.dirname(os.path.dirname(HERE)) + "=."]
+            common += ["-Os", "-fsingle-precision-constant", "-ffunction-sections", "-fdata-sections", "-fwrapv",
+                       "-fno-strict-aliasing", "-falign-functions=4"]
+            link_options = ["-Wl,--gc-sections", "-Wl,-u," + args.compact]
         for inc in args.include or []:
             common += ["-I", os.path.abspath(inc)]
         objects = []
@@ -272,11 +279,14 @@ def build():
                     "  .rodata : ALIGN(4) { *(.rodata*) }\n"
                     "  .data : ALIGN(4) { *(.data*) *(.ctors) *(.dtors) }\n"
                     "  .bss  : ALIGN(4) { *(.bss*) *(COMMON) }\n"
+                    "  PROVIDE(__clrn_data = ADDR(.data));\n"
+                    "  PROVIDE(__clrn_bss = ADDR(.bss));\n"
+                    "  PROVIDE(__clrn_end = ADDR(.bss) + SIZEOF(.bss));\n"
                     # estado QUENTE do core (CLRN_FAST): fim do .bss, para o
                     # loader mover inteiro para a RAM interna
                     "  .clrn_fast : ALIGN(16) { *(.clrn_fast*) }\n}\n")
         r = run([tc["gcc"]] + arch + ["-nostdlib", "-Wl,--emit-relocs",
-                 "-Wl,--build-id=none", "-Wl,-T," + lds, "-o", elf] + objects)
+                 "-Wl,--build-id=none", "-Wl,-T," + lds, "-o", elf] + link_options + objects)
         if r.returncode != 0:
             die("link falhou (simbolo externo = blob nao autocontido; "
                 "mem*/malloc vem do runtime freestanding)", r.stderr)
@@ -361,7 +371,7 @@ def build():
             # logo depois da imagem
             bss_off, bss_size, HEADER_SIZE + len(image), len(sites),
             1, fast_size,  # r4=1: relocs com KIND; r5 = regiao fast
-            digest, b"\x00" * 16)
+            digest, b"CIO1" if args.io else b"")
         assert len(header) == HEADER_SIZE, "cabecalho != 128 bytes"
         out = os.path.abspath(args.out)
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -391,6 +401,8 @@ if __name__ == "__main__":
     p.add_argument("--baseline", action="store_true", help="RV32 sem Zb/Zc e sem copia parcial do Atari")
     p.add_argument("--src", action="append",
                    help="fonte C ou C++ (repetivel em ordem de link; padrao: hello de teste)")
+    p.add_argument("--compact", metavar="core_nome", help="otimiza tamanho e mantem apenas esta entrada e seu fecho")
+    p.add_argument("--io", action="store_true", help="solicita CelerIO v1 na scratch")
     p.add_argument("--out")
     p.add_argument("--include", action="append",
                    help="diretorio de include extra (repetivel)")

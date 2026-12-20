@@ -1,0 +1,27 @@
+#pragma once
+#include <stdarg.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/** CLRN v2 com "CIO1" em +112. Inicio da scratch antes da primeira chamada.
+ *  Um arquivo de leitura por modulo, mesma jail de nativeLoadFile. Os
+ *  callbacks e o contexto valem somente durante chamadas do proprio modulo.
+ *  open substitui o arquivo e devolve tamanho ou -1. read exige faixa exata.
+ *  open(NULL) fecha. CelerOS tambem fecha em nativeFree e no fim do app. */
+#define CELER_IO_V1 0x314f4943u
+typedef struct CelerIO {
+    uint32_t magic, size;
+    void *ctx;
+    int32_t (*open)(void *ctx, const char *path);
+    int32_t (*read)(void *ctx, uint32_t offset, void *out, uint32_t length);
+    int (*format)(char *out, size_t cap, const char *fmt, va_list args);
+    void (*log)(const char *message);
+    void (*yieldCPU)(void);
+    /** Extensao opcional, testar size antes de usar. Durante nativeScreen
+     *  fork inicia um trabalho curto do mesmo modulo no outro nucleo. Retorna
+     *  0 quando indisponivel. Dados imutaveis ate join, sem chamadas ao OS.
+     *  O loader tambem faz join antes de devolver o quadro ao compositor. */
+    int (*forkFrame)(void *ctx, void (*fn)(void*), void *arg);
+    void (*joinFrame)(void *ctx);
+} CelerIO;
+#define CELER_IO_BASE_SIZE offsetof(CelerIO, forkFrame)

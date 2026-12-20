@@ -20,6 +20,7 @@
 
 #include "JsInternal.h"
 #include "../../tools/native/common/celer_screen.h"
+#include "../../tools/native/common/celer_io.h"
 #include "../Kernel/CrashRecord.h"
 #include "JsFsJail.h"
 #include "../USBDevice/LogSink.h"
@@ -28,6 +29,9 @@
 #include <cstring>
 #include <new>
 #include "esp_task_wdt.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_heap_caps.h"
 #include "esp_cache.h"
 #include "esp_memory_utils.h"
@@ -80,6 +84,13 @@ struct NativeModule {
     uint8_t* fast;       // regiao fast do .bss na RAM interna (nullptr = ficou no .bss)
     size_t blobSize;
     size_t scratchSize;
+    FILE* stream;
+    uint32_t streamSize;
+    TaskHandle_t painter;
+    SemaphoreHandle_t painted;
+    TaskHandle_t frameOwner;
+    void (*paint)(void*);
+    void* paintArg;
     uint32_t entries[kMaxEntries];
     int entryCount;
 #if CONFIG_CELEROS_AUDIO
@@ -93,6 +104,102 @@ NativeModule* moduleAt(int id) {
     if (id < 1 || id > kMaxModules) return nullptr;
     NativeModule* m = &s_modules[id - 1];
     return m->code != nullptr ? m : nullptr;
+}
+
+// Um trabalho por vez, limitado a duracao de nativeScreen. O semaforo
+// protege o tempo de vida do painel, da pilha do chamador e da imagem.
+void frameWorker(void* arg) {
+    auto* m = static_cast<NativeModule*>(arg);
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        auto fn = m->paint;
+        if (fn) fn(m->paintArg);
+        xSemaphoreGive(m->painted);
+        if (!fn) break;
+    }
+    vTaskDelete(nullptr);
+}
+
+int forkFrame(void* ctx, void (*fn)(void*), void* arg) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (portNUM_PROCESSORS < 2 || !fn || m->paint ||
+        m->frameOwner != xTaskGetCurrentTaskHandle() ||
+        uintptr_t(fn) - uintptr_t(m->code) >= m->blobSize) return 0;
+    if (!m->painter) {
+        m->painted = xSemaphoreCreateBinary();
+        if (!m->painted) return 0;
+        if (xTaskCreatePinnedToCore(frameWorker, "clrn-video", 4096, m, 2,
+                                    &m->painter, 1 - xPortGetCoreID()) != pdPASS) {
+            vSemaphoreDelete(m->painted);
+            m->painted = nullptr;
+            m->painter = nullptr;
+            return 0;
+        }
+    }
+    m->paintArg = arg;
+    m->paint = fn;
+    xTaskNotifyGive(m->painter);
+    return 1;
+}
+
+void joinFrame(void* ctx) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (!m->paint || m->painter == xTaskGetCurrentTaskHandle()) return;
+    xSemaphoreTake(m->painted, portMAX_DELAY);
+    m->paint = nullptr;
+    m->paintArg = nullptr;
+}
+
+void releaseWorker(NativeModule* m) {
+    if (!m->painter) return;
+    joinFrame(m);
+    xTaskNotifyGive(m->painter);  // paint nulo encerra a tarefa
+    xSemaphoreTake(m->painted, portMAX_DELAY);
+    vSemaphoreDelete(m->painted);
+    m->painter = nullptr;
+    m->painted = nullptr;
+}
+
+// CLRN v2 opt-in. Le por posicao sem copiar o arquivo todo para a PSRAM.
+int32_t streamOpen(void* ctx, const char* path) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (m->stream) fclose(m->stream);
+    m->stream = nullptr;
+    m->streamSize = 0;
+    if (!path) return 0;
+    if (strlen(path) > kJsPathMax || !fsPathAllowed(path)) return -1;
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    long end = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (end < 0) { fclose(f); return -1; }
+    m->stream = f;
+    m->streamSize = (uint32_t)end;
+    return end;
+}
+
+void streamYield() {
+    CelerKernel::noteAppYield();
+    esp_task_wdt_reset();
+    vTaskDelay(1);
+}
+
+int32_t streamRead(void* ctx, uint32_t offset, void* out, uint32_t len) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (!m->stream || !out || offset > m->streamSize || len > m->streamSize - offset)
+        return -1;
+    if (fseek(m->stream, (long)offset, SEEK_SET)) return -1;
+    uint32_t got = 0;
+    while (got < len) {
+        uint32_t chunk = len - got > 65536 ? 65536 : len - got;
+        if (fread((uint8_t*)out + got, 1, chunk, m->stream) != chunk) return -1;
+        got += chunk;
+        if (got < len) streamYield();
+    }
+    return (int32_t)got;
+}
+
+void streamLog(const char* message) {
+    celer_log_printf("[CLRN] %.192s\n", message);
 }
 
 uint32_t rd32(const uint8_t* p) {
@@ -119,6 +226,8 @@ void jsNativeReset() {
             s_modules[i].feed = nullptr;
         }
 #endif
+        releaseWorker(&s_modules[i]);
+        streamOpen(&s_modules[i], nullptr);
         if (s_modules[i].code != nullptr) {
             if (s_modules[i].mmap_vaddr != nullptr)
                 esp_mmu_unmap(s_modules[i].mmap_vaddr);
@@ -490,6 +599,11 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     m.blobSize = blobSize;
     m.scratchSize = scratchSize;
     m.entryCount = (int)entryCount;
+    if (hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_IO_V1) {
+        const CelerIO io = {CELER_IO_V1, sizeof(CelerIO), &m, streamOpen, streamRead,
+                            vsnprintf, streamLog, streamYield, forkFrame, joinFrame};
+        memcpy(scratch, &io, sizeof(io));
+    }
     for (uint32_t i = 0; i < entryCount; i++) {
         m.entries[i] = rd32(hdr + 24 + 4 * i);
     }
@@ -561,6 +675,8 @@ duk_ret_t JSBindings::js_nativeFree(duk_context* ctx) {
         m->feed = nullptr;
     }
 #endif
+    releaseWorker(m);
+    streamOpen(m, nullptr);
     if (m->mmap_vaddr != nullptr) esp_mmu_unmap(m->mmap_vaddr);
     heap_caps_free(m->data);
     m->code = nullptr;
@@ -909,7 +1025,10 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     }
     CelerKernel::noteAppYield();
     NativeScreenEntry fn = (NativeScreenEntry)(m->code + m->entries[fnIdx]);
+    m->frameOwner = xTaskGetCurrentTaskHandle();
     uint32_t r = fn(m->scratch, a0, &scr);
+    m->frameOwner = nullptr;
+    joinFrame(m);
     // Mesmo com put disponivel o blob pode ter escrito em px. So ha
     // um bloco pendente se o core realmente entregou linhas a dmaPut.
     if (dp.slot >= 0) {

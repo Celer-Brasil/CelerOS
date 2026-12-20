@@ -1,0 +1,16 @@
+{
+  "name": "Hypersomnia S31",
+  "packageName": "celeros.hypersomnia",
+  "author": "Team Hypersomnia / adaptação CelerOS",
+  "version": "0.1.0",
+  "api": 63,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Teste local de módulos do Hypersomnia para Guition S31. Pista de treino com um bot.",
+  "changelog": "0.1.0 - Primeiro teste RV32 de movimento, mira, disparo e colisão.",
+  "boards": ["guition-s31"],
+  "requires": ["native", "psram"],
+  "permissions": [],
+  "topbar": false,
+  "main": "main.js"
+}

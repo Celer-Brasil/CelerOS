@@ -1,0 +1,21 @@
+{
+  "name": "Hypersomnia Core",
+  "packageName": "celeros.hypercore",
+  "author": "Team Hypersomnia / adaptação CelerOS",
+  "version": "0.30.0",
+  "api": 63,
+  "type": "Game",
+  "category": "Arcade",
+  "description": "Desarme de bomba, Gun Game e treino individual em Minilab, Silo e Cyberaqua. Requer mapas v12 e firmware CelerOS HyperCore.",
+  "changelog": "0.30.0 - Os disparos iluminam o cenário e projetam sombras com os parâmetros de cada arma do PC. Requer firmware de bancada 0.30.0 para as luzes.",
+  "boards": [
+    "guition-s31"
+  ],
+  "requires": [
+    "native",
+    "psram"
+  ],
+  "permissions": ["input"],
+  "topbar": false,
+  "main": "main.js"
+}

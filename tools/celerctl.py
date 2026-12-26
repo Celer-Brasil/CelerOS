@@ -3966,10 +3966,13 @@ def cmd_tap(args):
 
 def cmd_swipe(args):
     steps = 8
-    step_ms = max(1, args.duration // (steps + 1))
+    duration = max(steps, args.duration)
     samples = [(True, args.x0, args.y0, 0, args.finger)]
     for i in range(1, steps + 1):
-        t = i / (steps + 1)
+        # O ultimo ponto tem que chegar ainda pressionado. Distribuir o
+        # resto pelos intervalos para preservar a duracao do movimento.
+        t = i / steps
+        step_ms = i * duration // steps - (i - 1) * duration // steps
         x = round(args.x0 + (args.x1 - args.x0) * t)
         y = round(args.y0 + (args.y1 - args.y0) * t)
         samples.append((True, x, y, step_ms, args.finger))
@@ -3979,7 +3982,7 @@ def cmd_swipe(args):
         link.touch(samples)
     finally:
         link.close()
-    time.sleep((args.duration + 200) / 1000.0)
+    time.sleep((duration + 200) / 1000.0)
 
 
 def cmd_mtap(args):

@@ -27,6 +27,7 @@ import hashlib
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import celerctl as C  # noqa: E402
@@ -636,6 +637,21 @@ def run_cli(argv, link):
     finally:
         C.open_link = orig
     return out.getvalue(), err.getvalue(), code
+
+
+class TestSwipe(unittest.TestCase):
+    def test_chega_ao_destino_antes_de_soltar(self):
+        link = Mock()
+        with patch.object(C.time, "sleep"):
+            _, err, code = run_cli(
+                ["swipe", "146", "398", "546", "380", "670", "--finger", "2"], link)
+        self.assertEqual(code, 0, err)
+        samples, = link.touch.call_args.args
+        self.assertEqual(samples[0], (True, 146, 398, 0, 2))
+        self.assertEqual(samples[-2][:3], (True, 546, 380))
+        self.assertTrue(all(down and finger == 2 for down, _, _, _, finger in samples[:-1]))
+        self.assertEqual(sum(s[3] for s in samples[:-1]), 670)
+        self.assertEqual(samples[-1], (False, 0, 0, 20, 2))
 
 
 class TestProto2(unittest.TestCase):

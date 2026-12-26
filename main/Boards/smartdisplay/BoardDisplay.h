@@ -27,10 +27,14 @@ public:
         if (!lgfx::Panel_ST7701_guition_esp32_4848S040::init(use_reset)) return false;
         static constexpr const uint8_t rgb565_patch[] = {0x3A, 1, 0x50, 0xFF, 0xFF};
         command_list(rgb565_patch);
+        accelerate();
         return true;
     }
+    static void accelerate();
     /// Linha y do framebuffer do LCD_CAM (contiguo, 480 px de 2 B trocados).
     uint8_t* fbLine(int y) const { return _lines_buffer != nullptr ? _lines_buffer[y] : nullptr; }
+    void writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h,
+                    lgfx::pixelcopy_t* src, bool dma) override;
 };
 
 // Bus_RGB com duas correcoes (corpo em Board.cpp; o LovyanGFX e submodulo):
@@ -52,6 +56,23 @@ private:
 
 class BoardDisplay : public CelerDisplayBase {
 public:
+    // Faixas de largura cheia por GDMA (Accelerators.cpp).
+    static void initAccelerators();
+    // O filtro de largura fica aqui: texto e linhas fazem centenas de
+    // preenchimentos minusculos e a chamada recusada custava ~10%.
+    static bool fill565(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,
+                        unsigned w, unsigned h, uint32_t raw) {
+        return w == stride && fillLines(dst, stride, rows, x, y, w, h, raw);
+    }
+    static bool fillLines(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,
+                        unsigned w, unsigned h, uint32_t raw);
+    static bool blit565(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,
+                        unsigned w, unsigned h, const lgfx::pixelcopy_t* src) {
+        return w == stride && blitLines(dst, stride, rows, x, y, w, h, src);
+    }
+    static bool blitLines(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,
+                        unsigned w, unsigned h, const lgfx::pixelcopy_t* src);
+
     // Escrita direta no framebuffer do painel (Display.h): o core nativo do
     // Anemoia compoe o quadro escalado AQUI, numa passada so de PSRAM, em vez
     // de escala -> quadro do app -> present (3 passadas de 432 KB).

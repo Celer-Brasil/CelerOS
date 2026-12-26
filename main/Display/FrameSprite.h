@@ -1,5 +1,6 @@
 #pragma once
 
+#include <esp_heap_caps.h>
 #include <algorithm>
 #include "Display.h"
 #include "BoardDisplay.h"
@@ -39,14 +40,28 @@ inline uint16_t blend565(uint16_t d, uint16_t s, uint8_t a) {
 class FrameSprite : public CelerSprite {
 public:
     explicit FrameSprite(lgfx::LovyanGFX* parent) : CelerSprite(parent) {}
-    ~FrameSprite() override { _panel = &_panel_sprite; }
+    ~FrameSprite() override {
+        _panel = &_panel_sprite;
+        heap_caps_free(_aligned);
+    }
 
     /// Cria o buffer (PSRAM, 16 bits) e liga o rastreio. nullptr = sem memoria.
     void* createFrame(int32_t w, int32_t h) {
         _panel = &_panel_sprite;
         setPsram(true);
         setColorDepth(16);
-        void* buf = createSprite(w, h);
+        // Alinhado a linha de cache: sem isso a GDMA/PPA da placa recusa o
+        // buffer e o preenchimento e o present caem na CPU.
+        setBuffer(nullptr, 0, 0, 16);
+        heap_caps_free(_aligned);
+        _aligned = heap_caps_aligned_alloc(kAlign, (size_t)w * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        void* buf = _aligned;
+        if (buf != nullptr) {
+            memset(buf, 0, (size_t)w * h * 2);
+            setBuffer(buf, w, h, 16);
+        } else {
+            buf = createSprite(w, h);
+        }
         if (buf == nullptr) return nullptr;
         _dirty.setColorDepth(_write_conv.depth);
         _dirty.setBuffer(buf, w, h, &_write_conv);
@@ -179,4 +194,6 @@ private:
     };
 
     DirtyPanel _dirty;
+    static constexpr size_t kAlign = 64;
+    void* _aligned = nullptr;
 };

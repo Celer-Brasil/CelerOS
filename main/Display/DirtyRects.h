@@ -9,8 +9,9 @@
  * framebuffer da mesma PSRAM, perdia banda e a imagem "vibrava em
  * flashes". Aqui ate K caixas convivem: um desenho novo funde-se a uma
  * caixa vizinha quando a area adicional compensa o push, cascateando; sem vaga,
- * entra na caixa que menos cresce. No take(), se as caixas cobrem quase a
- * uniao toda, sai so a uniao (um push grande custa menos que varios
+ * compara o menor crescimento com juntar duas caixas antigas. No take(),
+ * se as caixas cobrem quase a uniao toda, sai so a uniao
+ * (um push grande custa menos que varios
  * sobrepostos).
  *
  * Header-only e sem LovyanGFX: roda no host (test/cpp/run_tests.cpp).
@@ -58,6 +59,13 @@ public:
         const DirtyRect nr = {l, t, r, b};
         for (int i = 0; i < _n; i++) {
             if (worthMerging(_rs[i], nr)) {
+                // Alternar entre regioes ja sujas nao muda a geometria.
+                // Sem crescimento, nao ha o que procurar na cascata.
+                const DirtyRect& q = _rs[i];
+                if (l >= q.l && t >= q.t && r <= q.r && b <= q.b) {
+                    _last = i;
+                    return;
+                }
                 unite(_rs[i], nr);
                 cascade(i);
                 return;
@@ -78,6 +86,20 @@ public:
             if (bestGrow < 0 || grow < bestGrow) {
                 bestGrow = grow;
                 best = i;
+            }
+        }
+        // Um sprite distante nao deve arrastar consigo todo o fundo ate
+        // o grupo anterior. Testa um par vizinho na ordem de desenho em
+        // tempo constante, sem varrer os K*(K-1)/2 pares por pixel.
+        if (K > 1 && bestGrow > area(nr)) {
+            const int other = best ? best - 1 : 1;
+            DirtyRect pair = _rs[best];
+            unite(pair, _rs[other]);
+            if (area(pair) + area(nr) < area(_rs[best]) + area(_rs[other]) + bestGrow) {
+                _rs[best] = pair;
+                _rs[other] = nr;
+                cascade(best);
+                return;
             }
         }
         unite(_rs[best], nr);

@@ -19,7 +19,7 @@
 // (jsNativeReset, malloc incluso) — molde jsPhysicsReset.
 
 #include "JsInternal.h"
-#include "../../tools/native/common/celer_screen.h"
+#include "NativeVideo.h"
 #include "../../tools/native/common/celer_io.h"
 #include "../Kernel/CrashRecord.h"
 #include "JsFsJail.h"
@@ -76,6 +76,11 @@ constexpr uint32_t kChip = 0;  // esp32 (nao deve existir: sem PSRAM nao ha rota
 //   uint32_t fn(void* scratch, int32_t a0, int32_t a1);
 typedef uint32_t (*NativeEntry)(void*, int32_t, int32_t);
 
+struct VideoTarget {
+    uint16_t* fb;
+    unsigned stride, rows, x, y, w, h;
+};
+
 struct NativeModule {
     uint8_t* code;       // alias EXECUTAVEL da imagem (mmap I-window ou RAM interna)
     uint8_t* scratch;    // dados do core em PSRAM (bloco separado)
@@ -89,6 +94,8 @@ struct NativeModule {
     TaskHandle_t painter;
     SemaphoreHandle_t painted;
     TaskHandle_t frameOwner;
+    bool directVideo;
+    const VideoTarget* target;
     void (*paint)(void*);
     void* paintArg;
     uint32_t entries[kMaxEntries];
@@ -599,6 +606,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     m.blobSize = blobSize;
     m.scratchSize = scratchSize;
     m.entryCount = (int)entryCount;
+    m.directVideo = hsize == kHeaderSizeV2 && rd32(hdr + 116) == CELER_VIDEO_V1;
     if (hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_IO_V1) {
         const CelerIO io = {CELER_IO_V1, sizeof(CelerIO), &m, streamOpen, streamRead,
                             vsnprintf, streamLog, streamYield, forkFrame, joinFrame};
@@ -964,6 +972,21 @@ void dmaFinish(DmaPut* d) {
         while (s_dmaBusy[i]) {}
 }
 }  // namespace
+#if CONFIG_CELEROS_UI
+static int submitVideo(void* ctx, const CelerVideoOp* request) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (!request || !m || m->frameOwner != xTaskGetCurrentTaskHandle() || m->paint ||
+        !m->target || !m->target->fb) return 0;
+    // Usar a geometria do loader, nao os campos gravaveis expostos ao core.
+    const VideoTarget& t = *m->target;
+    const CelerVideoOp op = *request;
+    if (!NativeVideo::valid(op, t.w, t.h, m->scratchSize)) return 0;
+    const auto* src = op.op == CELER_VIDEO_FILL ? nullptr :
+                      reinterpret_cast<const uint16_t*>(m->scratch + op.srcOffset);
+    return CelerDisplay::videoTransfer(t.fb, t.stride, t.rows, t.x + op.x, t.y + op.y, op, src);
+}
+#endif
+
 typedef uint32_t (*NativeScreenEntry)(void*, int32_t, NativeScreen*);
 
 duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
@@ -1016,7 +1039,17 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     dp.slot = -1;     // caminho lendo slot/rows nao inicializados
     dp.rowB = (size_t)w * sizeof(uint16_t);
     dp.maxRows = rowsPerBlock(dp.rowB);
-    if (fb != nullptr && w == stride && ((uintptr_t)scr.px & 31u) == 0 &&
+    VideoTarget target{fb, unsigned(stride), unsigned(tftInstance->height()),
+                       unsigned(x), unsigned(y), unsigned(w), unsigned(h)};
+    CelerVideo video{sizeof(CelerVideo), 0, m, submitVideo, 0, unsigned(h)};
+    if (m->directVideo) {
+        // Dispensa os tres blocos da GDMA. Fora do painel ainda aceita
+        // a faixa suja, mas as transferencias precisam cair na CPU.
+        if (fb) video.caps = CelerDisplay::videoCaps();
+        scr.flags |= CELER_SCREEN_VIDEO;
+        scr.putCtx = &video;
+        m->target = &target;
+    } else if (fb != nullptr && w == stride && ((uintptr_t)scr.px & 31u) == 0 &&
         (dp.rowB & 31u) == 0 && dp.maxRows > 0 && dmaInit(dp.rowB)) {
         dp.base = (uint8_t*)scr.px;
         dp.strideB = (size_t)stride * 2;
@@ -1027,12 +1060,19 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     NativeScreenEntry fn = (NativeScreenEntry)(m->code + m->entries[fnIdx]);
     m->frameOwner = xTaskGetCurrentTaskHandle();
     uint32_t r = fn(m->scratch, a0, &scr);
-    m->frameOwner = nullptr;
     joinFrame(m);
+    m->frameOwner = nullptr;
+    m->target = nullptr;
+    if (m->directVideo && NativeVideo::rowsValid(video.firstRow, video.rowCount, h)) {
+        y += int32_t(video.firstRow);
+        h = int32_t(video.rowCount);
+    }
     // Mesmo com put disponivel o blob pode ter escrito em px. So ha
     // um bloco pendente se o core realmente entregou linhas a dmaPut.
     if (dp.slot >= 0) {
         dmaFinish(&dp);  // espera a GDMA: o proximo quadro reusa os blocos
+    } else if (h == 0) {
+        // Sem escritas da CPU. O driver ja sincronizou as do acelerador.
     } else if (fb != nullptr) {
         tftInstance->directFbFlush(y, h);  // o DMA do painel le a PSRAM
     } else {

@@ -1495,6 +1495,25 @@ static void testDirtyRectsScattered() {
     for (int k = 0; k < n; k++) area += (long)(out[k].r - out[k].l + 1) * (out[k].b - out[k].t + 1);
     CHECK(n > 1);
     CHECK(area < 480L * 480L / 10);   // < 10% da tela (com K=8 dava 44%)
+    // Grade cheia + indicador isolado: antes movimentava 128548 pixels.
+    for (int i = 0; i < 32; ++i) {
+        const int x = (i % 8) * 20, y = (i / 8) * 20;
+        d.add(x, y, x + 7, y + 7);
+    }
+    d.add(450, 450, 457, 457);
+    const int grid = d.take(out, 480, 480);
+    area = 0;
+    for (int i = 0; i < grid; ++i)
+        area += (out[i].r - out[i].l + 1) * (out[i].b - out[i].t + 1);
+    CHECK(area <= 2304);
+    for (int i = 0; i <= 32; ++i) {
+        const int x = i == 32 ? 450 : (i % 8) * 20;
+        const int y = i == 32 ? 450 : (i / 8) * 20;
+        bool covered = false;
+        for (int k = 0; k < grid; ++k)
+            covered |= out[k].l <= x && out[k].r >= x + 7 && out[k].t <= y && out[k].b >= y + 7;
+        CHECK(covered);
+    }
 
     for (int i = 0; i < 480; i++) d.add(i, i, i, i);
     const int diagonal = d.take(out, 480, 480);

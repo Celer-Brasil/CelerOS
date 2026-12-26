@@ -1,4 +1,5 @@
 #include "BoardDisplay.h"
+#include "../../../tools/native/common/celer_screen.h"
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
 #include <esp_async_color_convert.h>
@@ -57,6 +58,40 @@ static bool fillPpa(void* dst, unsigned stride, unsigned rows, unsigned x, unsig
     op.fill_argb_color.b = (raw << 3) & 0xf8;
     op.mode = PPA_TRANS_MODE_BLOCKING;
     return ppa_do_fill(fillEngine, &op) == ESP_OK;
+}
+
+unsigned BoardDisplay::videoCaps() {
+    // O SRM interpola ate em 2x e mistura os canais do RGB565 swap.
+    // A escala por vizinho mais proximo continua a cargo do compositor.
+    return (fillEngine ? CELER_VIDEO_FILL : 0) | (copyEngine ? CELER_VIDEO_COPY : 0);
+}
+
+bool BoardDisplay::videoTransfer(uint16_t* dst, unsigned stride, unsigned rows, unsigned x,
+                                 unsigned y, const CelerVideoOp& op, const uint16_t* src) {
+    if (!eligible(dst, stride, rows, op.w, op.h) || (stride * 2) % lineSize ||
+        x + op.w > stride || y + op.h > rows || !(videoCaps() & op.op)) return false;
+    if (op.op != CELER_VIDEO_FILL && (!esp_ptr_external_ram(src) ||
+        uintptr_t(src) % lineSize || (op.srcStride * 2) % lineSize)) return false;
+    // O driver invalida uma janela de linhas completas antes do DMA.
+    // Esvaziar a cache primeiro preserva pixels vizinhos escritos pela CPU.
+    if (op.w != stride && esp_cache_msync(dst + y * stride, op.h * stride * 2,
+                                          ESP_CACHE_MSYNC_FLAG_DIR_C2M) != ESP_OK) return false;
+    if (op.op == CELER_VIDEO_FILL)
+        return fillPpa(dst, stride, rows, x, y, op.w, op.h, op.color);
+    if (op.op != CELER_VIDEO_COPY) return false;
+    async_color_convert_request_t copy = {};
+    copy.src_buffer = src;
+    copy.src_stride = op.srcStride;
+    copy.src_height = op.srcH;
+    copy.dst_buffer = dst;
+    copy.dst_stride = stride;
+    copy.dst_height = rows;
+    copy.dst_x = x;
+    copy.dst_y = y;
+    copy.copy_width = op.w;
+    copy.copy_height = op.h;
+    copy.src_color_format = copy.dst_color_format = ESP_COLOR_FOURCC_RGB16;
+    return esp_color_convert_blocking(copyEngine, &copy, -1) == ESP_OK;
 }
 
 bool BoardDisplay::fill565(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,

@@ -28,6 +28,10 @@ class BoardDisplay : public CelerDisplayBase {
 public:
     BoardDisplay();
     static void initGraphics();
+    /** Aceleradores para o retangulo de nativeScreen. */
+    static unsigned videoCaps();
+    static bool videoTransfer(uint16_t* dst, unsigned stride, unsigned rows, unsigned x,
+                              unsigned y, const CelerVideoOp& op, const uint16_t* src);
     /** Copia linhas inteiras entre os dois buffers do painel. */
     static void preserveRows(void* dst, const void* src, unsigned rows);
     static bool fill565(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,

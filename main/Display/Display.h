@@ -83,6 +83,8 @@ inline const lgfx::IFont* CelerFont(uint8_t font) {
     }
 }
 
+struct CelerVideoOp;
+
 // Base comum dos displays por placa: shims TFT_eSPI + hooks de calibracao.
 // Placas com touch resistivo sobrescrevem setTouch/calibrateTouch.
 class CelerDisplayBase : public lgfx::LGFX_Device {
@@ -113,6 +115,11 @@ public:
     /// Writeback das linhas [y, y+h) escritas por fora do LGFX: o DMA do
     /// painel le a PSRAM, nao a cache.
     void directFbFlush(int32_t y, int32_t h) { (void)y; (void)h; }
+
+    /// Transferencias nativas opcionais. Placas sem motor usam o compositor por CPU.
+    static unsigned videoCaps() { return 0; }
+    static bool videoTransfer(uint16_t*, unsigned, unsigned, unsigned, unsigned,
+                              const CelerVideoOp&, const uint16_t*) { return false; }
 
     /// Operacoes opcionais no RGB565 do LGFX. false mantem o caminho por CPU.
     static bool fill565(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, uint32_t) {

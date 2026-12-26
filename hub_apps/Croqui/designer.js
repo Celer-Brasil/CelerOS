@@ -1,8 +1,12 @@
 // Tela modal. Ao cancelar, descarta o audio e a proposta sem tocar no historico.
-module.exports = function(items, selected, step, G, P, button, pict, done) {
+module.exports = function(items, selected, step, G, P, button, pict, done, talk) {
     var agent = require('agent'), icon = require('icons'), T = System.theme();
     var X = P.right, Y = P.bottom, x = X + 16, aqua = 0x2EB9, label = P.label;
-    var text = '', notice = '', busy = '', start = 0, audio = null, recording = false;
+    var text = '', notice = '', busy = 0, start = 0, recording = false;
+    var phases = ['Ouvindo', 'Transcrevendo', 'Desenhando'];
+    var maxWav = Math.ceil((44 + 16000 * 2 * 10) / 3) * 4; // PCM16 mono, 10 s em base64
+    var pending = false, waiting = 0, level = 0, peaks = 0, lastSound = 0;
+    var nativeStop = System.getAPILevel() >= 68;
     var plan = null, before = false, serial = 0, tick = -1;
     var voice = typeof AI !== 'undefined' && typeof AI.transcribe === 'function' && typeof Mic !== 'undefined';
     var example = items.length ? 'Adicione um banheiro de 2 x 3 m em um espaço livre.' :
@@ -16,27 +20,37 @@ module.exports = function(items, selected, step, G, P, button, pict, done) {
         if (!Net.isConnected()) return 'Conecte o S31 ao Wi-Fi.';
         return '';
     }
-    function problem(r) {
+    function problem(r, stt) {
         if (r.status === 401) return 'Confira a chave do OpenRouter.';
         if (r.status === 402) return 'Confira o saldo do OpenRouter.';
         if (r.status === 429) return 'Limite de pedidos. Tente mais tarde.';
-        return r.status ? 'OpenRouter retornou HTTP ' + r.status + '. Tente de novo.' : 'Falha de conexão. Confira o Wi-Fi.';
+        var stage = stt ? 'Transcrição' : 'Desenho';
+        return stage + (r.status ? ' (HTTP ' + r.status + '). ' : '. ') +
+            (r.detail || (r.status ? 'Tente novamente.' : 'Confira a conexão Wi-Fi.'));
     }
-    function submit(stt) {
+    // O STT e o chat compartilham uma vaga. Entrega o proximo pedido
+    // pelo laco de UI, depois que o callback anterior tiver retornado.
+    function queue() {
+        pending = true; waiting = System.millis();
+        busy = 2; show('');
+    }
+    function submit(wav) {
+        var stt = !!wav;
+        pending = false; busy = 0;
         var error = ready(), id = ++serial;
         if (error) return show(error);
-        busy = stt ? 'Transcrevendo...' : 'Desenhando...';
+        busy = stt ? 1 : 2;
         show('');
         function result(r) {
             if (id !== serial) return;
-            busy = '';
-            if (!r.ok) return show(problem(r));
+            serial++;
+            busy = 0;
+            if (!r.ok) return show(problem(r, stt));
             if (stt) {
                 var spoken = typeof r.text === 'string' ? r.text.trim() : '';
                 if (!spoken) return show('Não entendi a fala. Grave de novo.');
-                audio = null;
                 text = spoken;
-                return show('');
+                return queue();
             }
             try {
                 if (r.finishReason === 'length') return show('Resposta incompleta. Divida o pedido em etapas.');
@@ -47,23 +61,45 @@ module.exports = function(items, selected, step, G, P, button, pict, done) {
             } catch (e) { show('Proposta inválida. Revise as medidas ou simplifique o pedido.'); }
         }
         try {
-            var accepted = stt ? AI.transcribe({audio:audio, language:'pt'}, result) :
+            var accepted = stt ? AI.transcribe({audio:wav, language:'pt'}, result) :
                 AI.chat(agent.request(items, selected, text), result);
-            if (!accepted) { busy = ''; show('Serviço ocupado. Tente de novo.'); }
-        } catch (e) { busy = ''; show('Falha ao enviar. Confira a rede e o chaveiro.'); }
+            if (!accepted) {
+                // Apenas false garante que nada foi enviado ao provedor.
+                if (!stt && ((System.millis() - waiting) >>> 0) < 1800) pending = true;
+                else { busy = 0; show('Serviço ocupado. Tente de novo.'); }
+            }
+        } catch (e) { busy = 0; show('Falha ao enviar. Confira a rede e o chaveiro.'); }
     }
     function record() {
+        if (!voice) return show('Voz requer microfone e STT do sistema (API 67).');
         var error = ready();
         if (error) return show(error);
-        try { recording = Mic.start({ms:10000}); } catch (e) { recording = false; }
+        try { recording = Mic.start({ms:10000, silenceMs:900}); } catch (e) { recording = false; }
+        talk = recording;
         start = System.millis();
+        peaks = lastSound = level = 0; tick = -1;
         show(recording ? '' : 'Microfone indisponível ou ocupado.');
     }
-    function stop(discard) {
-        recording = false;
-        try { audio = Mic.stop(); } catch (e) { audio = null; }
-        if (discard) audio = null;
-        show(discard || audio ? '' : 'Sem áudio. Grave novamente.');
+    function capture(elapsed, down) {
+        var active = Mic.recording();
+        level = active ? Math.max(0, Mic.level()) : 0;
+        if (elapsed > 80 && level >= 7) peaks++;
+        if (level >= 4) lastSound = elapsed;
+        // API 67 ignora silenceMs. Nela, acompanhar o nivel entre quadros.
+        var pause = !nativeStop && peaks >= 2 && elapsed - lastSound >= 900;
+        if (!active || pause || elapsed >= 10500) {
+            if (down) return; // a soltura em Cancelar tem prioridade
+            recording = false;
+            var wav = Mic.stop();
+            if (!wav) return show('Sem áudio. Tente falar novamente.');
+            // No teto de tempo, nao envie uma gravacao sem sinal de voz.
+            if (peaks < 2 && !(nativeStop && !active && wav.length < maxWav))
+                return show('Não ouvi sua voz. Aproxime-se do microfone e tente novamente.');
+            return submit(wav);
+        }
+        if (Math.floor(elapsed / 125) !== tick) {
+            tick = Math.floor(elapsed / 125); UI.invalidate();
+        }
     }
     function edit() {
         var value = System.prompt('O que desenhar ou alterar?', text, {maxLen:256, nullOnCancel:true});
@@ -106,47 +142,50 @@ module.exports = function(items, selected, step, G, P, button, pict, done) {
                 label(size, x, 253, aqua);
                 if (m.area) label('Área ' + P.area(m.area), x, 278, T.text);
             } else wrap('Confira as exclusões antes de aplicar.', x, 256, 220, T.textDim, 3, 1);
-        } else if (recording) {
-            icon('mic', x + 16, 119, T.warn);
-            label('Fale agora', x + 44, 119, T.text, 4, 2);
-            label((elapsed / 1000).toFixed(1) + ' / 10 s', x, 165, aqua, 4, 2);
-            System.fillRoundRect(x, 198, 220, 9, 4, T.raised);
-            System.fillRoundRect(x, 198, Math.max(1, Math.round(2.2 * Mic.level())), 9, 4, aqua);
-            wrap('A gravação fica no aparelho até tocar em Transcrever.', x, 250, 220, T.textDim, 4, 1);
+        } else if (recording || busy) {
+            if (talk) phases.forEach(function(stepName, i) {
+                var y = 118 + 46 * i, color = i <= busy ? aqua : T.textDim;
+                System.fillCircle(x + 13, y, 12, i <= busy ? aqua : T.raised);
+                label(String(i + 1), x + 13, y, i <= busy ? T.onAccent : color, 5);
+                label(stepName, x + 36, y, color, 4, 2);
+            });
+            if (recording) {
+                icon('mic', x + 14, 275, T.warn);
+                label('Fale agora', x + 39, 275, T.text, 4, 2);
+                label((elapsed / 1000).toFixed(1).replace('.', ',') + ' / 10 s', x, 353, T.textDim);
+                System.fillRoundRect(x, 314, 220, 10, 4, T.raised);
+                System.fillRoundRect(x, 314, Math.max(1, Math.round(2.2 * level)), 10, 4, aqua);
+                wrap('Faça uma pausa para terminar.', x, 394, 220, T.text, 2, 1);
+            } else wrap(phases[busy] + '...', x, talk ? 278 : 120, 220, aqua, 2, 2);
+            wrap(talk ? 'O OpenRouter recebe o áudio da fala e a planta.' :
+                'O OpenRouter recebe o pedido e a planta.', x, 535, 220, T.textDim, 3, 1);
         } else {
-            wrap(notice || busy || (audio ? 'Gravação pronta.' : text ? 'Confira o pedido e as medidas antes de gerar.' :
-                voice ? 'Digite ou grave até 10 segundos em português.' : 'Voz requer STT do sistema e microfone (API 67).'),
+            wrap(notice || (text ? 'Revise o pedido e as medidas antes de gerar.' :
+                voice ? 'Digite ou toque em Falar IA para ouvir e desenhar.' : 'Voz requer STT do sistema e microfone (API 67).'),
                 x, 110, 220, notice ? T.warn : T.text, 8, 1);
-            if (!busy && !notice && !audio && e)
+            if (!notice && e)
                 wrap('Selecionado: ' + (e.name || {room:'Cômodo', lot:'Terreno', line:'Linha', dim:'Cota'}[e.kind]), x, 206, 220, aqua, 3, 1);
-            wrap(audio ? 'Transcrever envia o áudio ao OpenRouter.' : 'Gerar envia o pedido e a planta ao OpenRouter.',
+            wrap('O OpenRouter recebe o pedido e a planta.',
                 x, 265, 220, T.textDim, 3, 1);
         }
-        label(text ? 'PEDIDO' : 'EXEMPLO', 18, Y + 18, aqua);
-        wrap(text || example, 18, Y + 38, X - 36, text ? T.text : T.textDim,
+        var listening = recording || busy === 1;
+        label(listening ? 'COMANDO DE VOZ' : text ? 'PEDIDO' : 'EXEMPLO', 18, Y + 18, aqua);
+        wrap(listening ? (recording ? 'Diga o que quer desenhar ou alterar.' : 'Convertendo sua fala em texto...') : text || example, 18, Y + 38, X - 36, text ? T.text : T.textDim,
              text.length > 108 ? 4 : 2, text.length > 108 ? 1 : 2);
     }
-    return function(full) {
+    if (talk) record();
+    return function(full, touch) {
         var elapsed = (System.millis() - start) >>> 0;
-        if (recording) {
-            if (!Mic.recording() || elapsed >= 10000) stop(false);
-            else if (Math.floor(elapsed / 150) !== tick) {
-                tick = Math.floor(elapsed / 150); UI.invalidate();
-            }
-        }
         if (full) paint(elapsed);
-        if (busy) {
-            if (button('Cancelar', x, 336, 220, 54)) {
-                serial++; busy = ''; AI.cancel(); show('');
+        if (recording || busy) {
+            if (button('Cancelar', x, 460, 220, 54)) {
+                serial++;
+                if (recording) Mic.stop();
+                else if (!pending) AI.cancel();
+                return done(null);
             }
-        } else if (recording || audio) {
-            if (button('Descartar', x, 456, 220, 54)) {
-                if (recording) stop(true);
-                else { audio = null; show(''); }
-            } else if (button(recording ? 'Parar' : 'Transcrever', x, recording ? 528 : 380, 220, 54, true)) {
-                if (recording) stop(false);
-                else submit(true);
-            }
+            if (recording) capture(elapsed, touch.down);
+            else if (pending && !touch.down) submit(null);
         } else if (plan) {
             if (button(before ? 'Ver prévia' : 'Ver original', x, 332, 220, 54)) { before = !before; show(''); }
             else if (button('Revisar pedido', x, 396, 220, 54)) { plan = null; show(''); }
@@ -154,10 +193,12 @@ module.exports = function(items, selected, step, G, P, button, pict, done) {
             else if (button('Aplicar', x, 524, 220, 58, true, before)) done(plan);
         } else {
             if (pict('keyboard', text ? 'Editar texto' : 'Digitar', x, 332, 220, 54)) edit();
-            else if (pict('mic', 'Falar', x, 396, 220, 54, false, !voice)) record();
+            else if (pict('mic', 'Falar IA', x, 396, 220, 54, voice, !voice)) record();
             else if (button(text ? 'Limpar' : 'Usar exemplo', x, 460, 220, 54)) { text = text ? '' : example; show(''); }
             else if (button('Voltar', x, 524, 103, 58)) done(null);
-            else if (button('Gerar', x + 111, 524, 109, 58, !!text, !text)) submit(false);
+            else if (button('Gerar', x + 111, 524, 109, 58, !!text, !text)) {
+                talk = false; waiting = System.millis(); submit(null);
+            }
         }
     };
 };

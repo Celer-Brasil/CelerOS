@@ -4,14 +4,17 @@ O Croqui abre com uma planta de exemplo editável. Toque em **Novo** para começ
 
 ## Desenhar e editar com IA
 
-Use a API 66 ou superior para texto. Para ditar, use um firmware com o STT do sistema (API 67) e microfone. Conecte o Wi-Fi e cadastre o serviço `openrouter` em **Ajustes > Segurança > Chaveiro**. O sistema usa o token sem revelar a chave ao Croqui. O desenho manual funciona sem conexão.
+Conecte o S31 ao Wi-Fi e cadastre o serviço `openrouter` em **Ajustes > Segurança > Chaveiro**. O CelerOS usa o token sem revelar a chave ao Croqui. O desenho manual funciona sem conexão.
 
-1. Comece em **Novo** ou abra o projeto. Para modificar um objeto específico, selecione-o em **Editar**. Conclua ou cancele qualquer traço em andamento.
-2. Toque em **IA** e **Digitar**. Experimente “Desenhe um terreno de 12 por 20 m com uma sala de 4 por 5 m no centro”. **Usar exemplo** preenche o campo.
-3. Para ditar, toque em **Falar** e depois em **Parar**, ou aguarde dez segundos. **Descartar** apaga o áudio da sessão. **Transcrever** envia o áudio pelo STT do CelerOS ao OpenRouter. Revise o texto em português e use **Editar texto** para corrigir medidas.
-4. **Gerar** envia o pedido, a seleção e os objetos da planta, incluindo nomes e coordenadas em metros, ao modelo `~deepseek/deepseek-flash-latest` pelo OpenRouter. O serviço pode cobrar pelas duas chamadas. O app não grava o áudio nem os pedidos no projeto.
-5. Confira a prévia e a contagem de inclusões, alterações e exclusões. Use **Ver original** para comparar e **Ver prévia** para retornar. **Revisar pedido** permite gerar outra proposta a partir da planta original.
-6. Toque em **Aplicar** ou **Descartar**. Depois de aplicar, experimente “Amplie a sala para 6 por 5 metros” ou “Cote o recuo entre a sala e a lateral esquerda do terreno”. **Desfazer** reverte a proposta inteira. Salve o projeto quando quiser manter o resultado.
+1. Comece em **Novo** ou abra um projeto. Para modificar um objeto específico, selecione-o em **Editar**. Conclua ou cancele qualquer traço em andamento.
+2. Toque uma vez em **Falar IA**, na barra superior. Diga “Faça um lote de 15 metros de frente e 30 metros de fundo” e faça uma pausa. A gravação termina após cerca de 0,9 segundo de silêncio depois da fala, com limite de 10 segundos.
+3. Acompanhe **Ouvindo**, **Transcrevendo** e **Desenhando**. O STT do CelerOS transcreve em português e o Croqui pede o desenho automaticamente. Para escrever, use **Texto IA > Digitar** e toque em **Gerar**.
+4. Confira o pedido transcrito, as medidas e a contagem de alterações na prévia. Use **Ver original** para comparar e **Ver prévia** para voltar. Se uma medida saiu errada, use **Revisar pedido > Editar texto** e gere outra proposta.
+5. Toque em **Aplicar** para alterar a planta ou **Descartar** para mantê-la como estava. **Desfazer** reverte a proposta inteira. Salve o projeto quando quiser manter o resultado.
+
+Na voz, o OpenRouter recebe o áudio para a transcrição. Para gerar o desenho, o Croqui envia o pedido, a seleção e os objetos da planta, incluindo nomes e coordenadas em metros, ao modelo `~deepseek/deepseek-flash-latest` pelo OpenRouter. As duas chamadas podem consumir saldo. **Cancelar** durante a escuta descarta o áudio. Depois do envio, cancelar ignora o resultado. O app não salva o áudio nem os pedidos no projeto.
+
+Texto requer a API 66. Voz requer microfone e STT a partir da API 67, na qual o Croqui estima a pausa pelo nível de áudio. A API 68 oferece parada automática no sistema. Se a transcrição funcionar e o desenho retornar HTTP 400, use um firmware com a correção do cabeçalho HTTP `Host` em conexões reutilizadas.
 
 O Croqui só aceita operações de desenho válidas. Confira também se a distribuição atende ao que você pediu. Os testes de geometria não garantem que os ambientes caibam dentro do terreno ou que respeitem recuos e normas.
 

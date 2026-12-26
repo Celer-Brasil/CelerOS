@@ -424,10 +424,10 @@
         details(list[selected]);
         System.fillRoundRect(14, 13, 38, 38, 9, aqua);
         icon('ruler', 34, 32, T.onAccent);
-        label('Croqui', 64, 32, T.text, 4, 2);
+        label('Croqui', 64, 21, T.text, 4, 2);
         System.drawFastVLine(164, 17, 30, T.stroke);
         label((file || 'Sem título').slice(0, 10) +
-              (draft.length || JSON.stringify(items) !== saved ? ' *' : ''), 173, 32, T.text);
+              (draft.length || JSON.stringify(items) !== saved ? ' *' : ''), 64, 47, T.textDim);
         System.fillCircle(18, Y + 16, 4, message ? T.warn : aqua);
         label(hint(), 32, Y + 16, message ? T.warn : T.text);
     }
@@ -490,11 +490,12 @@
         UI.invalidate();
     }
     function controls() {
-        if (pict('ai', 'IA', 273, 5, 71, 54, false, false, true)) {
+        var talk = pict('mic', 'Falar IA', 175, 5, 90, 54, true, false, true);
+        if (talk || pict('keyboard', 'Texto IA', 273, 5, 71, 54, false, false, true)) {
             if (draft.length) return warn('Conclua ou cancele o traço antes de usar a IA.');
             if (typeof AI === 'undefined' || typeof Net === 'undefined' || typeof Net.hasToken !== 'function')
                 return warn('IA requer rede e chaveiro do CelerOS (API 66). Voz requer STT (API 67).');
-            designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign);
+            designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign, talk);
             UI.invalidate();
             return;
         }
@@ -529,7 +530,7 @@
     reset(example(), 'Exemplo');
     while (true) {
         var full = UI.begin(T.card), touch = UI.touch();
-        if (designer) designer(full);
+        if (designer) designer(full, touch);
         else if (pad) padScreen();
         else if (files) picker(full);
         else {

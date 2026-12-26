@@ -174,25 +174,74 @@ exports.suite = function(runApp, check) {
     check('texto, comparar, aplicar, desfazer e refazer o lote todo',
           ai.log.indexOf('Original') !== -1 && read(ai, 'IA').length === 2 &&
           ai.env.__harness.aiChats[0].indexOf('Lote com uma sala') >= 0);
-    var dictated = run(function(h, env) {
+    function speech(h, env, words) {
         online(h, env);
+        env.System.getAPILevel = function() { return 68; };
+        var start = env.Mic.start;
+        env.Mic.start = function(opts) {
+            env.options = opts;
+            return start(opts);
+        };
+        // O sistema sinaliza o fim da fala. Mic.stop ainda precisa ler o WAV.
+        env.Mic.recording = function() { return false; };
         env.AI.transcribe = function(o, cb) {
             env.language = o.language;
             env.audio = o.audio;
-            env.setTimeout(function() { cb({ok:true,text:'Um lote de doze por vinte'}); }, 0);
+            env.setTimeout(function() { cb({ok:true,text:words}); }, 0);
             return true;
         };
-        h.pushPrompt(['Lote de 12 por 20 com sala']);
-        h.tap(307, 30); h.tap(890, 421); h.tap(890, 553); h.tap(890, 408);
-        h.tap(870, 360); h.tap(950, 552); h.tap(890, 488); // descartar
-        h.tap(570, 32);
+        h.tap(218, 30);
+    }
+    var dictated = run(function(h, env) {
+        speech(h, env, 'Um lote de doze por vinte');
     });
-    check('STT em portugues, revisao antes de gerar e descarte sem alterar',
-          dictated.env.language === 'pt' && /^UklGR/.test(dictated.env.audio) &&
-          dictated.log.indexOf('Um lote de doze por vinte') >= 0 &&
+    check('um toque pede pausa nativa, transcreve em pt e gera uma previa',
+          dictated.env.options.silenceMs === 900 && dictated.env.options.ms === 10000 &&
+          !dictated.env.__harness.mic.on && dictated.env.language === 'pt' &&
+          /^UklGR/.test(dictated.env.audio) && dictated.log.indexOf('Prévia') >= 0 &&
           dictated.env.__harness.aiChats.length === 1 &&
-          dictated.env.__harness.aiChats[0].indexOf('Lote de 12 por 20 com sala') >= 0 &&
-          dictated.log.indexOf('Desenhe algo primeiro.') >= 0);
+          dictated.env.__harness.aiChats[0].indexOf('Um lote de doze por vinte') >= 0);
+    var muted = run(function(h, env) { speech(h, env, '   '); });
+    check('transcricao vazia nao aciona o agente', !muted.env.__harness.aiChats.length &&
+          muted.log.join(' ').indexOf('Não entendi') >= 0);
+    var cancelled = run(function(h, env) {
+        speech(h, env, 'Nao enviar');
+        env.Mic.recording = function() { return true; };
+        h.tap(890, 488);
+    });
+    check('cancelar a escuta libera o microfone sem transmitir',
+          !cancelled.env.__harness.mic.on && !cancelled.env.audio && !cancelled.env.__harness.aiChats.length);
+    var late = run(function(h, env) {
+        speech(h, env, 'Ignorar');
+        env.AI.transcribe = function(o, cb) {
+            env.setTimeout(function() { cb({ok:true,text:'Ignorar'}); }, 500);
+            return true;
+        };
+        env.AI.cancel = function() { env.aborted = true; };
+        env.setTimeout(function() { h.tap(890, 488); }, 300);
+    });
+    check('cancelar a transcricao ignora resultado atrasado', late.env.aborted && !late.env.__harness.aiChats.length);
+    var unavailable = run(function(h, env) {
+        speech(h, env, 'Crie uma sala');
+        var chat = env.AI.chat, tries = 0;
+        env.AI.chat = function(o, cb) { return tries++ > 0 && chat(o, cb); };
+    });
+    check('espera o slot do STT sem duplicar o chat',
+          unavailable.log.indexOf('Prévia') >= 0 && unavailable.env.__harness.aiChats.length === 1);
+    var silent = run(function(h, env) {
+        speech(h, env, 'Ignorar');
+        env.Mic.stop = function() { return new Array(426729).join('A'); };
+    });
+    check('dez segundos sem voz nao sao enviados', !silent.env.audio &&
+          silent.log.join(' ').indexOf('Não ouvi') >= 0);
+    var fallback = run(function(h, env) {
+        speech(h, env, 'Desenhe uma sala');
+        env.System.getAPILevel = function() { return 67; };
+        env.Mic.recording = function() { return true; };
+        var started = env.System.millis();
+        env.Mic.level = function() { return env.System.millis() - started < 600 ? 20 : 0; };
+    });
+    check('API 67 encerra por nivel de audio', fallback.log.indexOf('Prévia') >= 0);
     var offline = run(function(h, env) {
         env.AI.transcribe = undefined;
         env.Net.hasToken = function() { return false; };

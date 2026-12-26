@@ -6,6 +6,9 @@
 // BT/mic/audio/PSRAM abre e explica, nao some). ES5 puro (Duktape), canvas
 // virtual 240x320 com margens seguras do painel.
 
+// O escopo local permite ao jsmin encurtar os nomes das telas sem
+// atingir globais do runtime. Mantem o pacote com deps abaixo de 64 KB.
+(function () {
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.icons");
@@ -329,18 +332,6 @@ function panel(label, pkg, sub) {
     return A.form.action(label, function () { System.launchApp(pkg); }, { sub: sub });
 }
 
-function scrServices() {
-    UI.invalidate();
-    A.form.run("Serviços", function () {
-        var rows = [];
-        if (hasCorePanel) rows.push(panel("Núcleo", "celeros.nucleo", "Relógio e atualizações"));
-        if (hasAgentPanel) rows.push(panel("Celer Agent", "celeros.agent", "Gerenciamento de frota"));
-        if (hasWebPanel) rows.push(panel("Servidor web", "celeros.webserver", "Acesso a arquivos e firmware"));
-        return rows;
-    });
-    return A.BACK;
-}
-
 // ---- menu principal --------------------------------------------------------
 
 function buildMenu() {
@@ -376,11 +367,9 @@ function buildMenu() {
         a.push({ label: "Sensores", icon: "heart", a: "sensors" });
     if (watchSupported()) a.push({ label: "Relógio", icon: "clock", a: "watch" });
     a.push({ label: "Atualização", icon: "search", a: "update" });
-    a.push({ label: "Sobre", icon: "info", right: "v" + System.getOSVersion(), a: "about" });
+    a.push({ label: "Sistema", icon: "info", right: hasCorePanel || hasAgentPanel || hasWebPanel ? "Serviços e versão" : "v" + System.getOSVersion(), a: "about" });
     if (notifSupported())
         a.push({ label: "Notificações", icon: "alert", right: String(notifList().length), a: "notif" });
-    if (hasCorePanel || hasAgentPanel || hasWebPanel)
-        a.push({ label: "Serviços", icon: "gear", a: "services" });
     return a;
 }
 
@@ -1109,10 +1098,16 @@ function doCheck() {
 
 function scrAbout(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Sobre", function () {
+    A.form.run("Sistema", function () {
         var i = info();
         var sdTot = FS.getTotalSpace("/sd");
         var a = [];
+        if (hasCorePanel || hasAgentPanel || hasWebPanel) {
+            a.push(A.form.secao("Serviços"));
+            if (hasCorePanel) a.push(panel("Núcleo", "celeros.nucleo", "Relógio e atualizações"));
+            if (hasAgentPanel) a.push(panel("Celer Agent", "celeros.agent", "Gerenciamento de frota"));
+            if (hasWebPanel) a.push(panel("Servidor web", "celeros.webserver", "Acesso a arquivos e firmware"));
+        }
         a.push(A.form.secao("Aparelho"));
         a.push(A.form.info("Versão", "v" + System.getOSVersion()));
         a.push(A.form.info("API", System.getAPILevel()));
@@ -1598,7 +1593,6 @@ var liberado = pinSt0 === 1 ? gatePin() : (pinSt0 === 2 ? gateCorrupt() : true);
 if (liberado) A.run({
     menu: scrMenu,
     wifi: scrWifi,
-    services: scrServices,
     apps: scrApps,
     appdetail: scrAppDetail,
     time: scrTime,
@@ -1615,3 +1609,4 @@ if (liberado) A.run({
     about: scrAbout,
     notif: scrNotif
 }, "menu");
+}());

@@ -314,7 +314,7 @@ function makeEnv() {
             files[p] = { data: String(c) };
             return true;
         },
-        readFile: function(p, maxLen) {
+        readFile: function(p, maxLen, offset) {
             p = String(p);
             if (!fsPathAllowed(p)) fsDeny(p);
             p = norm(p);
@@ -323,7 +323,8 @@ function makeEnv() {
             var d = e.data;
             var cap = typeof maxLen === 'number' ? maxLen : 16384;
             if (cap > 65536) cap = 65536;   // firmware: teto de 64KB (JsFs.cpp)
-            return d.substring(0, cap);
+            var start = typeof offset === 'number' ? offset >>> 0 : 0;
+            return d.substring(start, start + cap);
         },
         writeFile: function(p, c) {
             p = String(p);
@@ -5099,6 +5100,9 @@ function holdFrames(x, y, n) {
     check('roda sem erro', err === null, err || '');
     var j = joinLog(env.__harness.log);
     check('bytes atravessam sem truncar no NUL', j.indexOf('5:1,2,255') >= 0, j);
+    check('FS.readFile le do offset em bytes', env.FS.readFile('/local/bin.dat', 2, 1) === '\x00\x02');
+    check('FS.readFile limita o ultimo trecho e aceita EOF',
+          env.FS.readFile('/local/bin.dat', 512, 4) === '\xff' && env.FS.readFile('/local/bin.dat', 2, 5) === '');
 })();
 
 (function() {

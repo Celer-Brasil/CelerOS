@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 64
+### Nível de API: 65
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -1744,7 +1744,9 @@ Máximo de **8 sprites com PSRAM, 1 sem PSRAM** (API 29 dobrou o pool;
 `System.spriteSlots()` informa o limite da placa — o degradê silencioso para
 8-bit do sprite gigante continua valendo).
 
-### 16.4 FS binário (`FS.readFile(caminho[, max])` / `FS.writeFile(caminho, dados)`)
+### 16.4 FS binário (`FS.readFile(caminho[, max[, offset]])` / `FS.writeFile(caminho, dados)`)
+
+Na API 65, o terceiro argumento opcional indica o deslocamento em bytes desde o início do arquivo. `FS.readFile(caminho, 4096, 8192)` pula os primeiros 8192 bytes e lê até 4096 bytes. No fim do arquivo ou depois dele, retorna uma string vazia. Firmwares anteriores ignoram o deslocamento. Confira `System.getAPILevel()` antes de ler em blocos.
 
 Leitura e escrita de **bytes** — cada byte do arquivo vira um caractere
 (0–255) da string. O `readTextFile` truncava no primeiro `\0`; estes não.

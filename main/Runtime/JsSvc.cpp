@@ -141,7 +141,7 @@ void install(duk_context* thr, const char* appPkg, uint32_t perms, const char* a
         duk_push_object(thr);
         static const JSBindings::JsFn kSvcFs[] = {
             {"readTextFile", JSBindings::js_readTextFile, 1},
-            {"readFile", JSBindings::js_readFile, 2},
+            {"readFile", JSBindings::js_readFile, 3},
             {"writeTextFile", JSBindings::js_writeTextFile, 2},
             {"writeFile", JSBindings::js_writeFile, 2},
             {"appendTextFile", JSBindings::js_appendTextFile, 2},

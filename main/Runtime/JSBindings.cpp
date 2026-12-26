@@ -1979,7 +1979,7 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     duk_push_object(ctx); // FS
     static const JsFn kFns18[] = {
         {"readTextFile", js_readTextFile, 1},
-        {"readFile", js_readFile, 2},
+        {"readFile", js_readFile, 3},
         {"writeTextFile", js_writeTextFile, 2},
         {"writeFile", js_writeFile, 2},
         {"appendTextFile", js_appendTextFile, 2},

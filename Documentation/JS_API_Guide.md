@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 64
+### API Level: 65
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance
@@ -1415,7 +1415,9 @@ Up to **8 sprites with PSRAM, 1 without** (API 29 doubled the pool;
 `System.spriteSlots()` reports the board's limit — the silent 8-bit fallback
 for huge sprites still applies).
 
-### 16.4 Binary FS (`FS.readFile(path[, max])` / `FS.writeFile(path, data)`)
+### 16.4 Binary FS (`FS.readFile(path[, max[, offset]])` / `FS.writeFile(path, data)`)
+
+With API 65, the optional third argument is a byte offset from the start of the file. `FS.readFile(path, 4096, 8192)` skips the first 8192 bytes and reads up to 4096 bytes. At or beyond the end of the file it returns an empty string. Earlier firmware ignores the offset, so check `System.getAPILevel()` before reading in blocks.
 
 Byte-level read and write — each file byte becomes one character (0–255) of
 the string. `readTextFile` truncated at the first `\0`; these do not.

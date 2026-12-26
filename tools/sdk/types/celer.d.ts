@@ -1,7 +1,7 @@
 // celer.d.ts — tipos da API JS do CelerOS para o editor (IntelliSense).
 // ARTEFATO GERADO por `node tools/sdk/celer.js types` (manifest do firmware
 // + guia pt-BR). Nao editar a mao; o `celer.js check` acusa drift.
-// API level 64 — 416 funcoes.
+// API level 65 — 416 funcoes.
 
 interface CelerTheme {
     bg: number; card: number; raised: number; stroke: number;
@@ -606,7 +606,7 @@ declare const FS: {
     /** @permission "fs" */
     readTextFile(path: string): string | null;
     /** @permission "fs" */
-    readFile(caminho: string, max?: number): string | null;
+    readFile(caminho: string, max?: number, offset?: number): string | null;
     /** apaga qualquer arquivo existente e escreve a totalidade de content no disco. */
     /** @permission "fs" */
     writeTextFile(path: string, content: string): any;

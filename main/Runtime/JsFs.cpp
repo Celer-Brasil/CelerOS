@@ -261,15 +261,18 @@ duk_ret_t JSBindings::js_readFile(duk_context *ctx) {
         maxLen = duk_require_uint(ctx, 1);
         if (maxLen > 64 * 1024) maxLen = 64 * 1024;
     }
+    // API 65: leitura em blocos sem manter o arquivo inteiro no heap.
+    const uint32_t offset = duk_is_number(ctx, 2) ? duk_require_uint(ctx, 2) : 0;
 
     if (!inService()) present();  // leitura de ate 64KB no SD: quadro antes
     else esp_task_wdt_reset();   // svchost: present() reentraria o pump do app
     FILE* f = fopen(path, "rb");
     if (f == nullptr) { duk_push_null(ctx); return 1; }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    long sz = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
     if (sz < 0) { fclose(f); duk_push_null(ctx); return 1; }
+    if (offset >= (uint32_t)sz) { fclose(f); duk_push_literal(ctx, ""); return 1; }
+    if (fseek(f, (long)offset, SEEK_SET) != 0) { fclose(f); duk_push_null(ctx); return 1; }
+    sz -= (long)offset;
     if ((size_t)sz > maxLen) sz = maxLen;
 
     char* buf = (char*)malloc(sz > 0 ? sz : 1);

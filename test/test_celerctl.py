@@ -639,7 +639,17 @@ def run_cli(argv, link):
     return out.getvalue(), err.getvalue(), code
 
 
-class TestSwipe(unittest.TestCase):
+class TestGestos(unittest.TestCase):
+    def test_separa_gestos_sem_separar_dedos(self):
+        for argv in (["tap", "80", "90", "120"], ["mtap", "80", "90", "20", "30", "120"]):
+            link = Mock()
+            with self.subTest(argv=argv), patch.object(C.time, "sleep"):
+                _, err, code = run_cli(argv, link)
+                self.assertEqual(code, 0, err)
+                samples, = link.touch.call_args.args
+                self.assertGreater(samples[0][3], 0)
+                self.assertEqual([s[3] for s in samples[1:]], [120] if argv[0] == "tap" else [0, 120, 0])
+
     def test_chega_ao_destino_antes_de_soltar(self):
         link = Mock()
         with patch.object(C.time, "sleep"):
@@ -647,10 +657,11 @@ class TestSwipe(unittest.TestCase):
                 ["swipe", "146", "398", "546", "380", "670", "--finger", "2"], link)
         self.assertEqual(code, 0, err)
         samples, = link.touch.call_args.args
-        self.assertEqual(samples[0], (True, 146, 398, 0, 2))
+        self.assertGreater(samples[0][3], 0)
+        self.assertEqual(samples[0][:3], (True, 146, 398))
         self.assertEqual(samples[-2][:3], (True, 546, 380))
         self.assertTrue(all(down and finger == 2 for down, _, _, _, finger in samples[:-1]))
-        self.assertEqual(sum(s[3] for s in samples[:-1]), 670)
+        self.assertEqual(sum(s[3] for s in samples[1:-1]), 670)
         self.assertEqual(samples[-1], (False, 0, 0, 20, 2))
 
 

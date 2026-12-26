@@ -3931,6 +3931,12 @@ def cmd_screencap(args):
     print(f"{args.out}: {w}x{h} md5 {md5[:10]}")
 
 
+# O injetor drena amostras com atraso zero na mesma leitura. Se o gesto
+# anterior ainda estiver na fila, deixar a UI observar a soltura dele antes
+# de iniciar o proximo. Dedos do mesmo mtap continuam simultaneos.
+_GESTURE_GAP_MS = 8
+
+
 def cmd_tap(args):
     link = open_link(args)
     try:
@@ -3947,7 +3953,7 @@ def cmd_tap(args):
                 w, h, _ = link.screenshot()
             x, y = _v2phys(args.x, args.y, w, h)
             print(f"tap virtual ({args.x},{args.y}) -> vidro ({x},{y}) [{w}x{h}]")
-        link.touch([(True, x, y, 0, args.finger), (False, 0, 0, args.hold, args.finger)])
+        link.touch([(True, x, y, _GESTURE_GAP_MS, args.finger), (False, 0, 0, args.hold, args.finger)])
     finally:
         link.close()
     # deixa o gesto completar no dispositivo antes de um screencap seguinte
@@ -3967,7 +3973,7 @@ def cmd_tap(args):
 def cmd_swipe(args):
     steps = 8
     duration = max(steps, args.duration)
-    samples = [(True, args.x0, args.y0, 0, args.finger)]
+    samples = [(True, args.x0, args.y0, _GESTURE_GAP_MS, args.finger)]
     for i in range(1, steps + 1):
         # O ultimo ponto tem que chegar ainda pressionado. Distribuir o
         # resto pelos intervalos para preservar a duracao do movimento.
@@ -4003,7 +4009,7 @@ def cmd_mtap(args):
             p1 = _v2phys(args.x1, args.y1, w, h)
             print(f"mtap virtual {p0} {p1} -> vidro [{w}x{h}]")
         samples = [
-            (True, p0[0], p0[1], 0, 0),
+            (True, p0[0], p0[1], _GESTURE_GAP_MS, 0),
             (True, p1[0], p1[1], 0, 1),
             (False, 0, 0, args.hold, 0),
             (False, 0, 0, 0, 1),

@@ -161,7 +161,7 @@ module.exports = function (check) {
         var label = ui.text, end = ui.end;
         ui.text = function (s, x, y) {
             if (!frame) menu[s] = [x, y];
-            if (s === 'Bloqueio') opened = true;
+            if (frame > 2 && s === 'Tokens de serviços e IA') opened = true;
             return label.apply(this, arguments);
         };
         ui.end = function () {

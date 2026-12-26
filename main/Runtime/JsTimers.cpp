@@ -1,5 +1,6 @@
 #include "JSBindings.h"
 #include "JsInternal.h"
+#include "TimerDeadline.h"
 #include <Arduino.h>
 #include "esp_task_wdt.h"
 
@@ -42,6 +43,7 @@ static_assert(kTimerSlots <= 8, "timer mask capacity");
 struct TimerHost {
     TimerSlot slots[kTimerSlots];
     uint8_t active = 0;  // um bit por slot ocupado
+    uint8_t served = 0;  // slots dos servicos ja atendidos na rodada
     bool inTick = false;   // callback chamou present(): adia o proximo disparo
     int nextId = 0;
     // svchost (API 42): identidade do DONO do slot durante o dispatch e o
@@ -66,9 +68,39 @@ int s_svcDepth = 0;
 void timerHostReset(TimerHost& h) {
     for (auto& t : h.slots) t = TimerSlot{};
     h.active = 0;
+    h.served = 0;
     h.nextId = 0;
     h.inTick = false;
     // As referencias vivem no heap stash: morrem com o heap.
+}
+
+// Um callback por dono antes de repetir. Entre donos na mesma condicao,
+// ganha o prazo mais atrasado. A rodada sobrevive ao fim da fatia de 8 ms.
+// Apenas bits entre giros: nenhuma referencia a uma thread ja encerrada.
+int nextServiceTimer(TimerHost& h, uint8_t pending, uint32_t now) {
+    int best = -1;
+    int32_t oldest = -1;
+    bool bestServed = true;
+    // Visita so os bits ativos, do menor para o maior. ctz nunca recebe 0.
+    for (unsigned bits = pending; bits; bits &= bits - 1) {
+        const int i = __builtin_ctz(bits);
+        const int32_t late = (int32_t)(now - h.slots[i].nextFire);
+        if (late < 0) continue;
+        const bool served = h.served & (1u << i);
+        if ((!served && bestServed) || (served == bestServed && late > oldest)) {
+            best = i;
+            oldest = late;
+            bestServed = served;
+        }
+    }
+    if (best < 0) return -1;
+    if (bestServed) h.served = 0;
+    for (unsigned bits = h.active; bits; bits &= bits - 1) {
+        const int i = __builtin_ctz(bits);
+        if (h.slots[i].ctx == h.slots[best].ctx)
+            h.served |= 1u << i;
+    }
+    return best;
 }
 
 // Ajusta a base do array "_tmr" no heap stash (cria se 1a vez). Pilha: +1
@@ -101,13 +133,23 @@ void setHost(TimerHost* h) { s_cur = h; }
 
 // Chamado pelo present() (host do app) e pelo dispatch do svchost (host dos
 // servicos). Pode lancar (erro do callback propagando).
-void JSBindings::timersTick(duk_context* ctx) {
+void JSBindings::timersTick(duk_context* ctx, uint32_t startMs, uint32_t budgetMs) {
     TimerHost& h = *s_cur;
     if (ctx == nullptr || h.active == 0 || h.inTick) return;
     uint32_t now = millis();
-    for (int i = 0; i < kTimerSlots; i++) {
+    uint8_t pending = h.active;
+    for (int step = 0; step < kTimerSlots; ++step) {
+        int i = step;  // foreground preserva a ordem de registro por slot
+        if (budgetMs) {
+            if (now - startMs >= budgetMs) return;
+            pending &= h.active;
+            if (!pending) return;
+            i = nextServiceTimer(h, pending, now);
+            if (i < 0) return;
+            pending &= ~(1u << i);
+        }
         TimerSlot& t = h.slots[i];
-        if (!(h.active & (1u << i)) || (int32_t)(now - t.nextFire) < 0) continue;
+        if (!budgetMs && (!(h.active & (1u << i)) || (int32_t)(now - t.nextFire) < 0)) continue;
         duk_context* tctx = t.ctx != nullptr ? t.ctx : ctx;
 
         // Agenda ANTES de disparar: um interval que demora mais que o
@@ -135,7 +177,6 @@ void JSBindings::timersTick(duk_context* ctx) {
         esp_task_wdt_reset();  // callback pode desenhar bastante
         duk_int_t rc = duk_pcall(tctx, 0);
         h.inTick = false;
-        if (h.slotEnd != nullptr) h.slotEnd(tctx);
         if (rc != DUK_EXEC_SUCCESS) {
             if (h.slotCrash != nullptr) {
                 // svchost: o erro e CONSUMIDO aqui (sem frame protegido no
@@ -144,6 +185,7 @@ void JSBindings::timersTick(duk_context* ctx) {
                 // pilha do erro: svcSlotCrash copia a string e faz o pop dele
                 // proprio — um pop extra aqui descia ABAIXO da base da thread.
                 h.slotCrash(tctx, duk_safe_to_string(tctx, -1));
+                now = millis();
                 continue;
             }
             duk_throw(tctx);  // erro do callback vira erro do app (nao retorna)
@@ -152,6 +194,9 @@ void JSBindings::timersTick(duk_context* ctx) {
         // stack a cada disparo: no svchost com setInterval de 20 ms sao ~50
         // slots/s ate o fatal "cannot push beyond allocated stack" (~11 s).
         duk_pop(tctx);
+        // Service.stop() pode remover a ultima raiz da thread em slotEnd.
+        // O hook de erro tambem encerra o dispatch e consome a propria pilha.
+        if (h.slotEnd != nullptr) h.slotEnd(tctx);
         now = millis();
     }
 }
@@ -192,6 +237,7 @@ static duk_ret_t timerStart(duk_context *ctx, bool repeat) {
             if ((h.active & (1u << i)) && h.slots[i].id == h.nextId) inUse = true;
         }
     } while (inUse);
+    h.served &= ~(1u << slot);  // nao herda a prioridade do dono anterior
     h.active |= 1u << slot;
     t.id = h.nextId;
     duk_push_int(ctx, t.id);  // >= 1 (0 = falha: sem slot)
@@ -237,6 +283,11 @@ void JSBindings::timersResetAll() {
     timerHostReset(s_appHost);
     s_svcDepth = 0;  // nenhum dispatch de servico atravessa o init
     JSBindingsTimers::setHost(&s_appHost);
+}
+
+int JSBindings::timersSvcDelayMs(int limit) {
+    if (!s_svcHost.active) return limit;
+    return celer::timerDelayMs(s_svcHost.slots, s_svcHost.active, millis(), limit);
 }
 
 // Host do svchost (API 42): zera slots e troca o corrente durante o dispatch

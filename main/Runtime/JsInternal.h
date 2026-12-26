@@ -10,7 +10,9 @@
 #include "../Utils/JsThrow.h"
 #include "../Display/Layout.h"
 #include "../Launcher/LauncherUI.h"
+#if CONFIG_CELEROS_UI
 #include "../Display/FrameSprite.h"
+#endif
 #include "../Kernel/Core/CelerKernel.h"
 #include "../WebManager/WebManager.h"
 #include "../FileSystem/FileSystem.h"
@@ -27,11 +29,13 @@ extern bool s_nativeCanvas;
 // opaco. Definido no JsGfx.cpp (dominio grafico) e zerado no init() de cada
 // app; sem vidro o JSBindings.cpp define o mesmo simbolo.
 extern uint8_t s_alpha;
+#if CONFIG_CELEROS_UI
 extern FrameSprite* s_frame;
 // Pedido de push do quadro INTEIRO: o vidro foi sujado por fora do quadro
 // (teclado do prompt). Desenho normal no quadro dispensa: a caixa suja do
 // FrameSprite ja diz o que mudou.
 extern bool s_frameDirty;
+#endif
 
 // Capabilities do app corrente (F4) e packageName (FS.appData). Os guards
 // vivem no init da fachada; js_appData (JsFs.cpp) le s_appPkg.

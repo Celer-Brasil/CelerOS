@@ -301,9 +301,11 @@ int HttpClient::eventHandler(esp_http_client_event_t* event) {
                     // sonda real: o TLSF pode recusar um bloco pouco maior que
                     // o pedido mesmo com o "maior bloco livre" acima dele
                     auto fits = [](size_t n) {
-                        void* p = malloc(n + 1);
+                        // volatile: sem ele o GCC elimina o par malloc/free
+                        void* volatile p = malloc(n + 1);
+                        const bool ok = p != nullptr;
                         free(p);
-                        return p != nullptr;
+                        return ok;
                     };
                     if (!fits(want)) want = need;
                     if (!fits(want)) {

@@ -188,7 +188,11 @@ duk_ret_t JSBindings::js_present(duk_context *ctx) {
 }
 
 duk_ret_t JSBindings::js_isBuffered(duk_context *ctx) {
+#if CONFIG_CELEROS_UI
     duk_push_boolean(ctx, s_frame != nullptr ? 1 : 0);
+#else
+    duk_push_false(ctx);
+#endif
     return 1;
 }
 

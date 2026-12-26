@@ -1,5 +1,6 @@
 #include "LauncherUI.h"
 #include <algorithm>
+#include <atomic>
 #include <new>
 #include "../Utils/AppPerms.h"  // parsePermissions/PERM_* (testavel no host)
 #include "../Utils/AppManifest.h"  // api/main/version do app.json (API 56)
@@ -27,7 +28,7 @@ CelerDisplay *LauncherUI::tftInstance = nullptr;
 std::vector<LauncherUI::AppEntry> LauncherUI::apps;
 int LauncherUI::appCount = 0;
 bool LauncherUI::needsRescan = true;
-bool LauncherUI::svcDirty = true;  // svchost redescobre no 1o giro
+bool LauncherUI::svcDirty = true;  // consumido no init do svchost e apos rescans
 
 
 void LauncherUI::requestRescan() {
@@ -37,7 +38,7 @@ void LauncherUI::requestRescan() {
 namespace {
 portMUX_TYPE s_launchMux = portMUX_INITIALIZER_UNLOCKED;
 std::string s_launchReq;   // protegido por s_launchMux
-volatile bool s_launchPending = false;
+std::atomic_bool s_launchPending{false};
 }  // namespace
 
 void LauncherUI::requestLaunch(const std::string& pathOrName) {
@@ -52,9 +53,11 @@ bool LauncherUI::takeLaunchRequest(std::string& out) {
     if (!s_launchPending) return false;
     std::string got;
     portENTER_CRITICAL(&s_launchMux);
+    const bool pending = s_launchPending;
     got.swap(s_launchReq);
     s_launchPending = false;
     portEXIT_CRITICAL(&s_launchMux);
+    if (!pending) return false;
     out.swap(got);
     return true;
 }
@@ -178,10 +181,16 @@ bool LauncherUI::launchHome() {
     // volta automatica para a casa: o pedido tem uma vaga so e a casa o
     // sobrescrevia — no cao/watch o `run` abria a casa de novo
     if (s_launchPending) return true;
-    const std::string who = homeTarget();
+    std::string who = homeTarget();
     if (who.empty()) return false;
     if (findEntry(who) < 0) return false;  // app sumiu: fica no launcher
-    requestLaunch(who);
+    // Um pedido explicito pode ter chegado durante a leitura da flash.
+    portENTER_CRITICAL(&s_launchMux);
+    if (!s_launchPending) {
+        s_launchReq.swap(who);
+        s_launchPending = true;
+    }
+    portEXIT_CRITICAL(&s_launchMux);
     return true;
 }
 
@@ -246,12 +255,13 @@ void LauncherUI::scanLocalApps() {
 
         for (int i = 0; i < count && appCount < 50; i++) {
 #if CONFIG_CELEROS_UI
+            std::string icon;
             if (tftInstance) {
                 tftInstance->fillRect(UI::sx(20), UI::sy(200), (i * UI::sx(200)) / count, UI::sy(10), THEME_ACCENT);
             }
 #endif
 
-            std::string name, pkg, icon;
+            std::string name, pkg;
             bool isFolder = false, system = false, topbar = false;
             int order = 100;
             uint32_t appEntryPerms = 0xFFFFFFFFu;  // .js avulso: sem app.json = tudo
@@ -259,6 +269,7 @@ void LauncherUI::scanLocalApps() {
             std::string appVersion;                // App.info().version
             int appApi = 0;                        // App.info().api (0 = nao declara)
             bool appApiInvalid = false;            // "api" presente e ilegivel
+            bool mayHaveService = false;
 
             if (entries[i].isDir) {
                 std::string appJsonPath = entries[i].path;
@@ -267,7 +278,11 @@ void LauncherUI::scanLocalApps() {
 
                 if (!FileSystem::exists(appJsonPath.c_str())) continue;
 
-                std::string jsonContent = FileSystem::readTextFile(appJsonPath.c_str());
+                std::string jsonContent = FileSystem::readManifest(appJsonPath.c_str());
+#if CONFIG_CELEROS_APP_SERVICES
+                // So um filtro. A descoberta ainda valida o nome e as permissoes.
+                mayHaveService = jsonContent.find("\"service\"") != std::string::npos;
+#endif
                 appEntryPerms = celer::parsePermissions(jsonContent);
                 // Contrato do runtime (API 56): o hub/lint ja validam, mas o
                 // device precisa ler o MESMO manifesto para nao aceitar um
@@ -297,13 +312,14 @@ void LauncherUI::scanLocalApps() {
                         pkg.clear();
                     }
                 }
-                icon   = FileSystem::parseJsonValue(jsonContent, "icon");
                 system = (FileSystem::parseJsonValue(jsonContent, "system") == "true");
-                topbar = (FileSystem::parseJsonValue(jsonContent, "topbar") == "true");
                 order  = atoi(FileSystem::parseJsonValue(jsonContent, "order").c_str());
                 if (order <= 0) order = 100;
                 isFolder = true;
 
+#if CONFIG_CELEROS_UI
+                topbar = (FileSystem::parseJsonValue(jsonContent, "topbar") == "true");
+                icon = FileSystem::parseJsonValue(jsonContent, "icon");
                 // icone do pacote na pasta do app tem preferencia: cada app
                 // carrega a propria arte onde for instalado (icon.png; o
                 // .bin v1/v2 segue como legado)
@@ -311,6 +327,7 @@ void LauncherUI::scanLocalApps() {
                 std::string pkgIcon = pkgDir + "icon.png";
                 if (!FileSystem::exists(pkgIcon.c_str())) pkgIcon = pkgDir + "icon.bin";
                 if (FileSystem::exists(pkgIcon.c_str())) icon = pkgIcon;
+#endif
             } else {
                 std::string fname = entries[i].name;
                 if (!kstr::endsWith(fname, ".js")) continue;
@@ -328,24 +345,22 @@ void LauncherUI::scanLocalApps() {
             }
             if (duplicate) continue;
 
+            AppEntry e;
+#if CONFIG_CELEROS_UI
             // tela pequena: icone reduzido fica pronto no cache em flash
             // (o scan do boot roda com o heap cheio, antes do WiFi)
-#if CONFIG_CELEROS_UI
             Icon::prewarm(icon.c_str());
-#else
-            (void)icon;
+            e.icon = std::move(icon);
 #endif
-
-            AppEntry e;
             e.path = entries[i].path;
             e.name = name;
             e.pkg = pkg;
-            e.icon = icon;
             e.perms = appEntryPerms;
             e.order = order;
             e.isFolder = isFolder;
             e.isSystem = system;
             e.topbar = topbar;
+            e.mayHaveService = mayHaveService;
             e.mainFile = appMain;
             e.api = appApi;
             e.apiInvalid = appApiInvalid;
@@ -483,10 +498,13 @@ void LauncherUI::gcSharedModules() {
 int LauncherUI::appEntryCount() { return appCount; }
 const std::string& LauncherUI::appEntryPath(int i) { return apps[i].path; }
 const std::string& LauncherUI::appEntryName(int i) { return apps[i].name; }
+#if CONFIG_CELEROS_UI
 const std::string& LauncherUI::appEntryIcon(int i) { return apps[i].icon; }
+#endif
 bool LauncherUI::appEntryIsSystem(int i) { return apps[i].isSystem; }
 bool LauncherUI::appEntryTopbar(int i) { return apps[i].topbar; }
 bool LauncherUI::appEntryIsFolder(int i) { return apps[i].isFolder; }
+bool LauncherUI::appEntryMayHaveService(int i) { return apps[i].mayHaveService; }
 uint32_t LauncherUI::appEntryPerms(int i) { return apps[i].perms; }
 const std::string& LauncherUI::appEntryPkg(int i) { return apps[i].pkg; }
 // Bits que o consentimento conhece (PERM_ALL do app.json sem o campo vira
@@ -521,7 +539,7 @@ void LauncherUI::grantEntry(int i) {
     // versao anterior — o `grant` de um app reinstalado concedia as
     // permissoes velhas e o novo parava no dialogo (sem toque no cao)
     if (apps[i].isFolder) {
-        const std::string json = FileSystem::readTextFile((apps[i].path + "/app.json").c_str());
+        const std::string json = FileSystem::readManifest((apps[i].path + "/app.json").c_str());
         if (!json.empty()) apps[i].perms = celer::parsePermissions(json);
     }
     AppGrants::grant(grantId(apps[i].pkg, apps[i].path), apps[i].path, apps[i].perms & kKnownPerms);
@@ -632,8 +650,12 @@ void LauncherUI::runApp(CelerDisplay* tft, const std::string& path, bool isFolde
                         const std::string& appPkg, uint32_t perms,
                         const std::string& entryMain, int appApi,
                         const std::string& appVersion) {
+#if CONFIG_CELEROS_UI
     tft->fillScreen(TFT_BLACK);
     tft->setTextDatum(TL_DATUM);
+#else
+    (void)tft;
+#endif
 
     std::string filePath, title;
     resolveApp(path, isFolder, entryMain, filePath, title);

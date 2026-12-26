@@ -9,6 +9,8 @@
 class CelerKernel {
 public:
     static void init(CelerDisplay *tft);
+    /// Fonte enxuto para o compilador JS. O chamador libera com free().
+    static char* loadSource(const char* path, size_t& len, bool& oom, size_t expected = 0);
     // appApi/appVersion vem do app.json (celer::AppManifest): o runtime
     // recusa o app ANTES de criar o heap se appApi > CELEROS_API_LEVEL e
     // expoe os dois em App.info(). Defaults mantem os chamadores legados.
@@ -42,13 +44,12 @@ public:
     // cortesia do interrupt do executor (loop JS puro sem ceder -> erro em
     // vez de TWDT/reboot)
     static void noteAppYield();
-    // Janela do interrupt em ms (default 1000 p/ apps; os servicos rodem com
-    // 250 — AppServices troca no dispatch e restaura depois)
-    static void setExecSliceMs(uint32_t ms);
 
     // Alocador do heap Duktape (reservas por placa: PSRAM-first / DRAM com
     // reserve 24KB + transbordo IRAM na CYD). Publicos para o svchost criar
     // o SEGUNDO heap com as mesmas regras (AppServices).
+    // udata do duk_create_heap para heap de fundo (svchost): blocos na PSRAM
+    static void* const kBackgroundHeap;
     static void* heapAlloc(void* udata, duk_size_t size);
     static void* heapRealloc(void* udata, void* ptr, duk_size_t size);
     static void heapFree(void* udata, void* ptr);

@@ -14,6 +14,7 @@ namespace ScreenCapture {
 namespace {
 TaskHandle_t s_uiTask = nullptr;
 SemaphoreHandle_t s_reqLock = nullptr;  // um pedinte por vez (sessao inteira)
+SemaphoreHandle_t s_request = nullptr;  // pedinte -> UI em espera
 SemaphoreHandle_t s_done = nullptr;     // UI -> pedinte: bloco lido
 
 // Ciclo de vida do pedido (estado escrito/lido sob s_reqMux — SMP: os
@@ -43,10 +44,12 @@ void init() {
     s_uiTask = xTaskGetCurrentTaskHandle();
     if (s_reqLock == nullptr) s_reqLock = xSemaphoreCreateMutex();
     if (s_done == nullptr) s_done = xSemaphoreCreateBinary();
+    if (s_request == nullptr) s_request = xSemaphoreCreateBinary();
 }
 
 int readRows(uint16_t y, uint16_t n, uint16_t* dst, uint32_t timeoutMs) {
     if (s_uiTask == nullptr || xTaskGetCurrentTaskHandle() == s_uiTask) return readDirect(y, n, dst);
+    if (!s_reqLock || !s_done) return 0;
     if (xSemaphoreTake(s_reqLock, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) return 0;
     xSemaphoreTake(s_done, 0);  // descarta sinal velho (pedido anterior que expirou)
     portENTER_CRITICAL(&s_reqMux);
@@ -56,6 +59,7 @@ int readRows(uint16_t y, uint16_t n, uint16_t* dst, uint32_t timeoutMs) {
     s_got = 0;
     s_reqState = kQueued;
     portEXIT_CRITICAL(&s_reqMux);
+    if (s_request) xSemaphoreGive(s_request);
     int got = 0;
     if (xSemaphoreTake(s_done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE) {
         got = s_got;
@@ -105,13 +109,20 @@ void service() {
 }
 
 void serviceDelay(uint32_t ms) {
+    if (xTaskGetCurrentTaskHandle() != s_uiTask) {
+        delay(ms);
+        return;
+    }
     const uint32_t t0 = millis();
     for (;;) {
         service();
         uint32_t el = millis() - t0;
         if (el >= ms) break;
         uint32_t slice = ms - el;
-        delay(slice > 10 ? 10 : slice);  // sem pedido: so dorme em fatias
+        // O semaforo so acorda. A posse do buffer segue em s_reqState,
+        // inclusive quando o sinal e de um pedido expirado ou ja atendido.
+        if (s_request && slice > 10) xSemaphoreTake(s_request, pdMS_TO_TICKS(slice));
+        else delay(slice > 10 ? 10 : slice);
     }
 }
 

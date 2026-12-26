@@ -14,14 +14,19 @@
 #include "../../main/Utils/ManifestFilter.h"
 #include "../../main/Utils/UpdatePolicy.h"
 #include "../../main/Utils/JsStrip.h"
+#include "../../main/Utils/JsSource.h"
 #include "../../main/USBDevice/HostFrame.h"
 #include "../../main/USBDevice/LogRing.h"
 #include "../../main/Utils/AlarmCalc.h"
 #include "../../main/Utils/GbProto.h"
 #include "../../main/Kernel/DeviceStats.h"
 #include "../../main/Kernel/MemWatch.h"
+#include "../../main/Kernel/ServiceHealth.h"
+#include "../../main/Kernel/Core/JsHealth.h"
+#include "../../main/Hardware/PowerPolicy.h"
 #include "../../main/Hardware/ServoAlloc.h"
 #include "../../main/Hardware/I2cRecover.h"
+#include "../../main/Runtime/TimerDeadline.h"
 #include "../../main/Utils/Settings.h"
 #include "../../main/Hardware/MusicEngine.h"
 #include "../../main/Display/DirtyRects.h"
@@ -261,8 +266,24 @@ static void testJsStripInPlaceApps() {
             char chunk[4096];
             size_t n;
             while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) src.append(chunk, n);
+            const std::string compact = strip(src.c_str());
+            // Caminho rapido, bloco bruto recusado e placa sem PSRAM.
+            for (int mode = 0; mode < 3; ++mode) {
+                rewind(f);
+                size_t len = 0;
+                bool oom = false;
+                auto alloc = [&](size_t bytes, bool raw) -> char* {
+                    if (raw && mode == 1) return nullptr;
+                    CHECK(bytes == (raw ? src.size() : compact.size()) + 1);
+                    return (char*)malloc(bytes);
+                };
+                char* js = celer::readJsSource(f, mode != 2, 0, len, oom, alloc);
+                CHECK(js && !oom && len == compact.size() && js[len] == 0 &&
+                      memcmp(js, compact.data(), len) == 0);
+                free(js);
+            }
             fclose(f);
-            if (stripInPlace(src) != strip(src.c_str())) {
+            if (stripInPlace(src) != compact) {
                 printf("FALHA in-place: %s\n", path.c_str());
                 CHECK(false);
             }
@@ -271,6 +292,51 @@ static void testJsStripInPlaceApps() {
         closedir(d);
     }
     CHECK(files > 10);
+}
+
+static void testJsSourceRecovery() {
+    FILE* f = tmpfile();
+    CHECK(f != nullptr);
+    if (!f) return;
+    const std::string src = "/*" + std::string(8192, 'a') + "*/\nrun();";
+    CHECK(fwrite(src.data(), 1, src.size(), f) == src.size());
+    size_t len;
+    bool oom;
+    auto small = [](size_t n, bool) -> char* { return n <= 8 ? (char*)malloc(n) : nullptr; };
+    rewind(f);
+    char* js = celer::readJsSource(f, true, src.size(), len, oom, small);
+    CHECK(js && !oom && len == 7 && strcmp(js, "\nrun();") == 0);
+    free(js);
+    rewind(f);
+    js = celer::readJsSource(f, true, 0, len, oom,
+                            [](size_t, bool) -> char* { return nullptr; });
+    CHECK(!js && oom && len == 0);
+
+    // Arquivo encurtado ou ampliado desde o stat do servico.
+    for (bool psram : {true, false}) {
+        for (size_t expected : {src.size() - 1, src.size() + 1}) {
+            rewind(f);
+            js = celer::readJsSource(f, psram, expected, len, oom,
+                                    [](size_t n, bool) { return (char*)malloc(n); });
+            CHECK(!js && !oom && len == 0);
+            free(js);
+        }
+    }
+    // Mesmo tamanho bruto, mas sem comentario na segunda passagem.
+    char guard[16] = {};
+    rewind(f);
+    js = celer::readJsSource(f, false, 0, len, oom, [&](size_t n, bool) {
+        CHECK(n == 8);
+        CHECK(fwrite("ab", 1, 2, f) == 2);
+        rewind(f);
+        return (char*)malloc(n);
+    });
+    CHECK(!js && !oom && len == 0);
+    free(js);
+    fclose(f);
+    JsStripper fill(guard, 3);
+    fill.feed("abcdef", 6);
+    CHECK(fill.finish() == 6 && strcmp(guard, "abc") == 0);
 }
 
 static void testJsStrip() {
@@ -733,6 +799,72 @@ static void testDeviceStatsJson() {
     CHECK(en > 0 && std::string(eb, en).find("\"tasks\":[],\"trunc\":0") != std::string::npos);
 }
 
+static void testIdleDelay() {
+    CHECK(PowerPolicy::litDelayMs(1999, false) == 5);
+    CHECK(PowerPolicy::litDelayMs(2000, false) == 10);
+    CHECK(PowerPolicy::litDelayMs(60000, true) == 5);
+    using PowerPolicy::headlessDelayMs;
+    CHECK(headlessDelayMs(false, false) == 20);
+    CHECK(headlessDelayMs(true, false) == 10);
+    CHECK(headlessDelayMs(false, true) == 5);
+    CHECK(headlessDelayMs(true, true) == 5);
+
+    struct Slot { uint32_t nextFire; } slots[8] = {};
+    slots[0].nextFire = 120;
+    slots[7].nextFire = 107;
+    CHECK(celer::timerDelayMs(slots, 0, 100, 20) == 20);
+    CHECK(celer::timerDelayMs(slots, 1, 100, 10) == 10);
+    CHECK(celer::timerDelayMs(slots, 0x81, 100, 20) == 7);
+    CHECK(celer::timerDelayMs(slots, 0x80, 107, 20) == 1);
+    CHECK(celer::timerDelayMs(slots, 0x80, 108, 20) == 1);
+    slots[0].nextFire = 3;
+    CHECK(celer::timerDelayMs(slots, 1, UINT32_MAX - 3, 20) == 7);
+    slots[0].nextFire = UINT32_MAX;
+    CHECK(celer::timerDelayMs(slots, 1, 2, 20) == 1);
+}
+
+static void testJsHealth() {
+    celer::ExecWindow app, service;
+    app.renew(0);
+    service.renew(0);
+    CHECK(!service.timeout(250, 250));
+    CHECK(service.timeout(251, 250));
+    CHECK(!app.timeout(1000, 1000));
+    CHECK(app.timeout(1001, 1000));
+    service.renew(UINT32_MAX - 24);
+    CHECK(!service.timeout(225, 250));
+    CHECK(service.timeout(226, 250));
+    CHECK(app.timeout(0, 1000));  // continua travado mesmo apos o wrap
+    app.renew(0);
+    CHECK(!app.timeout(0, 1000));
+    CHECK(service.timeout(0, 250));
+    celer::AppMemory mem;
+    mem.allocated();
+    mem.allocated();
+    mem.released();
+    CHECK(mem.live == 1 && mem.peak == 2);
+    mem = {};
+    CHECK(mem.live == 0 && mem.peak == 0 && mem.failures == 0);
+}
+
+static void testServiceHealth() {
+    AppServices::ClockWatch clock;
+    AppServices::Activity other;
+    CHECK(!clock.stale(899));
+    CHECK(clock.stale(900));
+    clock.noteSuccess(901);
+    for (unsigned sec = 902; sec <= 1801; ++sec) other.finish(sec * 1000, sec % 40);
+    CHECK(other.callbacks == 900 && other.worstMs == 39 && other.lastMs == 1801000);
+    CHECK(!clock.stale(1800) && clock.stale(1801));
+    clock.noteSuccess(1802);
+    CHECK(!clock.stale(1802));
+    CHECK(clock.stale(4294968));  // millis ja deu a volta
+    AppServices::HeapRetry retry;
+    CHECK(retry.ready(0));
+    retry.defer(UINT32_MAX - 99);
+    CHECK(!retry.ready(899) && retry.ready(900));
+}
+
 // MemWatch::classify: limiares, bordas exatas e histerese (sem ESP-IDF).
 static void testMemWatch() {
     using MemWatch::Level;
@@ -744,8 +876,10 @@ static void testMemWatch() {
     CHECK(MemWatch::classify(10 * k, 2 * k, Level::Ok) == Level::Ok);
     // em Low, 12 KB ainda nao re-arma (precisa de 14 KB)
     CHECK(MemWatch::classify(12 * k, 8 * k, Level::Low) == Level::Low);
-    // re-arme exige free >= 14 KB E largest >= 2 KB
-    CHECK(MemWatch::classify(14 * k, 2 * k, Level::Low) == Level::Ok);
+    // Oscilar em 2 KB nao deve alternar aviso e recuperacao a cada tick.
+    CHECK(MemWatch::classify(14 * k, 2 * k, Level::Low) == Level::Low);
+    CHECK(MemWatch::classify(14 * k, 3 * k - 1, Level::Low) == Level::Low);
+    CHECK(MemWatch::classify(14 * k, 3 * k, Level::Low) == Level::Ok);
     CHECK(MemWatch::classify(15 * k, 1 * k, Level::Low) == Level::Low);
 }
 
@@ -1497,6 +1631,7 @@ static void testDirtyRectsScattered() {
     for (int k = 0; k < n; k++) area += (long)(out[k].r - out[k].l + 1) * (out[k].b - out[k].t + 1);
     CHECK(n > 1);
     CHECK(area < 480L * 480L / 10);   // < 10% da tela (com K=8 dava 44%)
+
     // Grade cheia + indicador isolado: antes movimentava 128548 pixels.
     for (int i = 0; i < 32; ++i) {
         const int x = (i % 8) * 20, y = (i / 8) * 20;
@@ -4562,12 +4697,16 @@ int main() {
     testAppManifest();
     testJsStrip();
     testJsStripInPlaceApps();
+    testJsSourceRecovery();
     testHostFrame();
     testLogRing();
     testAlarmCalc();
     testGbProto();
     testDeviceStatsJson();
+    testIdleDelay();
     testMemWatch();
+    testServiceHealth();
+    testJsHealth();
     testSettings();
     testMusicEngine();
     testMusicHandoff();

@@ -50,7 +50,10 @@ CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
 CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE=y
 CONFIG_FREERTOS_UNICORE=y
 CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
-CONFIG_MBEDTLS_IRAM_8BIT_MEM_ALLOC=y
+# Alocador do TLS em main/Kernel/Core/TlsReserve.cpp: a mesma politica do
+# MBEDTLS_IRAM_8BIT_MEM_ALLOC, mais um bloco contiguo guardado para o app
+# com rede (sem ele o https falhava com a memoria fragmentada).
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 # CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
 # CONFIG_MBEDTLS_DYNAMIC_BUFFER is not set
 # AES por software (tf-psa-crypto aes.c segue no link mesmo com o AES de
@@ -97,3 +100,5 @@ CONFIG_CELEROS_APP_SERVICES=y
 # mais apertado e sem PSRAM o redesenho parcial nao paga. O kit JS cai no
 # caminho base com a mesma API (UI.extras=false).
 # CONFIG_CELEROS_UI_EXTRAS is not set
+# TLS: o GCM so roda com AES, unica cifra habilitada.
+CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER=n

@@ -43,6 +43,9 @@ static constexpr bool kUiExtras = false;
 #include <lgfx/v1/misc/DataWrapper.hpp>
 #include "JsInternal.h"
 #include "../UI/TextLayout.h"
+#if CONFIG_CELEROS_UI
+#include "../UI/BatteryIndicator.h"
+#endif
 #if CONFIG_CELEROS_A2DP && CONFIG_CELEROS_UI
 #include "../UI/VolumeBar.h"
 #endif
@@ -87,7 +90,6 @@ uint32_t s_perms = celer::PERM_ALL;   // capabilities do app corrente (F4)
 std::string s_appPkg;                 // packageName do app corrente (F4)
 bool s_appExitPending = false;        // saida pedida (throwAppExit): relancada nas esperas
 bool s_appTouchRead = false;          // app leu o toque neste quadro (chrome dele)
-static bool s_svcActive = false;      // callback do svchost (nao chamar present)
 
 // Ajustes globais (brilho/volume/auto/tempo de tela) mudados por app sem
 // "system": valem so enquanto ele roda. Valores do lancamento + flag.
@@ -178,16 +180,22 @@ void JSBindings::appExitCleanup() {
 //              da borda revela a faixa por alguns segundos (RETRACT_MS). Todo
 //              o gesto de revelar e consumido: o app nunca ve press/release
 //              dele (os tercos esquerdo/central sao os paineis de borda).
+#if CONFIG_CELEROS_UI
 static bool s_exitArmed = false;
 static bool s_barOnGlass = false;
 static bool s_barHotOnGlass = false;
+static int s_barBattery = -1;
+static int s_barCharge = 0;
+static uint32_t s_barBatteryAt = 0;
 static int s_armX = 0, s_armY = 0;   // onde o toque no X comecou
+#endif
 static const char* s_appTitle = "";
 static int s_appApi = 0;             // "api" do app.json (App.info; API 56)
 // 40 = teto do AppManifest.validVersion (32) + folga: menos que isso cortava
 // em silencio uma version valida de 24..32 chars no App.info().version
 static char s_appVersion[40] = "";   // "version" do app.json (App.info)
 bool s_topbarFixed = true;    // setado por app pelo launcher (init)
+#if CONFIG_CELEROS_UI
 static bool s_barShown = false;      // retratil: faixa visivel agora
 static uint32_t s_barShownAt = 0;
 static bool s_tbSwipe = false;       // gesto de revelar em andamento
@@ -209,16 +217,13 @@ struct TbButton {
 static std::vector<TbButton> s_tbButtons;      // [0] = o mais a direita
 static std::vector<std::string> s_tbTaps;      // FIFO de toques pendentes
 static std::string s_tbText;                   // vazio = usa o nome do app
-#if CONFIG_CELEROS_UI
 static std::string s_tbLabel;                  // titulo ja recortado para esta largura
 static int s_tbLabelWidth = -1;
-#endif
 static int s_tbHotBtn = -1;                    // chip sob o dedo (feedback)
 static int s_tbBtnArmed = 0;                   // chip armado p/ disparo no release (indice+1)
 static bool s_tbDirty = false;                 // faixa precisa recompor
 static int s_tbHotOnGlass = -2;                // hot state ja composto (-2 = nada)
 
-#if CONFIG_CELEROS_UI
 #if CONFIG_CELEROS_A2DP
 static AudioControls::VolumeBar s_volumeBar;
 static int s_barVolume = -1;
@@ -268,6 +273,7 @@ CelerDisplay* JSBindings::tftInstance = nullptr;
 // O present() empurra so a caixa suja do quadro (FrameSprite): o Watchface
 // trocando a barra de segundos manda alguns KB ao vidro, nao a tela inteira.
 // ---------------------------------------------------------------------------
+#if CONFIG_CELEROS_UI
 FrameSprite* s_frame = nullptr;
 bool s_frameDirty = false;
 static bool s_frameSuppressed = false;  // AOD/off: vidro mostrou outra coisa
@@ -275,7 +281,6 @@ static bool s_frameSuppressed = false;  // AOD/off: vidro mostrou outra coisa
 // Topbar no estilo da barra que o Terminal desenhava: card, linha de stroke,
 // titulo a esquerda e X a direita. hot (dedo sobre o X) clareia o traco e
 // acende a pastilha — feedback antes de soltar.
-#if CONFIG_CELEROS_UI
 static void drawAppTopbarRaw(lgfx::LGFXBase& g, bool hot);
 
 // A faixa e desenhada no MESMO alvo do app (quadro/display): o estado de
@@ -343,6 +348,13 @@ static void drawAppTopbarRaw(lgfx::LGFXBase& g, bool hot) {
         rightLimit = volume.left;
     }
 #endif
+    if (kui::wideBattery()) {
+        kui::Canvas c(*s_jsTft, &g);
+        const int gap = UI::su(8);
+        const int room = rightLimit - left - UI::sx(42) - 2 * gap;
+        int used = kui::drawBatteryGlyph(c, s_barBattery, s_barCharge, rightLimit - gap, h/2, room, UI::su);
+        if (used) rightLimit -= used + 2 * gap;
+    }
     const int width = std::max(0, rightLimit - left - UI::sx(4));
     if (s_tbLabelWidth != width) {
         s_tbLabelWidth = width;
@@ -566,6 +578,7 @@ int JSBindings::mapY(int v) {
 }
 
 
+#if CONFIG_CELEROS_UI
 lgfx::LGFXBase* JSBindings::gfx() {
     if (useSprite && tftSprite) return tftSprite;
     if (s_frame != nullptr) return s_frame;  // o FrameSprite rastreia o que muda
@@ -615,7 +628,21 @@ bool JSBindings::clipActive() {
     return s_appClipOn || s_sysClipTop > 0;
 }
 
+#endif  // CONFIG_CELEROS_UI
+
 static bool s_panelTouched = true;
+static int64_t s_lastSvcTickUs = 0;
+
+static void tickPresentThrottled(int64_t nowUs) {
+    // Servicos do OS (celerLoop ja roda a >=5 ms): apps de controle/jogos
+    // chamam getTouches() e delay() no mesmo quadro (<2 ms entre si). Evita
+    // varrer os ~18 servicos duas vezes no mesmo quadro, mantendo >=250 Hz.
+    if (s_lastSvcTickUs == 0 || (nowUs - s_lastSvcTickUs) >= 4000) {
+        s_lastSvcTickUs = nowUs;
+        CelerServices::tickPresent();
+        CelerKernel::noteAppYield();  // o trabalho dos servicos nao conta como JS do app
+    }
+}
 
 bool JSBindings::takePanelTouched() {
     const bool t = s_panelTouched;
@@ -677,7 +704,7 @@ void JSBindings::present() {
     // Servicos do OS (Backlight, Buttons, ScreenPower, PowerPolicy,
     // PhoneLink, alerta de notificacao, confirmacao de OTA, alarmes 1x/s):
     // a MESMA lista ordenada que o celerLoop percorre — ver Kernel/Services.
-    CelerServices::tickPresent();
+    tickPresentThrottled(presStart);
     if (ScreenPower::suppressAppFrame()) {  // AOD/off: quadro do app nao vai ao vidro
         s_frameSuppressed = true;
         return;
@@ -690,6 +717,18 @@ void JSBindings::present() {
     ScreenCapture::service();  // captura pedida por outra task (navegador/celerctl)
     retractTick();
     bool wantBar = s_topbarFixed || s_barShown;
+    // Na tela larga, atualizar mesmo em app estatico, sem sondar a cada quadro.
+    if (wantBar && kui::wideBattery() &&
+        (!s_barOnGlass || millis() - s_barBatteryAt >= 2000)) {
+        s_barBatteryAt = millis();
+        int pct = BoardIO::batteryPct();
+        int charge = BoardIO::chargeState();
+        if (pct != s_barBattery || charge != s_barCharge) {
+            s_barBattery = pct;
+            s_barCharge = charge;
+            s_tbDirty = true;
+        }
+    }
 #if CONFIG_CELEROS_A2DP
     if (wantBar && s_barVolume != BoardIO::volumePct()) {
         s_barVolume = BoardIO::volumePct();
@@ -773,7 +812,7 @@ void JSBindings::present() {
     // universal — WDT, janela do exec-timeout, timers/AI/debugger acima e
     // os servicos ALWAYS do OS aqui (buttons, screenpower, web upload/OTA
     // push, logpersist, debug bridge). Nao ha quadro para levar ao vidro.
-    CelerServices::tickPresent();
+    tickPresentThrottled(presStart);
 #endif
 }
 
@@ -1144,7 +1183,6 @@ void JSBindings::svcIdentity(duk_context* thr, const char* appPkg, uint32_t perm
     s_appPkg = appPkg ? appPkg : "";
     s_perms = perms;
     s_jsCtx = thr;
-    s_svcActive = true;
     jsModulesSetAppDir(appDir);
 }
 
@@ -1157,10 +1195,9 @@ void JSBindings::svcIdentityRestore() {
         s_jsCtx = s_savedCtx[s_savedIdentityN];
         jsModulesSetAppDir(s_savedDir[s_savedIdentityN].c_str());
     }
-    s_svcActive = false;
 }
 
-bool JSBindings::inService() { return s_svcActive; }
+bool JSBindings::inService() { return s_savedIdentityN > 0; }
 
 void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
                       bool topbarFixed, const char* appPkg, uint32_t perms,
@@ -1231,6 +1268,7 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
 
     // Requisicoes async de um app anterior: zumbis descartam o resultado e
     // resultados nao consumidos sao liberados (o slot nunca atravessa apps)
+    s_lastSvcTickUs = 0;
     netAsyncReset();
 
 #if CONFIG_CELEROS_JS_AI
@@ -1256,7 +1294,6 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     // Toolkit UI (API 22): slots/toque/fundo do app anterior nao atravessam
 #if CONFIG_CELEROS_UI
     uiReset();
-#endif
 
     // Topbar limpa: sem faixa/hot/gesto/conteudo custom herdados do app anterior
     s_exitArmed = false;
@@ -1272,8 +1309,9 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     s_tbBtnArmed = 0;
     s_tbDirty = false;
     s_tbHotOnGlass = -2;
-#if CONFIG_CELEROS_UI
     s_tbLabelWidth = -1;
+    s_barBattery = -1;
+    s_barCharge = 0;
 #if CONFIG_CELEROS_A2DP
     s_volumeBar = {};
     s_volumeDown = false;
@@ -1283,10 +1321,8 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     // dedo que continua no vidro apos a saida vira um pouso novo.
     s_edgeKind = 0;
     s_edgePrev = false;
-#endif
 
     // Quadro automatico: alocado uma vez (PSRAM) e reaproveitado entre apps
-#if CONFIG_CELEROS_UI
     if (s_frame == nullptr && Board::profile().hasPsram) {
         // nothrow: sem excecoes um new que falha aborta o OS inteiro
         s_frame = new (std::nothrow) FrameSprite(tft);
@@ -1305,13 +1341,14 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         s_frame->setTextDatum(TL_DATUM);
         s_frame->clearClipRect();
     }
-#endif
     tft->clearClipRect();
     s_sysClipTop = 0;
     s_appClipOn = false;
     s_frameDirty = false;
     tft->setTextSize(1);
     tft->setTextDatum(TL_DATUM);  // datum de app anterior nao atravessa
+
+#endif  // CONFIG_CELEROS_UI
 
     // --- System Object ---
     duk_push_global_object(ctx);

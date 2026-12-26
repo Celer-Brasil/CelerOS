@@ -56,9 +56,10 @@ if(IDF_TARGET STREQUAL "esp32")
     target_include_directories(${lgfx} PRIVATE "${v1}")
 endif()
 
-# GCC 16: -Oz recupera 20 KiB na CYD, mantendo a folga de 64 KiB no slot OTA.
+# GCC 16: -Oz recupera flash na CYD, mantendo a folga de 64 KiB no slot OTA.
+# O duktape cuida do proprio nivel (components/duktape/CMakeLists.txt).
 if(IDF_TARGET STREQUAL "esp32" AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
-    foreach(component main duktape LovyanGFX)
+    foreach(component main LovyanGFX)
         idf_component_get_property(lib ${component} COMPONENT_LIB)
         target_compile_options(${lib} PRIVATE -Oz)
     endforeach()

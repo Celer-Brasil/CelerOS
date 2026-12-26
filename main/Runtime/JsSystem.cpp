@@ -11,6 +11,7 @@
 #include "../WebManager/WebManager.h"
 #include "../WebManager/WebAuth.h"
 #include "../Kernel/TimeManager.h"
+#include "../Kernel/Services.h"
 #include "../Utils/StrUtils.h"
 #include "../Utils/PinStore.h"
 #include "HttpClient.h"
@@ -33,6 +34,7 @@
 #include "../UI/Kui.h"
 #include "../Boards/Board.h"
 #include "driver/ledc.h"
+#include "esp_heap_caps.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #if CONFIG_CELEROS_BLUETOOTH
@@ -238,10 +240,17 @@ void JSBindings::appWait(duk_context *ctx, int ms) {
     static bool heapTight = false;
     static const uint32_t kGcEveryMs = Board::profile().hasPsram ? 10000 : 5000;
     // Com PSRAM a sonda varre megabytes (~5 ms por vez, bancada 4848 com o
-    // Anemoia: ~0,45 ms por quadro so aqui): 500 ms bastam.
+    // Anemoia: ~0,45 ms por quadro so aqui): fast-path O(1) quando o total
+    // livre e a RAM interna estao folgados evita travar lacos de controle.
     if (t0 - lastProbeMs >= (Board::profile().hasPsram ? 500u : 100u)) {
         lastProbeMs = t0;
-        heapTight = ESP.getMaxAllocHeap() < 24 * 1024;
+        if (Board::profile().hasPsram &&
+            ESP.getFreeHeap() >= 256u * 1024u &&
+            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 48u * 1024u) {
+            heapTight = false;
+        } else {
+            heapTight = ESP.getMaxAllocHeap() < 24 * 1024;
+        }
     }
     if (t0 - lastGcMs > kGcEveryMs || heapTight) {
         duk_gc(ctx, 0);
@@ -250,29 +259,32 @@ void JSBindings::appWait(duk_context *ctx, int ms) {
     }
     if (ms > 30000) ms = 30000;  // teto de 30 s (antes delay(60000) nao esperava NADA)
     if (ms > 0) {
-        // fatias de 4s com reset do watchdog (F2): um System.delay(30000)
-        // nao pode derrubar o WDT de 15s da main task (app rodando = sem
-        // celerLoop; os pontos de espera alimentam o WDT)
-        // O GC acima pode ja ter comido o prazo inteiro: sem este teste a
-        // subtracao sem sinal dava a volta e um delay(6) virava ~49 dias.
-        const uint32_t spent = millis() - t0;
-        uint32_t remain = spent < (uint32_t)ms ? (uint32_t)ms - spent : 0;
-        // cede PELO MENOS 1 tick: com o present/GC acima comendo o prazo do
-        // delay(1) do loop de jogo, a main (prio 1) nao bloqueava nunca e o
-        // IDLE0 passava fome ate o TWDT reiniciar a placa (Supernova pesado:
-        // era a leitura I2C sincrona do toque que, por acaso, cedia o nucleo)
-        if (remain == 0) remain = 1;
-        while (remain > 0) {
+        // O GC e o trabalho intermediario contam no prazo. Se o GC ja
+        // consumiu a espera, ceder um tick mesmo assim para o IDLE/TWDT.
+        uint32_t elapsed = millis() - t0;
+        do {
             esp_task_wdt_reset();
-            uint32_t slice = remain > 4000 ? 4000 : remain;
-#if CONFIG_CELEROS_UI
-            ScreenCapture::serviceDelay(slice);  // espera atendendo a tela no navegador
-#else
-            delay(slice);  // sem vidro: nao ha stream de tela atendendo na espera
+            uint32_t slice = elapsed < (uint32_t)ms ? (uint32_t)ms - elapsed : 1;
+            // Preservar o caminho curto dos jogos. Nas esperas longas,
+            // atender o SO sem reentrar nos timers ou no desenho do app.
+            if (ms > 20) {
+                if (slice > 50) slice = 50;
+#if CONFIG_CELEROS_APP_SERVICES && !CONFIG_CELEROS_APP_TASK
+                slice = timersSvcDelayMs(slice);
 #endif
-            remain -= slice;
-            checkRemoteAppExit(ctx);  // delay de ate 30s tambem responde ao "exit"
-        }
+            }
+#if CONFIG_CELEROS_UI
+            ScreenCapture::serviceDelay(slice);
+#else
+            delay(slice);
+#endif
+            checkRemoteAppExit(ctx);
+            if (millis() - t0 >= (uint32_t)ms) break;
+            CelerServices::tickPresent();
+            checkRemoteAppExit(ctx);
+            elapsed = millis() - t0;
+        } while (elapsed < (uint32_t)ms);
+        CelerKernel::noteAppYield();  // tempo de espera nao e execucao JS
     }
 }
 

@@ -2,6 +2,7 @@
 
 #if CONFIG_CELEROS_USB_HOST
 
+#include <esp_attr.h>
 #include <esp_err.h>
 #include <esp_intr_alloc.h>
 #include <esp_log.h>
@@ -84,7 +85,9 @@ SemaphoreHandle_t s_mux = nullptr;
 usb_host_client_handle_t s_client = nullptr;
 bool s_inited = false;
 
-DevSlot s_devs[kMaxDevices];
+// So metadados usados pelas tasks sob s_mux. URBs e buffers de DMA
+// continuam sob controle do driver USB.
+EXT_RAM_BSS_ATTR DevSlot s_devs[kMaxDevices];
 XferSlot s_slots[kMaxSlots];
 Listener s_listeners[kMaxListeners];
 
@@ -235,7 +238,7 @@ struct PendRel {
     uint8_t iface = 0;
 };
 constexpr int kMaxPendRel = kMaxDevices * usbdesc::kMaxIfaces;
-PendRel s_pendRel[kMaxPendRel];
+EXT_RAM_BSS_ATTR PendRel s_pendRel[kMaxPendRel];
 int s_pendRelN = 0;
 
 void pendRelAddLocked(usb_device_handle_t hdl, uint8_t addr, uint8_t iface) {

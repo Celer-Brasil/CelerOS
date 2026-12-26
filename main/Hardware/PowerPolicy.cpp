@@ -9,6 +9,13 @@
 #include "../USBDevice/DebugBridge.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
+#if CONFIG_CELEROS_JS_ENCODER
+#include "Encoder.h"
+#endif
+#if CONFIG_CELEROS_BLUETOOTH
+#include "../Bluetooth/LinkWifi.h"
+#include "../Bluetooth/CelerNet.h"
+#endif
 #include <Arduino.h>
 #include <atomic>
 #include <stdlib.h>
@@ -56,14 +63,22 @@ namespace PowerPolicy {
 
 void init() {
     const BoardProfile& bp = Board::profile();
-    if (!bp.autoLightSleep) return;
+    if (!bp.autoLightSleep && !bp.idleDfsMHz) return;
 #if CONFIG_PM_ENABLE
     esp_pm_config_t cfg = {};
     cfg.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
-    cfg.min_freq_mhz = 40;
-    cfg.light_sleep_enable = true;
+    cfg.min_freq_mhz = bp.idleDfsMHz ? bp.idleDfsMHz : 40;
+    cfg.light_sleep_enable = bp.autoLightSleep;
     if (esp_pm_configure(&cfg) != ESP_OK) {
-        ESP_LOGW("celer.power", "esp_pm_configure falhou: sem light sleep");
+        ESP_LOGW("celer.power", "esp_pm_configure falhou: sem DFS");
+        return;
+    }
+    if (!bp.autoLightSleep) {
+        // O RTOS pede CPU_MAX durante a execucao das tasks. Deixar o
+        // IDF reduzir o clock nos intervalos, mesmo com a tela acesa.
+        s_on = true;
+        reloadSettings();
+        ESP_LOGI("celer.power", "DFS ocioso %d..%d MHz, sem light sleep", cfg.min_freq_mhz, cfg.max_freq_mhz);
         return;
     }
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "celer.ui", &s_cpuLock);
@@ -133,14 +148,23 @@ void tick() {
     const int st = ScreenPower::state();
     const bool lit = st >= 2;
 #if CONFIG_PM_ENABLE
-    // Rede de seguranca do audio: os donos do som chamam audioBusy(true/false)
-    // na hora (latencia zero), mas um caminho novo que esqueca a chamada
-    // ainda e pego aqui em <=1 s. A gravacao tambem segura (mic rec).
-    const bool audio = AudioPlayer::active() || BoardIO::micRecActive();
-    hold(s_cpuLock, s_cpuHeld, lit);
-    hold(s_litLock, s_litHeld, lit || audio);
-    const int chg = BoardIO::chargeState();
-    hold(s_usbLock, s_usbHeld, chg > 0 && (chg & 2));
+    if (Board::profile().autoLightSleep) {
+        // Rede de seguranca do audio: os donos do som chamam audioBusy(true/false)
+        // na hora (latencia zero), mas um caminho novo que esqueca a chamada
+        // ainda e pego aqui em <=1 s. A gravacao tambem segura (mic rec).
+        // Atuadores LEDC (servos/PWM de motor) e encoders PCNT tambem seguram
+        // o NO_LIGHT_SLEEP para que apagar a tela nao congele 50 Hz nem odometria.
+        const bool audio = AudioPlayer::active() || BoardIO::micRecActive();
+        const bool hwActive = BoardIO::servosActive() || celerAnalogWriteActive()
+#if CONFIG_CELEROS_JS_ENCODER
+            || Encoder::active()
+#endif
+            ;
+        hold(s_cpuLock, s_cpuHeld, lit);
+        hold(s_litLock, s_litHeld, lit || audio || hwActive);
+        const int chg = BoardIO::chargeState();
+        hold(s_usbLock, s_usbHeld, chg > 0 && (chg & 2));
+    }
 #endif
     // WiFi ocioso com a tela apagada
     if (lit) {
@@ -160,8 +184,15 @@ void tick() {
             s_holdUntil = 0;
             s_offSince = now;
         }
+        const bool linkUp =
+#if CONFIG_CELEROS_BLUETOOTH
+            linkwifi::active();
+#else
+            false;
+#endif
         if (s_holdUntil == 0 && s_wifiSleepMin > 0 && !s_wifiAutoOff && WebManager::isWifiConnected() &&
             !DebugBridge::sessionActive() &&  // celerctl por WiFi em uso: radio fica
+            !linkUp &&                        // CelerLink Wi-Fi ativo (teleoperacao): radio fica
             now - s_offSince >= (uint32_t)s_wifiSleepMin * 60000UL) {
             s_wifiAutoOff = true;
             WebManager::disable();  // nao persiste: a flag nowifi segue intacta
@@ -171,11 +202,23 @@ void tick() {
 }
 
 int loopDelayMs() {
-    // Sem PM (CYD, SmartDisplay, cao, devkit): com o backlight apagado pelo
-    // timeout o loop so precisa ver o toque que acorda — 20 ms (50 Hz de
-    // poll do touch) em vez de 200 voltas/s de I2C/SPI e servicos a toa.
-    if (!s_on) return Backlight::isOff() ? 20 : 5;
-    return ScreenPower::state() >= 2 ? 5 : 50;
+    const BoardProfile& bp = Board::profile();
+    bool mesh = false;
+#if CONFIG_CELEROS_BLUETOOTH
+    mesh = CelerNet::active();
+#endif
+#if !CONFIG_CELEROS_UI
+    return headlessDelayMs(bp.buttonPin >= 0 || bp.buttonPin2 >= 0, mesh);
+#else
+    if (!s_on) {
+        if (Backlight::isOff()) return 20;
+    } else {
+        const int state = ScreenPower::state();
+        if (bp.lcdStandby && state < 3) return state == 2 ? 15 : 30;
+        if (state < 2) return 50;
+    }
+    return litDelayMs(millis() - Backlight::lastActivity(), mesh);
+#endif
 }
 
 }  // namespace PowerPolicy

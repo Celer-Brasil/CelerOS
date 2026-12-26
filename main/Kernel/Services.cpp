@@ -12,8 +12,8 @@
 #include "../../Kernel/Notifications.h"
 #include "MemWatch.h"
 #include "../../Utils/Settings.h"
-#include "../../Display/Backlight.h"
 #if CONFIG_CELEROS_UI
+#include "../../Display/Backlight.h"
 #include "../../Display/ScreenCapture.h"
 #endif
 #include "../../Display/ScreenPower.h"
@@ -61,26 +61,14 @@ void svcNavigator(bool) { kui::Navigator::tick(); }
 #endif
 void svcWebManager(bool) { WebManager::tick(); }
 void svcTimeManager(bool) { TimeManager::tick(); }
+#if CONFIG_CELEROS_UI
 void svcBacklight(bool) { Backlight::tick(); }
-#if CONFIG_CELEROS_UI
 void svcScreenCapture(bool) { ScreenCapture::service(); }
-#endif
-void svcButtons(bool inApp) { Buttons::tick(inApp); }
-// Gamepad como input do OS (API 61): borda do guide = sair do app (inApp)
-// ou casa no launcher; borda de botao acorda a tela. Dpad/A/B ficam com o
-// launcher (Screens.cpp tem consumidor proprio).
-void svcInputSys(bool inApp) { InputBus::sysTick(inApp); }
-void svcScreenPower(bool inApp) { ScreenPower::tick(inApp); }
 void svcIdleHome(bool) { LauncherUI::idleHomeTick(); }
-#if CONFIG_CELEROS_UI
 void svcAlarmScreen(bool) { AlarmScreen::service(); }
 void svcWatchPanels(bool) { WatchPanels::service(); }
 #endif
 void svcPowerPolicy(bool) { PowerPolicy::tick(); }
-#if CONFIG_CELEROS_PHONE_LINK
-void svcPhoneLink(bool inApp) { PhoneLink::tick(inApp); }
-void svcPhoneScreens(bool inApp) { PhoneScreens::service(inApp); }
-#endif
 #if CONFIG_CELEROS_BLUETOOTH
 // Malha CelerNet: infraestrutura (sobrevive a troca de app) — scanner,
 // bursts de repeticao e presenca; o JS drena com CelerNet.poll().
@@ -90,9 +78,7 @@ void svcCelerNet(bool) { CelerNet::tick(); }
 // acabou de receber.
 void svcPack(bool) { Pack::tick(); }
 #endif
-#if CONFIG_CELEROS_UI
-void svcNotificationAlert(bool inApp) { NotificationAlert::service(inApp); }
-#else
+#if !CONFIG_CELEROS_UI
 // Launcher invisivel: sem o LauncherScreen (fora do build sem vidro), este
 // servico e quem CONSUME os pedidos de lancamento — sem ele o gc-sections
 // descartava a cadeia inteira (takeLaunchRequest -> launchApp -> runApp ->
@@ -102,13 +88,13 @@ void svcNotificationAlert(bool inApp) { NotificationAlert::service(inApp); }
 // Consome: autostart do boot (applyAutostart -> requestLaunch), `run` do
 // shell/celerctl, System.launchApp de outro app, botao home do perfil.
 void svcLauncherHeadless(bool) {
+    if (LauncherUI::appRunning()) return;  // o pedido espera a saida
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
         LauncherUI::needsRescan = false;
     }
     std::string req;
     if (!LauncherUI::takeLaunchRequest(req)) return;
-    if (LauncherUI::appRunning()) return;  // app vivo: o pedido espera a saida
     const int idx = LauncherUI::findEntry(req);
     if (idx >= 0) LauncherUI::launchApp(idx);
 }
@@ -117,8 +103,6 @@ void svcOtaConfirm(bool) { confirmPendingOta(); }
 // LogPersist (kern.log/apps.log): flush a cada ~3 s — ALWAYS para roda com
 // app aberto (o teste de voz do cao acontece DENTRO do Dog Face)
 void svcLogPersist(bool) { LogPersist::tick(); }
-// ALWAYS: com app aberto o bridge segue vivo (logcat/debug de um app em run)
-void svcDebugBridge(bool inApp) { DebugBridge::tick(inApp); }
 // RAM interna (1x/s, sem alocacao): avisa na transicao para baixo e publica
 // o nivel no KL_STATS (heap.low). ALWAYS para valer com app aberto.
 void svcMemWatch(bool) { MemWatch::tick(); }
@@ -148,78 +132,81 @@ void svcNotifications(bool) { Notifications::tick(); }
 // acordar/abrir a tela e visto pelo PowerPolicy uma volta depois (~ms).
 const CelerServices::Service kServices[] = {
 #if CONFIG_CELEROS_UI
-    {"navigator", svcNavigator, CelerServices::LOOP},
+    {svcNavigator, CelerServices::LOOP},
 #else
     // substituto do launcher visual: consumidor dos pedidos de lancamento
-    {"launcher", svcLauncherHeadless, CelerServices::LOOP},
+    {svcLauncherHeadless, CelerServices::LOOP},
 #endif
     // ALWAYS: se o evictRunningApp esgota os 2 s com o app aberto, o pump
     // LOOP nao volta a rodar — o reboot do upload web drena tambem pelo
     // PRESENT (o corpo do tick e so isso; ver WebManager::tick).
-    {"webmanager", svcWebManager, CelerServices::ALWAYS},
+    {svcWebManager, CelerServices::ALWAYS},
     // ALWAYS: os deveres do TimeManager (retry de SNTP, saveEpoch, gravacao
     // unica do RTC externo) precisam seguir vivos com app aberto — LOOP only
     // congelava tudo (e no watch com home-app o celerLoop nem roda).
-    {"timemanager", svcTimeManager, CelerServices::ALWAYS},
-    {"backlight", svcBacklight, CelerServices::ALWAYS},
+    {svcTimeManager, CelerServices::ALWAYS},
 #if CONFIG_CELEROS_UI
+    {svcBacklight, CelerServices::ALWAYS},
     // present() chama o SEU ScreenCapture depois do corte do AOD
     // (suppressAppFrame): captura durante AOD com app aberto continua
     // sendo servida so quando o vidro acorda — comportamento preservado.
-    {"screencapture", svcScreenCapture, CelerServices::LOOP},
+    {svcScreenCapture, CelerServices::LOOP},
 #endif
-    {"buttons", svcButtons, CelerServices::ALWAYS},
-    {"inputsys", svcInputSys, CelerServices::ALWAYS},
-    {"screenpower", svcScreenPower, CelerServices::ALWAYS},
+    {Buttons::tick, CelerServices::ALWAYS},
+    // Gamepad como input do OS (API 61): borda do guide = sair do app (inApp)
+    // ou casa no launcher; borda de botao acorda a tela. Dpad/A/B ficam com o
+    // launcher (Screens.cpp tem consumidor proprio).
+    {InputBus::sysTick, CelerServices::ALWAYS},
+    // Prioridade a entrada e aos alarmes antes do trabalho de fundo.
+    {svcAlarmsCheck, CelerServices::ALWAYS},
+    {ScreenPower::tick, CelerServices::ALWAYS},
     // ALWAYS: o contador de boots estabiliza mesmo com app/casa aberto; se
     // ficasse no celerLoop, um home-app que derruba o boot nunca zeraria.
-    {"bootguard", [](bool) { BootGuard::tick(); }, CelerServices::ALWAYS},
-    {"idlehome", svcIdleHome, CelerServices::LOOP},
+    {[](bool) { BootGuard::tick(); }, CelerServices::ALWAYS},
 #if CONFIG_CELEROS_UI
-    {"alarmscreen", svcAlarmScreen, CelerServices::LOOP},
-    {"watchpanels", svcWatchPanels, CelerServices::LOOP},
+    {svcIdleHome, CelerServices::LOOP},
+    {svcAlarmScreen, CelerServices::LOOP},
+    {svcWatchPanels, CelerServices::LOOP},
 #endif
-    {"powerpolicy", svcPowerPolicy, CelerServices::ALWAYS},
+    {svcPowerPolicy, CelerServices::ALWAYS},
 #if CONFIG_CELEROS_PHONE_LINK
-    {"phonelink", svcPhoneLink, CelerServices::ALWAYS},
-    {"phonescreens", svcPhoneScreens, CelerServices::LOOP},
+    {PhoneLink::tick, CelerServices::ALWAYS},
+    {PhoneScreens::service, CelerServices::LOOP},
 #endif
 #if CONFIG_CELEROS_BLUETOOTH
-    {"celernet", svcCelerNet, CelerServices::ALWAYS},
-    {"pack", svcPack, CelerServices::ALWAYS},
+    {svcCelerNet, CelerServices::ALWAYS},
+    {svcPack, CelerServices::ALWAYS},
 #endif
 #if CONFIG_CELEROS_BLE_HID
-    {"blehid", svcBleHid, CelerServices::ALWAYS},
+    {svcBleHid, CelerServices::ALWAYS},
 #endif
 #if CONFIG_CELEROS_A2DP
-    {"a2dp", [](bool) { BtAudio::tick(); }, CelerServices::ALWAYS},
+    {[](bool) { BtAudio::tick(); }, CelerServices::ALWAYS},
 #endif
 #if CONFIG_CELEROS_APP_SERVICES
     // Servicos em segundo plano de APPS instalados (API 42): depois do pack
     // — consome no mesmo giro o que a malha acabou de receber (Regras), com
     // orcamento de ms para nao roubar o vidro do app em foreground.
-    {"appsvc", [](bool inApp) { AppServices::tick(inApp); }, CelerServices::ALWAYS},
+    {AppServices::tick, CelerServices::ALWAYS},
 #endif
     // Politica de atualizacao NATIVA (API 56): o "quando" saiu do service.js
     // do Nucleo, que o OTA de firmware nao atualiza. Depois do appsvc de
     // proposito: se o Nucleo antigo ainda checar, o cache de 5 min do
     // OtaManager evita a segunda TLS. ALWAYS porque o gate interno e que
     // decide (app aberto/shell/OTA); LOOP congelaria com a casa aberta.
-    {"updatesvc", [](bool) { UpdateService::tick(); }, CelerServices::ALWAYS},
+    {[](bool) { UpdateService::tick(); }, CelerServices::ALWAYS},
 #if CONFIG_CELEROS_UI
-    {"notificationalert", svcNotificationAlert, CelerServices::ALWAYS},
+    {NotificationAlert::service, CelerServices::ALWAYS},
 #endif
-    {"otaconfirm", svcOtaConfirm, CelerServices::ALWAYS},
+    {svcOtaConfirm, CelerServices::ALWAYS},
     // "updcheck" saiu: a politica do check automatico e o servico JS do app
     // Nucleo (data/apps/Nucleo/service.js, API 42) sobre System.otaCheck.
-    {"logpersist", svcLogPersist, CelerServices::ALWAYS},
-    {"notifications", svcNotifications, CelerServices::ALWAYS},
-    {"memwatch", svcMemWatch, CelerServices::ALWAYS},
-    {"settings", svcSettings, CelerServices::ALWAYS},
-    {"dbgbridge", svcDebugBridge, CelerServices::ALWAYS},
-    // ALWAYS: o TimeManager nao chama mais Alarms::tick; este e o unico
-    // caminho, 1x/s (o gate interno), com app aberto ou nao.
-    {"alarmscheck", svcAlarmsCheck, CelerServices::ALWAYS},
+    {svcLogPersist, CelerServices::ALWAYS},
+    {svcNotifications, CelerServices::ALWAYS},
+    {svcMemWatch, CelerServices::ALWAYS},
+    {svcSettings, CelerServices::ALWAYS},
+    // ALWAYS: com app aberto o bridge segue vivo (logcat/debug de um app em run)
+    {DebugBridge::tick, CelerServices::ALWAYS},
 };
 constexpr int kServiceCount = (int)(sizeof(kServices) / sizeof(kServices[0]));
 

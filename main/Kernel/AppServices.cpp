@@ -12,19 +12,23 @@
 #include "../USBDevice/CelerShell.h"
 #include "../Utils/InstallMarker.h"
 #include "../Utils/CelerSettings.h"
-#include "../Utils/JsStrip.h"
 #include "../Boards/Board.h"
+#if CONFIG_CELEROS_UI
+#include "../Display/Icon.h"
+#endif
 #include "../USBHost/UsbHost.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include "DeviceStats.h"
 #include <duktape.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <vector>
 #include <string>
+#include <utility>
 
 #if CONFIG_CELEROS_APP_SERVICES
 
@@ -58,8 +62,6 @@ namespace {
 
 constexpr int kMaxServices = 12;
 constexpr uint32_t kTickBudgetMs = 8;    // por giro do pump (ALWAYS roda barato)
-constexpr uint32_t kSvcSliceMs = 250;    // janela do exec-timeout do servico
-constexpr uint32_t kAppSliceMs = 1000;   // janela normal do app (restaurar)
 constexpr uint32_t kBackoffMs = 60u * 1000u;
 // Sem PSRAM: so cria o heap se a sobra total deixar o piso do app (kDukBase
 // + folga do CelerKernel) ainda caber depois — o app em foreground manda.
@@ -75,8 +77,12 @@ struct SvcApp {
     bool running = false;      // thread viva no heap
     bool needsLoad = true;     // a carregar no proximo giro com orcamento
     bool stopped = false;      // shell svc stop / erro (ate start/boot)
+    bool manualStop = false;   // svc stop sobrevive a um rescan
+    bool clockOwner = false;
+    AppServices::Activity activity;
     uint32_t backoffAt = 0;    // reinicio automatico adiado (system)
     char lastErr[80] = {0};    // motivo da ultima falha (svc list/info)
+    uint32_t slowLogAt = 0;  // limita os avisos por servico
     int restarts = 0;
     duk_context* thr = nullptr;
     duk_size_t stashIdx = 0;   // posicao da thread no stash "svcs" (para soltar)
@@ -86,39 +92,18 @@ struct SvcApp {
 
 std::vector<SvcApp> s_apps;
 duk_context* s_heap = nullptr;
-bool s_suspended = false;
-uint32_t s_lastTickMs = 0;
+std::atomic_bool s_suspended{false};
+std::atomic<uint32_t> s_lastTickMs{0};
+AppServices::ClockWatch s_clock;
+AppServices::HeapRetry s_heapRetry;
 SemaphoreHandle_t s_mux = nullptr;  // s_apps: pump (principal) x shell (canal)
-std::string s_stopReq;  // svc stop do shell: consumido no giro do pump
 
-// Profundidade de reentrancia do tick (0 = fora): o tick pode aninhar
-// (callback de servico -> binding com present() -> tickPresent -> tick).
-int s_tickDepth = 0;
-// Tabelas de deps de servicos soltos com dispatch POSSIVELMENTE em curso:
-// o releaseThread pode rodar dentro de um tick aninhado (rescan/stop) para
-// um servico cujo callback ainda esta na pilha — liberar a tabela ali
-// deixaria o require() do callback lendo memoria livre. O cemiterio segura
-// os ponteiros ate um ponto provavelmente fora de dispatch: o fim do tick
-// MAIS EXTERNO (depois de drainTimers) e o destroyHeap.
-std::vector<void*> s_deadDeps;
-
-void drainDeadDeps() {
-    for (size_t i = 0; i < s_deadDeps.size(); i++) {
-        void* p = s_deadDeps[i];
-        jsDepsFree(&p);
-    }
-    s_deadDeps.clear();
-}
-
-// Fecha a profundidade: no retorno do tick MAIS EXTERNO nenhuma tabela esta
-// ativa/salva — lugar seguro para soltar o cemiterio.
-struct TickDepth {
-    TickDepth() { s_tickDepth++; }
-    ~TickDepth() {
-        if (--s_tickDepth == 0) drainDeadDeps();
-    }
-    TickDepth(const TickDepth&) = delete;
-    TickDepth& operator=(const TickDepth&) = delete;
+// Um binding pode chamar present() durante a carga ou um callback. Um
+// segundo pump nao pode trocar a lista, soltar a thread ou as deps ainda
+// em uso. As requisicoes ficam pendentes ate o proximo giro da task.
+std::atomic_flag s_inTick = ATOMIC_FLAG_INIT;
+struct TickGuard {
+    ~TickGuard() { s_inTick.clear(std::memory_order_release); }
 };
 
 // Guard do estado dos servicos (recursivo: o tick chama discover)
@@ -161,15 +146,11 @@ void logPrint(void*, const char* fmt, ...) {
 
 void discover() {
     SvcGuard g;  // o rescan RECONSTRói s_apps: leitores (info/stop) fora
-    // tabelas de deps dos servicos antigos vao para o cemiterio antes da
-    // reconstrucao (o discover pode rodar num tick aninhado, com o dispatch
-    // de um callback pai ainda na pilha — liberar aqui seria UAF)
+    // No rescan, o tick ja soltou as threads e as deps antes de entrar.
+    std::string paused[kMaxServices];
+    int pausedCount = 0;
     for (auto& a : s_apps) {
-        if (a.depsTable != nullptr) {
-            s_deadDeps.push_back(a.depsTable);
-            a.depsTable = nullptr;
-        }
-        a.depsCount = 0;
+        if (a.manualStop) paused[pausedCount++].swap(a.pkg);
     }
     s_apps.clear();
     s_installs.clear();
@@ -177,13 +158,14 @@ void discover() {
     for (int i = 0; i < n; i++) {
         if (!LauncherUI::appEntryIsFolder(i)) continue;  // .js avulso nao tem servico
         const std::string& path = LauncherUI::appEntryPath(i);
-        std::string json = FileSystem::readTextFile((path + "/app.json").c_str());
+        const bool setup = FileSystem::exists((path + "/install.sh").c_str());
+        if (!setup && !LauncherUI::appEntryMayHaveService(i)) continue;
+        std::string json = FileSystem::readManifest((path + "/app.json").c_str());
         if (json.empty()) continue;
         // install.sh (API 42): roda 1x por versao, restrito a propria pasta
         // e ao proprio /local/data/<pkg> (o shell ja tem if/while/vars,
         // redirecao ">" e comandos de arquivo — nada de JS para isto)
-        if (FileSystem::exists((path + "/install.sh").c_str()) &&
-            FileSystem::getFileSize((path + "/install.sh").c_str()) <= 16 * 1024) {
+        if (setup && FileSystem::getFileSize((path + "/install.sh").c_str()) <= 16 * 1024) {
             std::string ver = FileSystem::parseJsonValue(json, "version");
             std::string pkg = LauncherUI::appEntryPkg(i);
             // o cd do job e textual (shell sem aspas): pasta com espaco nunca
@@ -212,6 +194,10 @@ void discover() {
         a.name = LauncherUI::appEntryName(i);
         a.file = svcFile;
         a.isSystem = LauncherUI::appEntryIsSystem(i);
+        a.clockOwner = a.isSystem && a.pkg == "celeros.nucleo";
+        for (int j = 0; j < pausedCount; ++j) {
+            if (a.pkg == paused[j]) a.stopped = a.manualStop = true;
+        }
         // O servico herda o consentimento do app: DECLARADAS & CONCEDIDAS
         // (mesmo masking do launch — sem grant o servico nem comeca; o 1o
         // consentimento acontece no 1o launch do app pelo launcher).
@@ -219,7 +205,10 @@ void discover() {
         if (AppGrants::lookup(a.pkg, a.dir, &granted)) {
             a.perms = LauncherUI::appEntryPerms(i) & granted;
         }
-        s_apps.push_back(a);
+        // Slot estavel ate o rescan: svc start reaproveita a posicao que
+        // releaseThread limpou. Acrescentar no fim crescia a cada reinicio.
+        a.stashIdx = s_apps.size();
+        s_apps.push_back(std::move(a));
     }
 }
 
@@ -231,6 +220,7 @@ void noteCrash(SvcApp& a, const char* err) {
         // migradas do firmware moram aqui)
         a.restarts++;
         a.backoffAt = millis() + kBackoffMs;
+        if (!a.backoffAt) a.backoffAt = 1;  // zero e a sentinela, mesmo no wrap
         a.needsLoad = true;
         a.running = false;
         celer_log_printf("[svc] %s: reinicio agendado (60 s)\n", a.name.c_str());
@@ -258,12 +248,25 @@ void svcFatal(void* udata, const char* msg) {
     ESP.restart();
 }
 
-bool ensureHeap() {
+bool ensureHeap(uint32_t now) {
     if (s_heap != nullptr) return true;
+    if (!s_heapRetry.ready(now)) return false;
     if (!Board::profile().hasPsram) {
-        size_t freeB = heap_caps_get_free_size(MALLOC_CAP_8BIT) +
-                       heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
+        auto available = [] {
+            return heap_caps_get_free_size(MALLOC_CAP_8BIT) +
+                   heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
+        };
+        size_t freeB = available();
+#if CONFIG_CELEROS_UI
+        // Sem PSRAM o host esta suspenso durante o app. No launcher, tente
+        // recuperar os icones descartaveis uma vez antes de adiar a carga.
+        if (freeB < kNoPsramMinFree && !s_heapRetry.waiting) {
+            Icon::releaseAll();
+            freeB = available();
+        }
+#endif
         if (freeB < kNoPsramMinFree) {
+            s_heapRetry.defer(now);
             static uint32_t lastLog = 0;
             if (millis() - lastLog > 60000) {
                 lastLog = millis();
@@ -274,32 +277,37 @@ bool ensureHeap() {
         }
     }
     s_heap = duk_create_heap(CelerKernel::heapAlloc, CelerKernel::heapRealloc,
-                             CelerKernel::heapFree, nullptr, svcFatal);
-    if (s_heap == nullptr) return false;
+                             CelerKernel::heapFree, CelerKernel::kBackgroundHeap, svcFatal);
+    if (s_heap == nullptr) {
+        s_heapRetry.defer(now);
+        return false;
+    }
+    s_heapRetry.waiting = false;
     JSBindings::timersResetSvc();
     celer_log_println("[svc] heap criado");
     return true;
 }
 
-void destroyHeap() {
-    SvcGuard g;  // zera as threads: info() do shell nao ve estado pela metade
+// Sob SvcGuard e fora de dispatch. Um heap ja sem threads nao precisa
+// repetir o releaseOwner (o app em foreground pode ter retomado a USB).
+void dropHeap() {
     if (s_heap != nullptr) {
         duk_destroy_heap(s_heap);
         s_heap = nullptr;
+        JSBindings::timersResetSvc();
     }
+}
+
+void destroyHeap() {  // sob SvcGuard
+    dropHeap();
     for (auto& a : s_apps) {
         UsbHost::releaseOwner(a.pkg.c_str());  // heap morre: solta USB do servico
         a.thr = nullptr;
         a.running = false;
         a.needsLoad = !a.stopped;
-        if (a.depsTable != nullptr) {  // cemiterio: suspensoForApp nao roda em dispatch
-            s_deadDeps.push_back(a.depsTable);
-            a.depsTable = nullptr;
-            a.depsCount = 0;
-        }
+        jsDepsFree(&a.depsTable);
+        a.depsCount = 0;
     }
-    JSBindings::timersResetSvc();
-    drainDeadDeps();  // fora de dispatch: pode liberar de verdade
 }
 
 // Solta a thread do servico: timers mortos e a referencia do stash (raiz
@@ -310,12 +318,7 @@ void releaseThread(SvcApp& a) {
     // preso a um heap que nao existe mais (o app HID perde o teclado para
     // sempre apos um svc stop).
     UsbHost::releaseOwner(a.pkg.c_str());
-    // deps do servico: a tabela vai para o cemiterio (pode haver dispatch
-    // em curso nesta profundidade — ver TickDepth/drainDeadDeps)
-    if (a.depsTable != nullptr) {
-        s_deadDeps.push_back(a.depsTable);
-        a.depsTable = nullptr;
-    }
+    jsDepsFree(&a.depsTable);  // fora de dispatch, depois de jsDepsSvcEnd
     a.depsCount = 0;
     if (a.thr != nullptr) {
         JSBindings::timersClearCtx(a.thr);
@@ -335,16 +338,21 @@ void releaseThread(SvcApp& a) {
 // Os bindings leem pkg/perms/pasta NO MOMENTO da chamada (Storage, jail do
 // FS, require): sem a troca por callback, o servico rodava com a identidade
 // do ultimo app em foreground — ou PERM_ALL no boot, antes do 1o launch.
+uint32_t s_slotStartMs;
+SvcApp* s_slotOwner = nullptr;  // estavel ate finishSlot sob SvcGuard
 void svcSlotBegin(duk_context* tctx) {
+    s_slotStartMs = millis();
+    s_slotOwner = nullptr;
     for (auto& a : s_apps) {
         if (a.thr != tctx || !a.running) continue;
+        s_slotOwner = &a;
         JSBindings::svcIdentity(tctx, a.pkg.c_str(), a.perms, a.dir.c_str());
         // deps compartilhadas DELE (pinadas na carga): o require() do callback
         // cai na versao do servico, nao na do ultimo app em foreground. So
         // ponteiro — leitura de flash nenhuma aqui dentro.
         jsDepsSvcBegin(a.depsTable, a.depsCount);
         // janela FRESCA por callback: o setInterval de 1 s chega com o
-        // s_jsSliceStart do giro anterior — sem isto o primeiro interrupt
+        // inicio do giro anterior — sem isto o primeiro interrupt
         // via 1000 ms > 250 ms e o callback morria de "execution timeout"
         // (bancada 2026-10-17: Regras entrava "no ar" e caia no 1o tick)
         CelerKernel::noteAppYield();
@@ -352,19 +360,36 @@ void svcSlotBegin(duk_context* tctx) {
     }
 }
 
-void svcSlotEnd(duk_context* tctx) {
-    jsDepsSvcEnd();  // devolve a tabela do ocupante (espelho do begin, LIFO)
+// O retorno ou erro ja saiu da pilha. releaseThread pode destruir tctx.
+void finishSlot(duk_context* tctx, const char* err) {
+    jsDepsSvcEnd();
     JSBindings::svcIdentityRestore();
-    if (SvcApi::consumeStopRequest()) {  // Service.stop() do proprio servico
-        for (auto& a : s_apps) {
-            if (a.thr != tctx) continue;
-            releaseThread(a);
-            a.stopped = true;
-            celer_log_printf("[svc] %s: Service.stop()\n", a.name.c_str());
-            break;
-        }
+    const bool stop = SvcApi::consumeStopRequest();
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - s_slotStartMs;
+    SvcApp* owner = s_slotOwner;
+    s_slotOwner = nullptr;
+    if (!owner || owner->thr != tctx) return;
+    SvcApp& a = *owner;
+    a.activity.finish(now, elapsed);
+    if (elapsed >= 4 * kTickBudgetMs && (!a.slowLogAt || now - a.slowLogAt >= 30000)) {
+        a.slowLogAt = now;
+        celer_log_printf("[svc] %s: callback lento (%u ms)\n", a.pkg.c_str(), (unsigned)elapsed);
     }
+    if (!stop && err == nullptr) {
+        if (a.clockOwner) s_clock.noteSuccess((uint32_t)(esp_timer_get_time() / 1000000));
+        return;
+    }
+    if (stop) {
+        a.stopped = true;
+        celer_log_printf("[svc] %s: Service.stop()\n", a.name.c_str());
+    } else {
+        noteCrash(a, err);
+    }
+    releaseThread(a);
 }
+
+void svcSlotEnd(duk_context* tctx) { finishSlot(tctx, nullptr); }
 
 void svcSlotCrash(duk_context* tctx, const char* err) {
     // err aponta para a string do erro NO HEAP Duktape (duk_safe_to_string
@@ -374,17 +399,8 @@ void svcSlotCrash(duk_context* tctx, const char* err) {
     // ANTES de soltar.
     char errCopy[96] = {0};
     if (err != nullptr) snprintf(errCopy, sizeof(errCopy), "%s", err);
-    err = errCopy;
-    duk_pop(tctx);  // o valor do erro deixado pelo pcall falho
-    for (auto& a : s_apps) {
-        if (a.thr != tctx) continue;
-        noteCrash(a, err);
-        JSBindings::timersClearCtx(tctx);  // timers do morto nao refirem
-        // solta a thread: o loadService no-opa com thr vivo, e o reinicio
-        // (system, backoff) precisa recarregar do zero
-        releaseThread(a);
-        return;
-    }
+    duk_pop(tctx);
+    finishSlot(tctx, errCopy);
 }
 
 // Carrega o service.js do servico como PROGRAMA na thread dele. A referencia
@@ -416,12 +432,9 @@ void loadService(SvcApp& a) {
         duk_dup(s_heap, -1);                     // [stash, arr, arr]
         duk_put_prop_string(s_heap, -3, "svcs"); // [stash, arr]
     }
-    const duk_size_t idx = duk_get_length(s_heap, -1);
-    a.stashIdx = idx;
-
     duk_push_thread_new_globalenv(s_heap);       // [stash, arr, thr]
     a.thr = duk_require_context(s_heap, -1);
-    duk_put_prop_index(s_heap, -2, idx);         // [stash, arr] (stash e o dono)
+    duk_put_prop_index(s_heap, -2, a.stashIdx);  // [stash, arr] (stash e o dono)
     duk_pop_2(s_heap);                           // []
     // Pilha de valores PRE-CRESCIDA (512 entradas): o crescimento on-demand
     // dentro do callback roda com o aparelho ja carregado — o my_alloc recusa
@@ -443,36 +456,21 @@ void loadService(SvcApp& a) {
     JSBindings::svcIdentity(a.thr, a.pkg.c_str(), a.perms, a.dir.c_str());
     SvcApi::install(a.thr, a.pkg.c_str(), a.perms, a.dir.c_str());
 
-    // malloc + JsStripper, igual ao main.js: o std::string do readTextFile
-    // segurava o fonte cru durante o compile e o top-level. O bloco sai
-    // antes do pcall.
-    char* src = (char*)malloc(sz + 1);
-    if (src == nullptr) {
-        noteCrash(a, "sem RAM para o service.js");
+    size_t len;
+    bool oom;
+    char* src = CelerKernel::loadSource(path.c_str(), len, oom, sz);
+    if (!src) {
+        noteCrash(a, oom ? "sem RAM para o service.js" : "service.js vazio ou leitura incompleta");
         JSBindings::svcIdentityRestore();
         JSBindings::timersUseSvcHost(false);
         JSBindings::timersClearCtx(a.thr);
         releaseThread(a);
         return;
     }
-    FILE* sf = fopen(path.c_str(), "rb");
-    const size_t got = sf != nullptr ? fread(src, 1, sz, sf) : 0;
-    if (sf != nullptr) fclose(sf);
-    celer::JsStripper strip(src);
-    strip.feed(src, got);
-    size_t len = strip.finish();
-    src[len] = 0;
-    if (len == 0) {
-        free(src);
-        noteCrash(a, "service.js vazio");
-        JSBindings::svcIdentityRestore();
-        JSBindings::timersUseSvcHost(false);
-        JSBindings::timersClearCtx(a.thr);
-        releaseThread(a);
-        return;
+    if (len < sz && Board::profile().hasPsram) {
+        char* shrunk = (char*)realloc(src, len + 1);
+        if (shrunk) src = shrunk;
     }
-    char* shrunk = (char*)realloc(src, len + 1);
-    if (shrunk != nullptr) src = shrunk;
     // require() do top-level consulta as deps DO SERVICO (antes: as do
     // ultimo app, ou nenhuma no boot). Sem caminho de saida entre begin e
     // end: pcompile/pcall devolvem codigo, nao lancam.
@@ -482,14 +480,13 @@ void loadService(SvcApp& a) {
     free(src);
     if (rc == DUK_EXEC_SUCCESS) {
         CelerKernel::noteAppYield();  // janela fresca para o top-level
-        CelerKernel::setExecSliceMs(kSvcSliceMs);
         rc = duk_pcall(a.thr, 0);
-        CelerKernel::setExecSliceMs(kAppSliceMs);
     }
     jsDepsSvcEnd();
     JSBindings::svcIdentityRestore();
     JSBindings::timersUseSvcHost(false);
-    if (rc != DUK_EXEC_SUCCESS) {
+    const bool stop = SvcApi::consumeStopRequest();
+    if (rc != DUK_EXEC_SUCCESS && !stop) {
         const char* err = duk_safe_to_string(a.thr, -1);
         noteCrash(a, err);
         JSBindings::timersClearCtx(a.thr);  // timers do morto nao refirem
@@ -498,7 +495,7 @@ void loadService(SvcApp& a) {
         return;
     }
     duk_pop(a.thr);  // resultado do top-level
-    if (SvcApi::consumeStopRequest()) {  // Service.stop() no top-level
+    if (stop) {  // Service.stop() no top-level
         releaseThread(a);
         a.stopped = true;
         celer_log_printf("[svc] %s: Service.stop() no top-level\n", a.name.c_str());
@@ -510,20 +507,18 @@ void loadService(SvcApp& a) {
 }
 
 // Drena os timers do host de servicos (JsTimers: slots com ctx por servico)
-void drainTimers() {
-    JSBindings::timersUseSvcHost(true);
+bool drainTimers(uint32_t startMs) {
     // o timersTick dispara no ctx de CADA slot; o ctx passado so cobre slots
     // antigos sem ctx (nunca ocorre: timerStart sempre grava)
     duk_context* any = nullptr;
     for (auto& a : s_apps) {
         if (a.running && a.thr != nullptr) { any = a.thr; break; }
     }
-    if (any != nullptr) {
-        CelerKernel::setExecSliceMs(kSvcSliceMs);  // callback nao herda a fatia do app
-        JSBindings::timersTick(any);
-        CelerKernel::setExecSliceMs(kAppSliceMs);
-    }
+    if (any == nullptr) return false;
+    JSBindings::timersUseSvcHost(true);
+    JSBindings::timersTick(any, startMs, kTickBudgetMs);
     JSBindings::timersUseSvcHost(false);
+    return true;
 }
 
 }  // namespace
@@ -538,6 +533,9 @@ void init() {
     s_mux = xSemaphoreCreateRecursiveMutex();
     JSBindings::timersSvcHooks(svcSlotBegin, svcSlotEnd, svcSlotCrash);
     SvcGuard g;
+    // Consome o scan do boot aqui. Um novo pedido DURANTE a descoberta
+    // continua pendente para o tick seguinte.
+    LauncherUI::svcDirty = false;
     discover();
     // o heap nasce LAZY no primeiro tick — o boot critico nao paga por ele
     celer_log_printf("[svc] %u servico(s) declarado(s)\n", (unsigned)s_apps.size());
@@ -545,11 +543,12 @@ void init() {
 
 void tick(bool inApp) {
     (void)inApp;
-    if (s_suspended) return;  // resumeAfterApp reativa; o watchdog do
-    // TimeManager assume (s_lastTickMs velho = servico "sem girar")
-    TickDepth depth;  // reentrancia + cemiterio de deps no giro mais externo
-    (void)depth;
-    SvcGuard g;  // estado dos servicos exclusivo do pump enquanto gira
+    if (s_suspended) return;  // caminho quente do present sem PSRAM
+    // O outro pump nao espera um callback potencialmente bloqueante.
+    if (s_inTick.test_and_set(std::memory_order_acquire)) return;
+    TickGuard tickGuard;
+    SvcGuard g;
+    if (s_suspended) return;
     if (LauncherUI::svcDirty) {
         LauncherUI::svcDirty = false;  // apps mudaram: redescobre (install/remocao)
         for (auto& a : s_apps) releaseThread(a);  // nada de zumbi do rescan
@@ -582,50 +581,46 @@ void tick(bool inApp) {
         return;  // um por giro: script pode ser pesado (rm/arquivo)
     }
 
-    if (!s_stopReq.empty()) {  // svc stop do shell: duk work so na task do pump
-        for (auto& a : s_apps) {
-            if (a.pkg != s_stopReq) continue;
-            releaseThread(a);
-            a.stopped = true;
-            celer_log_printf("[svc] %s: parado (svc stop)\n", a.name.c_str());
-            break;
-        }
-        s_stopReq.clear();
-    }
-    // Sem servico declarado: nao cria o heap Duktape do svchost (RAM interna
-    // permanente) e deixa s_lastTickMs envelhecer — o watchdog do
-    // TimeManager entao mantem as cadencias nativas de relogio.
-    if (s_apps.empty()) return;
-    if (!ensureHeap()) return;
-
+    if (s_apps.empty() && s_heap == nullptr) return;
     uint32_t t0 = millis();
     for (auto& a : s_apps) {
-        if (a.stopped) continue;
+        if (a.stopped) {
+            if (a.thr != nullptr) releaseThread(a);
+            continue;
+        }
         if (a.backoffAt != 0) {
-            if ((int32_t)(millis() - a.backoffAt) < 0) continue;
+            if ((int32_t)(t0 - a.backoffAt) < 0) continue;
             a.backoffAt = 0;
         }
         if (a.needsLoad) {
+            if (!ensureHeap(t0)) return;  // so aloca quando ha uma carga pronta
             // startService marcou needsLoad num servico VIVO: (re)carga agora
             // (contrato do header) — solta a thread velha antes de carregar;
             // sem isto o svc start em servico no ar era no-op silencioso
             if (a.thr != nullptr) releaseThread(a);
             loadService(a);
-            if (millis() - t0 > kTickBudgetMs) return;  // round-robin
+            const uint32_t elapsed = millis() - t0;
+            if (elapsed >= kTickBudgetMs) {
+                DeviceStats::noteSvcTick(elapsed, kTickBudgetMs);
+                return;
+            }
             continue;
         }
     }
-    drainTimers();
-    // So conta como "svchost girou" quem drenou de verdade: antes a marca
-    // era posta antes do ensureHeap/servicos e o fallback nativo de SNTP/
-    // saveEpoch/RTC nunca assumia com o servico parado ou quebrado.
-    s_lastTickMs = millis();
+    if (s_heap == nullptr) return;
+    if (!drainTimers(t0)) {
+        // Ultimo servico parou, foi removido ou aguarda o reinicio.
+        dropHeap();
+        return;  // deixa o watchdog do TimeManager assumir
+    }
+    s_lastTickMs.store(millis(), std::memory_order_relaxed);
     // telemetria do pump (top/svc): media e overrun do orcamento por giro
     DeviceStats::noteSvcTick(millis() - t0, kTickBudgetMs);
 }
 
 void suspendForApp() {
     if (Board::profile().hasPsram) return;  // PSRAM: servico segue com app aberto
+    SvcGuard g;
     if (s_suspended) return;
     destroyHeap();
     s_suspended = true;
@@ -634,6 +629,8 @@ void suspendForApp() {
 
 void resumeAfterApp() {
     if (!s_suspended) return;
+    SvcGuard g;
+    s_heapRetry.waiting = false;  // o app devolveu o heap
     s_suspended = false;
     celer_log_println("[svc] volta do suspension");
 }
@@ -645,7 +642,8 @@ bool stopService(const std::string& pkg) {
     SvcGuard g;
     for (auto& a : s_apps) {
         if (a.pkg != pkg) continue;
-        s_stopReq = pkg;
+        a.manualStop = a.stopped = true;
+        a.backoffAt = 0;
         return true;
     }
     return false;
@@ -664,6 +662,7 @@ bool startService(const std::string& pkg) {
     for (auto& a : s_apps) {
         if (a.pkg != pkg) continue;
         a.stopped = false;
+        a.manualStop = false;
         a.needsLoad = true;
         a.backoffAt = 0;
         a.restarts = 0;
@@ -672,31 +671,40 @@ bool startService(const std::string& pkg) {
     return false;
 }
 
-Info info() {
+Info info(bool detail) {
     SvcGuard g;  // copia o estado sob o lock (o pump reconstrói a lista)
     Info in;
     in.found = (int)s_apps.size();
+    if (detail) in.apps.reserve(s_apps.size());
     for (auto& a : s_apps) {
         if (a.running && !a.stopped) in.running++;
+        if (!detail) continue;
         SvcState st;
         st.pkg = a.pkg;
         st.name = a.name;
-        st.running = a.running;
+        st.running = a.running && !a.stopped;
+        st.activity = a.activity;
         st.stopped = a.stopped;
         st.suspended = s_suspended && !a.stopped;
         st.restarts = a.restarts;
         st.backingOff = a.backoffAt != 0;
-        st.backoffRemainMs =
-            a.backoffAt != 0 && (int32_t)(a.backoffAt - millis()) > 0 ? a.backoffAt - millis() : 0;
+        const int32_t left = (int32_t)(a.backoffAt - millis());
+        st.backoffRemainMs = st.backingOff && left > 0 ? (uint32_t)left : 0;
         snprintf(st.lastErr, sizeof(st.lastErr), "%s", a.lastErr);
-        in.apps.push_back(st);
+        in.apps.push_back(std::move(st));
     }
     in.heapAlive = s_heap != nullptr;
     in.suspended = s_suspended;
     return in;
 }
 
-uint32_t lastTickAgoMs() { return millis() - s_lastTickMs; }
+uint32_t lastTickAgoMs() {
+    const uint32_t last = s_lastTickMs.load(std::memory_order_relaxed);
+    return millis() - last;
+}
+bool clockServiceStale() {
+    return s_clock.stale((uint32_t)(esp_timer_get_time() / 1000000));
+}
 
 }  // namespace AppServices
 

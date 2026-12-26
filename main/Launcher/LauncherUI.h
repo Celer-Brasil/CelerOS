@@ -53,10 +53,13 @@ public:
     static int appEntryCount();
     static const std::string& appEntryPath(int i);
     static const std::string& appEntryName(int i);
+#if CONFIG_CELEROS_UI
     static const std::string& appEntryIcon(int i);   // nome em /local/icons ("" = tile)
+#endif
     static bool appEntryIsSystem(int i);
     static bool appEntryTopbar(int i);
     static bool appEntryIsFolder(int i);
+    static bool appEntryMayHaveService(int i);
     static uint32_t appEntryPerms(int i);      // DECLARADAS no app.json
     static const std::string& appEntryPkg(int i);
     // Consentimento (AppGrants): declaradas que o usuario ainda nao
@@ -95,12 +98,15 @@ private:
         std::string path;   // pasta do app ou .js avulso
         std::string name;   // nome exibido (app.json ou arquivo)
         std::string pkg;    // packageName do app.json (dedup)
+#if CONFIG_CELEROS_UI
         std::string icon;   // icone ("" = sem)
+#endif
         uint32_t perms;     // capabilities declaradas (F4)
         int order;          // "order" do app.json (sistema primeiro)
         bool isFolder;      // pasta com app.json (false = .js legado)
         bool isSystem;      // "system": true (e concedido)
         bool topbar;        // "topbar": true (faixa fixa; ausente = retratil)
+        bool mayHaveService; // pista do scan para evitar segunda leitura de app.json
         // Contrato do runtime (API 56), lido do app.json no scan:
         std::string mainFile;  // "main" (default main.js; validado)
         std::string version;   // "version" (App.info().version)

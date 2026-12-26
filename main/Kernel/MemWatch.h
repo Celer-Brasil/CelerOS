@@ -14,21 +14,20 @@
 namespace MemWatch {
 
 // Limiares do MemoryCheckerService do Tactility (free < 10 KB ou maior bloco
-// < 2 KB) + margem de re-arme em 14 KB livres.
+// < 2 KB) + margem de rearme em 14 KB livres e bloco de 3 KB.
 constexpr uint32_t kLowFreeBytes = 10 * 1024;
 constexpr uint32_t kLowLargestBytes = 2 * 1024;
 constexpr uint32_t kOkFreeBytes = 14 * 1024;
+constexpr uint32_t kOkLargestBytes = 3 * 1024;
 
 enum class Level : uint8_t { Ok = 0, Low = 1 };
 
 // Decide o nivel com histerese: em Low, so volta a Ok quando free >=
-// kOkFreeBytes E o maior bloco >= kLowLargestBytes. Em Ok, cai para Low se
-// free < kLowFreeBytes OU o maior bloco < kLowLargestBytes. Bordas exatas
-// contam como Ok (comparacao e estrita). Inline para o teste host linkar
-// sem o .cpp (que depende de ESP-IDF).
+// kOkFreeBytes E o maior bloco >= kOkLargestBytes. Em Ok, cai para Low se
+// free < kLowFreeBytes OU o maior bloco < kLowLargestBytes.
 inline Level classify(uint32_t freeBytes, uint32_t largestBytes, Level was) {
     if (was == Level::Low) {
-        const bool recovered = freeBytes >= kOkFreeBytes && largestBytes >= kLowLargestBytes;
+        const bool recovered = freeBytes >= kOkFreeBytes && largestBytes >= kOkLargestBytes;
         return recovered ? Level::Ok : Level::Low;
     }
     const bool low = freeBytes < kLowFreeBytes || largestBytes < kLowLargestBytes;

@@ -54,7 +54,10 @@ CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
 CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE=y
 CONFIG_FREERTOS_UNICORE=y
 CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
-CONFIG_MBEDTLS_IRAM_8BIT_MEM_ALLOC=y
+# Alocador do TLS em main/Kernel/Core/TlsReserve.cpp: a mesma politica do
+# MBEDTLS_IRAM_8BIT_MEM_ALLOC, mais um bloco contiguo guardado para o app
+# com rede (sem ele o https falhava com a memoria fragmentada).
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 # CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
 # Buffers TLS FIXOS (16KB RX + 4KB TX): o modo IRAM so desvia alocacoes >= 4KB.
 # CONFIG_MBEDTLS_DYNAMIC_BUFFER is not set

@@ -39,7 +39,10 @@ namespace celer {
 
 class JsStripper {
 public:
-    explicit JsStripper(char* out = nullptr) : m_out(out) {}
+    // Se a segunda leitura produzir mais codigo que a primeira, continua
+    // contando para o chamador detectar a diferenca, sem exceder o bloco.
+    explicit JsStripper(char* out = nullptr, size_t capacity = SIZE_MAX)
+        : m_out(out), m_capacity(capacity) {}
 
     void feed(const char* in, size_t n) {
         for (size_t i = 0; i < n; i++) {
@@ -64,6 +67,7 @@ private:
     enum State { Code, Str, LineComment, BlockComment, Regex };
 
     char* m_out;
+    size_t m_capacity;
     size_t m_n = 0;
     State m_s = Code;
     char m_quote = 0;
@@ -106,7 +110,7 @@ private:
     }
 
     void emit(char c) {
-        if (m_out) m_out[m_n] = c;
+        if (m_out && m_n < m_capacity) m_out[m_n] = c;
         m_n++;
     }
 

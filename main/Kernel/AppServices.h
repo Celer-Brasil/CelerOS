@@ -22,6 +22,7 @@
  */
 
 #if CONFIG_CELEROS_APP_SERVICES
+#include "ServiceHealth.h"
 
 namespace AppServices {
 
@@ -32,6 +33,7 @@ struct SvcState {
     bool stopped = false;   // svc stop / erro (nao recarrega)
     bool suspended = false; // heap suspenso (sem PSRAM, app aberto)
     int restarts = 0;       // reinicios usados (system ganha 1)
+    Activity activity;
     bool backingOff = false;
     uint32_t backoffRemainMs = 0; // quanto falta do backoff (0 = nao esta)
     char lastErr[80] = {0};       // motivo da ultima falha ("" = nenhuma)
@@ -62,12 +64,12 @@ void resumeAfterApp();
 bool stopService(const std::string& pkg);   // para ate o proximo boot/start
 bool startService(const std::string& pkg);  // (re)carrega agora
 bool rerunSetup(const std::string& pkg);    // esquece o marcador do install.sh
-Info info();
+Info info(bool detail = true);  // top so precisa dos totais
 
-// Watchdog do TimeManager: ms desde o ultimo giro do svchost (o fallback
-// nativo das cadencias do tempo volta quando o servico morre e ninguem
-// ticka ha tempo demais)
-uint32_t lastTickAgoMs();}  // namespace AppServices
+// O giro do host e o progresso do servico do relogio sao independentes.
+uint32_t lastTickAgoMs();
+bool clockServiceStale();
+}  // namespace AppServices
 
 #else  // !CONFIG_CELEROS_APP_SERVICES
 
@@ -80,8 +82,9 @@ inline bool stopService(const std::string&) { return false; }
 inline bool startService(const std::string&) { return false; }
 inline bool rerunSetup(const std::string&) { return false; }
 struct Info { int found = 0; int running = 0; bool heapAlive = false; bool suspended = false; };
-inline Info info() { return Info{}; }
+inline Info info(bool = true) { return Info{}; }
 inline uint32_t lastTickAgoMs() { return 0xFFFFFFFFu; }  // stale: watchdog nativo ativo
+inline bool clockServiceStale() { return true; }
 }  // namespace AppServices
 
 #endif  // CONFIG_CELEROS_APP_SERVICES

@@ -239,12 +239,11 @@ void TimeManager::tick() {
 
     // API 42: o RETRY de SNTP (30 s) e a persistencia (10 min) migraram
     // para o servico JS do app Nucleo (data/apps/Nucleo/service.js). Aqui
-    // virou WATCHDOG: se o svchost nao gira ha 15 min (servico morto, svc
-    // parado a mao, build sem servicos) as cadencias voltam nativas — a
-    // hora do aparelho nunca fica orfa da politica JS.
+    // Sem callback bem-sucedido do Nucleo por 15 min, as cadencias voltam
+    // nativas mesmo quando outros servicos continuam rodando.
     static uint32_t lastTryMs = 0;
     static uint32_t lastSaveMs = 0;
-    const bool svcStale = AppServices::lastTickAgoMs() > 15u * 60u * 1000u;
+    const bool svcStale = AppServices::clockServiceStale();
     const bool valid = isTimeValid();
     if (svcStale && ntpEnabled && !valid && WebManager::isActive()) {
         uint32_t now = millis();

@@ -22,10 +22,11 @@ void tick() {
     if (now - s_lastMs < 1000) return;  // 1 Hz; unsigned cobre o wrap
     s_lastMs = now;
 
-    const uint32_t freeBytes =
-        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const uint32_t largestBytes =
-        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    // Uma coleta para as duas medidas, como em DeviceStats::take.
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
+    const uint32_t freeBytes = info.total_free_bytes;
+    const uint32_t largestBytes = info.largest_free_block;
 
     const Level next = classify(freeBytes, largestBytes, s_level);
     if (next == s_level) return;

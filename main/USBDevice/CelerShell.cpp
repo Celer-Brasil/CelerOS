@@ -714,7 +714,10 @@ int cmdTop(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         return 1;
     }
 
-    const uint64_t dTotalRt = b->totalRunTimeUs - a->totalRunTimeUs;
+    const uint64_t dTotalRt = b->totalRunTimeUs > a->totalRunTimeUs && a->taskCount
+        ? b->totalRunTimeUs - a->totalRunTimeUs : 0;
+    const uint32_t measuredMs = (uint32_t)((b->uptimeUs - a->uptimeUs) / 1000);
+    if (measuredMs) windowMs = measuredMs;
     const uint32_t secs = (uint32_t)(b->uptimeUs / 1000000ULL);
     print(ctx, "up %uh%um%us  CPU %u MHz  janela %ums%s\r\n",
           secs / 3600, (secs / 60) % 60, secs % 60, b->cpuFreqMHz, windowMs,
@@ -736,7 +739,7 @@ int cmdTop(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     const uint64_t dLoopBusy = b->loopBusyUs - a->loopBusyUs;
     const uint64_t dLoopTotal = b->loopTotalUs - a->loopTotalUs;
     if (dLoopTotal > 0) {
-        print(ctx, "loop OS: %u.%u%% busy\r\n", (unsigned)(dLoopBusy * 100 / dLoopTotal),
+        print(ctx, "loop OS: %u.%02u%% busy\r\n", (unsigned)(dLoopBusy * 100 / dLoopTotal),
               (unsigned)((dLoopBusy * 10000 / dLoopTotal) % 100));
     } else {
         print(ctx, "loop OS: parado (app aberto bombeia pelo present)\r\n");
@@ -773,7 +776,7 @@ int cmdTop(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     // do pump (DeviceStats, incrementados pelo AppServices::tick) na janela.
     // Contadores sao cumulativos desde o boot: "pior" e o maximo historico.
     {
-        AppServices::Info svc = AppServices::info();
+        AppServices::Info svc = AppServices::info(false);
         if (svc.found == 0) {
             print(ctx, "svchost: sem servicos declarados\r\n");
         } else {
@@ -795,20 +798,19 @@ int cmdTop(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         }
     }
 
-    // delta de runtime por task (pareada pelo nome) + ordenacao por CPU desc
+    // Pareia pelo numero de criacao. Nomes podem repetir ou ser truncados.
     uint32_t idx[DeviceStats::kMaxTasks];
     uint64_t dRt[DeviceStats::kMaxTasks];
     uint32_t n = 0;
     for (uint32_t i = 0; i < b->taskCount; i++) {
-        uint64_t base = 0;
+        uint64_t base = a->truncated ? b->tasks[i].runTimeUs : 0;
         for (uint32_t j = 0; j < a->taskCount; j++) {
-            if (strcmp(a->tasks[j].name, b->tasks[i].name) == 0) {
+            if (a->tasks[j].id == b->tasks[i].id) {
                 base = a->tasks[j].runTimeUs;
-                a->tasks[j].name[0] = '\0';  // nomes iguais: parea 1 a 1
                 break;
             }
         }
-        dRt[n] = b->tasks[i].runTimeUs - base;
+        dRt[n] = b->tasks[i].runTimeUs >= base ? b->tasks[i].runTimeUs - base : 0;
         idx[n] = i;
         n++;
     }
@@ -883,6 +885,7 @@ int cmdInfo(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
 
 // Diagnostico de cor: desenha, le de volta e imprime o conteudo do fb
 int cmdColorBars(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
+#if CONFIG_CELEROS_UI
     CelerDisplay& tft = Board::display();
     char line[96];
     snprintf(line, sizeof(line), "depth=%u rot=%u w=%u h=%u\r\n",
@@ -919,6 +922,10 @@ int cmdColorBars(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     print(ctx, line);
     print(ctx, "feito\r\n");
     return 0;
+#else
+    print(ctx, "placa sem display\r\n");
+    return 1;
+#endif
 }
 
 int cmdRescan(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
@@ -1010,6 +1017,13 @@ int cmdSvc(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
                 print(ctx, "  backoff   : %ums restantes\r\n", (unsigned)s.backoffRemainMs);
             }
             print(ctx, "  reinicios : %d\r\n", s.restarts);
+            if (s.activity.callbacks) {
+                print(ctx, "  callbacks : %u, ultimo ha %ums, pior %ums\r\n",
+                      (unsigned)s.activity.callbacks, (unsigned)(millis() - s.activity.lastMs),
+                      (unsigned)s.activity.worstMs);
+            } else {
+                print(ctx, "  callbacks : nenhum\r\n");
+            }
             if (s.lastErr[0] != '\0') {
                 print(ctx, "  ult. erro : %s\r\n", s.lastErr);
             }
@@ -1313,7 +1327,7 @@ int cmdGrant(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     // parada atras de um app aberto, o arquivo ja esta no lugar
     for (const char* base : {"/local/apps/", "/sd/apps/"}) {
         std::string dir = std::string(base) + target;
-        std::string json = FileSystem::readTextFile((dir + "/app.json").c_str());
+        std::string json = FileSystem::readManifest((dir + "/app.json").c_str());
         if (json.empty()) continue;
         size_t k = json.find("\"packageName\"");
         // O ':' tem que ser procurado DEPOIS da chave: npos+1 dava 0 e o q1

@@ -21,6 +21,8 @@ set(CELEROS_SRCS
     "WebManager/WifiSetupPortal.cpp"
     "OTA/OtaManager.cpp"
     "Kernel/Core/CelerKernel.cpp"
+    "Kernel/Core/CodeCache.cpp"
+    "Kernel/Core/TlsReserve.cpp"
     "Kernel/AppRunner.cpp"
     "Kernel/CrashRecord.cpp"
     "Kernel/TimeManager.cpp"
@@ -123,8 +125,8 @@ endif()
 # Perfil sem vidro (CELEROS_UI=n, placas headless): a pilha de video sai do
 # build — Kui, launcher visual, capturas, icones, fontes e as bindings de
 # desenho. O catalogo do LauncherUI (scan/launch/autostart) fica: sem ele o
-# shell/web nao abre app nenhum. LovyanGFX segue no REQUIRES: e header-only
-# e o BoardDisplay stub do devkit deriva dele (o custo real eram as fontes).
+# shell/web nao abre app nenhum. LovyanGFX fornece os headers comuns
+# e o miniz do AppZip. O painel headless nao instancia o motor grafico.
 if(NOT CONFIG_CELEROS_UI)
     list(REMOVE_ITEM CELEROS_SRCS
         "Assets/Fonts/CelerFonts.cpp"

@@ -53,4 +53,8 @@ extern duk_bool_t celer_exec_timeout_check(void *udata);
 #undef DUK_USE_BASE64_FASTPATH
 #undef DUK_USE_PARANOID_DATE_COMPUTATION
 #undef DUK_USE_SOURCE_NONBMP
+/* Tamanhos de tabela de propriedades em 16 bits: -8 B por objeto, funcao e
+ * template. O limite (65535 entradas num objeto) nao cabe na RAM destas placas.
+ */
+#define DUK_USE_OBJSIZES16
 #endif

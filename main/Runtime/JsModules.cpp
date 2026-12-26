@@ -32,9 +32,11 @@
 
 #include "JsInternal.h"
 #include "../Kernel/Core/CelerKernel.h"
+#include "../Boards/Board.h"
 #include "../Utils/JsStrip.h"
 #include "../Utils/Mem.h"
 #include "../FileSystem/FileSystem.h"
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -102,6 +104,17 @@ bool validDepVersion(const char* s) {
         if (*p != '.') return false;
     }
     return hasDigit;
+}
+
+// Sem RAM para o arquivo aberto o fopen falha com ENOMEM, e o app via "modulo
+// ausente" com o modulo no disco. O GC devolve o lixo do compile anterior.
+FILE* openModule(duk_context* ctx, const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f && errno == ENOMEM) {
+        duk_gc(ctx, 0);
+        f = fopen(path, "rb");
+    }
+    return f;
 }
 
 const SharedDep* findSharedDep(const char* mod) {
@@ -207,11 +220,9 @@ void jsDepsSvcEnd() {
 }
 
 duk_ret_t JSBindings::js_require(duk_context* ctx) {
-    const char* name = duk_require_string(ctx, 0);
-    size_t nlen = strlen(name);
-    if (nlen > 3 && strcmp(name + nlen - 3, ".js") == 0) nlen -= 3;
-    char mod[80];
-    char err[160];
+    duk_size_t nlen;
+    const char* name = duk_require_lstring(ctx, 0, &nlen);
+    if (nlen > 3 && memcmp(name + nlen - 3, ".js", 3) == 0) nlen -= 3;
 
     if (!validModuleName(name, nlen)) {
         // NAO ecoa o nome no duk_error: texto do app viraria format-string
@@ -219,23 +230,26 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         duk_error(ctx, DUK_ERR_ERROR,
                   "require: nome de modulo invalido (use [A-Za-z0-9_.-], sem caminho)");
     }
-    snprintf(mod, sizeof(mod), "%.*s", (int)nlen, name);
     if (s_appDir.empty()) {
         duk_error(ctx, DUK_ERR_ERROR,
                   "require: sem pasta de app (so funciona dentro de um app)");
     }
 
-    // path nao vai em mensagem de erro (a pasta pode ter caracteres do
-    // sideload): o modulo e identificado pelo nome validado acima
-    char path[192];
-    snprintf(path, sizeof(path), "%s/%s.js", s_appDir.c_str(), mod);
-
     // Cache no heap stash, chaveado pela PASTA + nome: no svchost o heap e
     // UNICO para todos os servicos — sem a pasta na chave, dois apps dando
     // require("utils") compartilhariam a instancia (e a pasta) do primeiro.
-    // 160 = pasta (no maximo /local/apps/<pkg de 64>) + "/" + nome (63) + NUL
-    char cacheKey[160];
-    snprintf(cacheKey, sizeof(cacheKey), "%s/%s", s_appDir.c_str(), mod);
+    char path[192];
+    char cacheKey[sizeof(path) - 3];  // deixa espaco para ".js" no caminho
+    const size_t dirLen = s_appDir.size();
+    const size_t keyLen = dirLen + 1 + nlen;
+    if (keyLen >= sizeof(cacheKey)) {
+        duk_error(ctx, DUK_ERR_ERROR, "require: caminho de modulo longo demais");
+    }
+    memcpy(cacheKey, s_appDir.data(), dirLen);
+    cacheKey[dirLen] = '/';
+    const char* mod = cacheKey + dirLen + 1;
+    memcpy(cacheKey + dirLen + 1, name, nlen);
+    cacheKey[keyLen] = '\0';
 
     // Cache no heap stash do app corrente: [.. name(0) stash(1) cache(2)]
     duk_push_heap_stash(ctx);
@@ -246,18 +260,19 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         duk_dup(ctx, -1);
         duk_put_prop_string(ctx, -3, "modules");
     }
-    if (duk_has_prop_string(ctx, 2, cacheKey)) {
-        duk_get_prop_string(ctx, 2, cacheKey);  // cache hit: devolve direto
-        duk_replace(ctx, 0);               // [hit, stash, cache] -> hit na base
-        duk_pop_n(ctx, 2);
-        return 1;
-    }
+    // O retorno indica presenca mesmo se o modulo exportou undefined.
+    if (duk_get_prop_lstring(ctx, 2, cacheKey, keyLen)) return 1;
+    duk_pop(ctx);  // undefined da consulta sem resultado
 
-    // Le o fonte e enxuga IN-PLACE (JsStripper: linhas preservadas). O
+    char err[160];
+    memcpy(path, cacheKey, keyLen);
+    memcpy(path + keyLen, ".js", 4);
+
+    // Le o fonte ja enxuto (JsStripper: linhas preservadas). O
     // wrapper abre na mesma linha do primeiro codigo do modulo.
     static const char kWrapA[] = "function(module,exports,require){";
     const size_t pre = sizeof(kWrapA) - 1;
-    FILE* f = fopen(path, "rb");
+    FILE* f = openModule(ctx, path);
     if (!f) {
         // Dep compartilhada (API 30): arquivo nao esta na pasta do app e o
         // deps.json referencia o nome -> cache publico do hub em
@@ -266,8 +281,9 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         if (dep) {
             snprintf(path, sizeof(path), "/local/modules/%s/%s/%s.js",
                      dep->name, dep->ver, dep->name);
-            f = fopen(path, "rb");
+            f = openModule(ctx, path);
         }
+        if (!f && errno == ENOMEM) duk_error(ctx, DUK_ERR_ERROR, "require: sem memoria p/ o modulo");
         if (!f) {
             if (dep)
                 snprintf(err, sizeof(err),
@@ -288,16 +304,35 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         snprintf(err, sizeof(err), "require: modulo %s acima de 256 KB", mod);
         jsThrowMsg(ctx, DUK_ERR_ERROR, err);
     }
+    const size_t need = fsz < 0 ? 0 : pre + (size_t)fsz + 2;
     char* src = nullptr;
-    if (fsz >= 0) src = (char*)malloc(pre + (size_t)fsz + 2);
+    uint32_t caps = MALLOC_CAP_DEFAULT;
+    // Sem PSRAM o fonte vai para a IRAM acessivel a byte, como o main.js: a
+    // DRAM fica para o bytecode e para o Wi-Fi.
+    if (need && !Board::profile().hasPsram) {
+        src = (char*)heap_caps_malloc(need, MALLOC_CAP_IRAM_8BIT);
+        if (src) caps = MALLOC_CAP_IRAM_8BIT;
+    }
+    if (need && !src) src = (char*)malloc(need);
     if (!src) {
         fclose(f);
         duk_error(ctx, DUK_ERR_ERROR, "require: sem memoria p/ o modulo");
     }
-    size_t got = fread(src + pre, 1, (size_t)fsz, f);
-    fclose(f);
     celer::JsStripper strip(src + pre);
-    strip.feed(src + pre, got);
+    size_t got = 0;
+    for (char chunk[512]; got < (size_t)fsz;) {
+        const size_t left = (size_t)fsz - got;
+        const size_t n = fread(chunk, 1, left < sizeof(chunk) ? left : sizeof(chunk), f);
+        if (n == 0) break;
+        strip.feed(chunk, n);
+        got += n;
+    }
+    const bool complete = got == (size_t)fsz && fgetc(f) == EOF && !ferror(f);
+    fclose(f);
+    if (!complete) {
+        free(src);
+        duk_error(ctx, DUK_ERR_ERROR, "require: leitura incompleta do modulo");
+    }
     size_t len = strip.finish();
     src[pre + len] = '\n';
     src[pre + len + 1] = '}';
@@ -306,7 +341,7 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
     // O bloco nasceu do tamanho CRU. Enxugar devolve o miolo ao heap antes
     // do compile (pico = fonte enxuto + bytecode, nao o arquivo com comentario).
     if (srcLen < pre + (size_t)fsz + 2) {
-        char* shrunk = (char*)realloc(src, srcLen);
+        char* shrunk = (char*)heap_caps_realloc(src, srcLen, caps);
         if (shrunk != nullptr) src = shrunk;
     }
 
@@ -362,7 +397,5 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
     duk_get_prop_string(ctx, 3, "exports");  // final
     duk_dup(ctx, 4);
     duk_put_prop_string(ctx, 2, cacheKey);   // cache atualizado (pasta/nome)
-    duk_replace(ctx, 0);                     // [final, stash, cache, module]
-    duk_pop_n(ctx, 3);
     return 1;
 }

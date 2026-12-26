@@ -162,6 +162,8 @@ jobs:
       - name: sdkconfig dos build dirs x defaults (chave morta reprova)
         shell: bash
         run: python3 tools/sdkconfig_check.py build-${{ matrix.board }}
+      - name: Firmware sem tela (runtime e perifericos no ELF)
+        run: python3 test/check_headless.py build-${{ matrix.board }}
       - name: Orcamento do slot OTA (min 64 KB por placa)
         shell: bash
         run: |

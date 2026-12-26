@@ -28,7 +28,6 @@ enum Ctx : uint8_t {
 };
 
 struct Service {
-    const char* name;          // diagnostico (log/boot)
     void (*tick)(bool inApp);  // chamado no contexto registrado
     uint8_t ctx;               // LOOP / PRESENT / ALWAYS
 };

@@ -4,7 +4,10 @@
 CONFIG_CELEROS_SDKCONFIG_BOARD="cyd"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
-CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+# 80 MHz: dobra a banda do cache de codigo (o firmware inteiro roda da
+# flash). Vale na gravacao por cabo: o clock mora no cabecalho do bootloader,
+# que o OTA nao troca.
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4MB.csv"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
@@ -66,7 +69,10 @@ CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
 CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE=y
 CONFIG_FREERTOS_UNICORE=y
 CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
-CONFIG_MBEDTLS_IRAM_8BIT_MEM_ALLOC=y
+# Alocador do TLS em main/Kernel/Core/TlsReserve.cpp: a mesma politica do
+# MBEDTLS_IRAM_8BIT_MEM_ALLOC, mais um bloco contiguo guardado para o app
+# com rede (sem ele o https falhava com a memoria fragmentada).
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 # CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
 # Buffers TLS FIXOS (16KB RX + 4KB TX): o modo IRAM so desvia alocacoes
 # >= 4KB — com CONFIG_MBEDTLS_DYNAMIC_BUFFER os buffers viravam pedacos
@@ -146,3 +152,14 @@ CONFIG_CELEROS_APP_SERVICES=y
 # parcial nao paga. O kit JS cai no caminho base com a MESMA API
 # (UI.extras=false; apps feature-detectam).
 # CONFIG_CELEROS_UI_EXTRAS is not set
+
+# Folga do slot OTA: textos de erro do mbedTLS (o log usa o codigo) e listas de
+# revogacao (o CelerOS nunca carrega CRL).
+CONFIG_MBEDTLS_ERROR_STRINGS=n
+CONFIG_MBEDTLS_X509_CRL_PARSE_C=n
+# Nivel de log por tag: sem uso com o maximo em ERROR.
+CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y
+CONFIG_LWIP_DHCPS_STATIC_ENTRIES=n
+CONFIG_LWIP_DHCPS_REPORT_CLIENT_HOSTNAME=n
+# TLS: o GCM so roda com AES, unica cifra habilitada.
+CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER=n

@@ -16,6 +16,7 @@
 #include "../Utils/Mem.h"
 
 #include <stdio.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include <string.h>
 #include <strings.h>
@@ -237,7 +238,7 @@ const char* stateName(Resources::State s) {
 duk_ret_t JSBindings::js_packResources(duk_context *ctx) {
     // filtro opcional: tipo ("mic", "speaker", "camera", "gpio", "sensor", "data")
     const char* only = duk_is_string(ctx, 0) ? duk_get_string(ctx, 0) : nullptr;
-    static Resources::Remote list[24];  // fora da pilha do app
+    EXT_RAM_BSS_ATTR static Resources::Remote list[24];  // fora da pilha do app
     int n = Resources::remotes(list, 24);
     duk_push_array(ctx);
     duk_uarridx_t k = 0;

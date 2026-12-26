@@ -20,6 +20,7 @@
 #include "Display/ScreenPower.h"
 #include "Hardware/Buttons.h"
 #include "Hardware/BoardIO.h"
+#include "Hardware/ServoAlloc.h"
 #include "FileSystem/FileSystem.h"
 #include "Utils/Settings.h"
 #include "Launcher/LauncherUI.h"
@@ -182,16 +183,16 @@ static void celerSetup() {
     ramStage("inicio");
     // Init TFT (HAL da placa)
     Board::init();
+    // Canais LEDC do analogWrite: 0..2 com LED RGB; 0..5 quando a placa nao tem LED RGB.
+    celerLedcSetAnalogLimit(celer::analogWriteChannelLimit(BoardIO::hasLed()));
 #if CONFIG_CELEROS_UI
     ScreenCapture::init();  // esta task e a dona do display (capturas passam por ela)
-#endif
     tft.setRotation(Board::profile().rotation);
     UI::init(tft.width(), tft.height(), Board::profile().screenInset);
     ESP_LOGI("celer.lcd", "depth=%d rot=%d w=%d h=%d",
              (int)tft.getColorDepth(), (int)tft.getRotation(), (int)tft.width(), (int)tft.height());
-
-
     ramStage("display");
+#endif
     bootSplash(i18n::TR("Iniciando...", "Starting..."));
 
     // Initialize File Systems (LittleFS & SD)
@@ -462,7 +463,13 @@ static void celerLoop() {
     // Profiling (celerctl top): busy = iteracao sem o delay. Com app aberto
     // este loop nao roda (quem bombeia e o present) e os contadores congelam.
     const int64_t busyEnd = esp_timer_get_time();
-    delay(PowerPolicy::loopDelayMs());  // tela apagada: loop lento, CPU dorme
+    int waitMs = PowerPolicy::loopDelayMs();
+#if CONFIG_CELEROS_APP_SERVICES && !CONFIG_CELEROS_APP_TASK
+    // Com task separada, so o dono dos timers pode consultar os slots.
+    // O HID e outros servicos curtos nao precisam esperar um giro inteiro.
+    waitMs = JSBindings::timersSvcDelayMs(waitMs);
+#endif
+    delay(waitMs);
     DeviceStats::noteLoopIter((uint32_t)(busyEnd - iterStart),
                               (uint32_t)(esp_timer_get_time() - iterStart));
 }

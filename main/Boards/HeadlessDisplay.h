@@ -1,24 +1,23 @@
 #ifndef CELER_BOARDS_HEADLESS_DISPLAY_H
 #define CELER_BOARDS_HEADLESS_DISPLAY_H
 
-// ----------------------------------------------------------------------------
-// Painel stub das placas SEM display (devkit, devkit-s3, esp32-cam).
-//
-// Nao existe caminho null-display no OS (CelerDisplay e um objeto concreto,
-// ver Boards/Board.h) — entao essas placas usam um painel que aceita as
-// chamadas de desenho e joga fora: zero RAM de framebuffer e zero barramento.
-// Com CELEROS_UI=n a pilha de video nem e compilada; o stub mantem o tipo
-// CelerDisplay concreto (e serve a builds/testes com UI ligada).
-//
-// O OS boota igual nas outras placas: launcher "invisivel", apps JS rodam
-// headless e a interface minima e o LED + botao BOOT + console/celerctl na
-// UART0. Base: lgfx::Panel_FrameBufferBase (mesma do OLED 1-bit do cao), com
-// as escritas sobrescritas para nao alocar/tocar _lines_buffer.
-//
-// Cada placa headless inclui este arquivo do proprio BoardDisplay.h (o
-// include path do CMake resolve BoardDisplay.h para Boards/<placa>/).
-// ----------------------------------------------------------------------------
+#include <stdint.h>
+#include "sdkconfig.h"
 
+#if !CONFIG_CELEROS_UI
+// O kernel e o launcher compartilham uma referencia concreta mesmo sem
+// vidro. Nao herdar de LGFX_Device: so a vtable do painel ja arrastava
+// fontes, conversores de pixels e drivers para o firmware.
+class BoardDisplay {
+public:
+    void init() {}
+    void setBrightness(uint8_t) {}
+    void clearClipRect() {}
+};
+
+#else
+// Build de teste com UI ligada numa placa sem vidro: aceita os desenhos
+// sem alocar framebuffer nem inicializar um barramento fisico.
 #include "../Display/Display.h"
 
 #include <lgfx/v1/misc/pixelcopy.hpp>  // pixelcopy_t (o Panel_FrameBufferBase so previa)
@@ -83,4 +82,5 @@ private:
     StubPanel _panel;
 };
 
+#endif  // CONFIG_CELEROS_UI
 #endif  // CELER_BOARDS_HEADLESS_DISPLAY_H

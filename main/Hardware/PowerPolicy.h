@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+// idleDfsMHz: o IDF reduz o clock entre tarefas, sem suspender o RGB.
 // Politica de energia (API 15, watch): DFS + light sleep automatico do
 // ESP-IDF (CONFIG_PM_ENABLE + tickless idle) guiados pelo estado da tela.
 //
@@ -15,9 +16,9 @@
 // padrao BoardProfile::wifiSleepMin, 0 = nunca) e volta ao acender.
 // Sem CONFIG_PM_ENABLE (demais placas) tudo vira no-op.
 //
-// Interacao com o svchost (API 42, servicos JS de apps): a decisao de
-// dormencia NAO precisa saber deles. O pump (CelerServices, appsvc inclusive)
-// roda a cada volta do loop e o loop continua a 5/20/50 ms mesmo dormindo —
+// No watch, a decisao de dormencia independe do svchost (API 42).
+// O pump (CelerServices, appsvc inclusive)
+// roda a cada volta do loop e a espera acompanha o proximo timer do servico —
 // o tickless idle acorda a cada delay, entao timer JS de 1 s toca normalmente
 // com a tela apagada/AOD. Quem o WiFi idle-off atinge e servico JS de REDE
 // (o radio cai apos wifi_sleep_min com a tela apagada): wifi_sleep_min=0
@@ -29,8 +30,19 @@ void init();  // depois do ScreenPower::init
 void tick();  // celerLoop + present() (barato: decide 1x/s)
 void reloadSettings();  // rele wifi_sleep_min (System.setting)
 
-// Intervalo do loop da UI: curto com a tela acesa, longo apagada/AOD
-// (deixa o tickless idle dormir de verdade).
+/// Limite de espera no launcher sem vidro. Com botao, duas amostras por
+/// janela de debounce (20 ms). A malha ativa preserva o giro de 5 ms.
+constexpr int headlessDelayMs(bool button, bool mesh) {
+    return mesh ? 5 : (button ? 10 : 20);
+}
+
+/// Sem interacao por 2 s, amostrar o toque a 100 Hz em vez de 200 Hz.
+/// A malha ativa preserva o ritmo rapido mesmo sem toque.
+constexpr int litDelayMs(uint32_t idleMs, bool mesh) {
+    return mesh || idleMs < 2000 ? 5 : 10;
+}
+
+// Intervalo do launcher. O proximo timer pode encurtar a espera.
 int loopDelayMs();
 
 // Janela de manutencao de rede (API 53): segura o radio ligado por ms mesmo

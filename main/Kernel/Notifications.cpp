@@ -191,7 +191,7 @@ void push(const std::string& title, const std::string& msg, const std::string& s
     if (quiet) return;
     ScreenPower::beep();
 #if CONFIG_CELEROS_UI
-    if (ScreenPower::active()) {
+    if (ScreenPower::supportsAod()) {
         NotificationAlert::request();
     } else {
         kui::Navigator::toast(shown, THEME_ACCENT, 3000);  // fila cross-task

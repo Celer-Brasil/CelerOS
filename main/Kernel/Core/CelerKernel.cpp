@@ -1,4 +1,7 @@
 #include "CelerKernel.h"
+#include "CodeCache.h"
+#include "TlsReserve.h"
+#include "JsHealth.h"
 #include "../../Boards/Board.h"  // perfil (buttonPin dispensa erro de runtime no headless)
 #include "../../USBDevice/JsDebugger.h"
 #include "../../USBDevice/LogSink.h"
@@ -15,7 +18,7 @@
 #include "../../Display/Backlight.h"
 #include "../../Hardware/BoardIO.h"
 #include "../../Compat/Arduino.h"  // celerAnalogWriteReset (fim de app)
-#include "../../Utils/JsStrip.h"
+#include "../../Utils/JsSource.h"
 #include "../../Utils/I18n.h"
 #include "../../Utils/Mem.h"
 #include "../DeviceStats.h"
@@ -48,13 +51,12 @@ size_t CelerKernel::appLaunchFreeHeap = 0;
 // ate sair do duk_pcall) para o app nao engolir o erro num catch e continuar.
 // Chamado do duktape.c (C): extern "C". Tudo na task do app: sem lock.
 // ---------------------------------------------------------------------------
-static uint32_t s_jsSliceStart = 0;
-static bool s_jsTimedOut = false;
-static uint32_t s_jsSliceMs = 1000;  // apps; servicos rodem com 250 (API 42)
+static celer::ExecWindow s_appWindow, s_svcWindow;
+static celer::AppMemory s_appMemory;
 
 // Telemetria da sessao corrente do app (uma linha no apps.log no fim do
-// runFile): motivo de saida preenchido pelo checkJSError, pelo hook de
-// timeout e pelos returns antecipados de carga. O fatal do Duktape reinicia
+// runFile): motivo de saida preenchido pelo checkJSError e pelos
+// retornos antecipados de carga. O fatal do Duktape reinicia
 // o aparelho e NUNCA passa aqui — esse caminho fica no RTC s_fatalMsg.
 static const char* s_exitReason = "ok";
 static uint32_t s_sessionStart = 0;
@@ -65,14 +67,13 @@ static void* my_realloc(void* udata, void* ptr, duk_size_t size);
 static void my_free(void* udata, void* ptr);
 
 void CelerKernel::noteAppYield() {
-    s_jsSliceStart = millis();
-    s_jsTimedOut = false;
+    (JSBindings::inService() ? s_svcWindow : s_appWindow).renew(millis());
 }
-
-void CelerKernel::setExecSliceMs(uint32_t ms) { s_jsSliceMs = ms; }
 
 // Wrappers publicos do alocador (o svchost cria o segundo heap com as
 // mesmas reservas por placa — ver AppServices)
+static char s_backgroundHeap;
+void* const CelerKernel::kBackgroundHeap = &s_backgroundHeap;
 void* CelerKernel::heapAlloc(void* udata, duk_size_t size) { return my_alloc(udata, size); }
 void* CelerKernel::heapRealloc(void* udata, void* ptr, duk_size_t size) {
     return my_realloc(udata, ptr, size);
@@ -80,27 +81,16 @@ void* CelerKernel::heapRealloc(void* udata, void* ptr, duk_size_t size) {
 void CelerKernel::heapFree(void* udata, void* ptr) { my_free(udata, ptr); }
 
 extern "C" duk_bool_t celer_exec_timeout_check(void* udata) {
-    (void)udata;
     esp_task_wdt_reset();
-    // Sessao de debug pausada (breakpoint/step): o executor processa as
-    // mensagens do debugger no MESMO interrupt — renovar a janela em vez
-    // de matar o app que o dev esta inspecionando
-    if (JsDebugger::attached(CelerKernel::ctx)) {
-        CelerKernel::noteAppYield();
-        return 0;
-    }
     const uint32_t now = millis();
-    if (s_jsTimedOut) return 1;
-    if (s_jsSliceStart == 0) {
-        s_jsSliceStart = now;  // primeira fatia desde a cedida
+    // O debugger do app nao desliga o limite dos servicos. A falha de
+    // um callback tambem nao arma o erro de timeout no heap do app.
+    if (udata == CelerKernel::kBackgroundHeap) return s_svcWindow.timeout(now, 250);
+    if (JsDebugger::attached(CelerKernel::ctx)) {
+        s_appWindow.renew(now);
         return 0;
     }
-    if (now - s_jsSliceStart > s_jsSliceMs) {
-        s_jsTimedOut = true;
-        s_exitReason = "timeout";
-        return 1;  // o executor levanta RangeError "execution timeout"
-    }
-    return 0;
+    return s_appWindow.timeout(now, 1000);  // checkJSError registra a saida
 }
 
 // ---------------------------------------------------------------------------
@@ -269,12 +259,16 @@ static constexpr size_t kDramReserve = 24 * 1024;
 
 // Folga da regiao preferida acima da reserva, descontada a cada bloco: o
 // heap_caps_get_free_size por alocacao (o compile do Settings faz ~5800)
-// varre todos os heaps registrados. A folga e reconsultada quando o bloco
-// nao cabe nela ou a cada kCapsRefresh alocacoes — o que absorve os free()
+// varre todos os heaps registrados. A folga e reconsultada mais cedo no
+// transbordo ou a cada kCapsRefresh alocacoes — o que absorve os free()
 // do proprio Duktape e o consumo das outras tasks (WiFi/lwIP) entre elas.
 static constexpr int kCapsRefresh = 64;
+// Sem folga, medir a cada 8 blocos pequenos. Blocos a partir de 512 B
+// reconsultam de imediato para nao ocupar a IRAM com um buffer grande
+// se a DRAM ja voltou a ter espaco.
+static constexpr int kSpillRefresh = 8;
 static size_t s_capsHeadroom = 0;
-static int s_capsCalls = 0;
+static int s_capsCalls = kCapsRefresh;
 
 static void duk_caps_refresh(bool psram) {
     const size_t freeB = heap_caps_get_free_size(psram ? MALLOC_CAP_INTERNAL : MALLOC_CAP_8BIT);
@@ -283,20 +277,32 @@ static void duk_caps_refresh(bool psram) {
     s_capsCalls = 0;
 }
 
-// Destino preferido de um bloco e o alternativo (tentado se o primeiro falhar)
-static void duk_caps(size_t size, uint32_t* first, uint32_t* second) {
-    const bool psram = Board::profile().hasPsram;
-    if (++s_capsCalls >= kCapsRefresh || size >= s_capsHeadroom) duk_caps_refresh(psram);
-    // mesmas regras de antes: sem PSRAM, DRAM enquanto sobrar kDramReserve
-    // alem do bloco (senao IRAM de transbordo); com PSRAM, interna enquanto
-    // sobrar kInternalReserve (senao PSRAM)
-#if CONFIG_CELEROS_A2DP
-    // Um unico bloco grande (ex.: compile) tambem precisa respeitar o piso.
-    const bool preferred = s_capsHeadroom > size;
+#if CONFIG_CELEROS_JS_HEAP_PSRAM
+static constexpr bool kJsHeapPsram = true;
 #else
-    const bool preferred = psram ? s_capsHeadroom > 0 : s_capsHeadroom > size;
+static constexpr bool kJsHeapPsram = false;
 #endif
-    if (preferred) s_capsHeadroom -= (size < s_capsHeadroom ? size : s_capsHeadroom);
+
+// Destino preferido de um bloco e o alternativo (tentado se o primeiro falhar)
+static void duk_caps(void* udata, size_t size, uint32_t* first, uint32_t* second) {
+    const bool psram = Board::profile().hasPsram;
+    // Heap de fundo (servicos): sempre PSRAM. Os servicos sobem antes do
+    // BLE e da malha e enchiam a RAM interna ate a reserva; o radio ficava
+    // com o que sobrasse (minimo de 180 B livres medido na Guition S31).
+    // CONFIG_CELEROS_JS_HEAP_PSRAM estende a regra ao app em foreground.
+    if (psram && (kJsHeapPsram || udata == CelerKernel::kBackgroundHeap)) {
+        *first = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        *second = MALLOC_CAP_8BIT;
+        return;
+    }
+    if (++s_capsCalls >= kCapsRefresh ||
+        (size >= s_capsHeadroom && (size >= 512 || s_capsCalls >= kSpillRefresh))) {
+        duk_caps_refresh(psram);
+    }
+    // A reserva precisa sobrar DEPOIS do bloco, inclusive com PSRAM.
+    // O fallback continua disponivel se a regiao de transbordo falhar.
+    const bool preferred = s_capsHeadroom > size;
+    if (preferred) s_capsHeadroom -= size;
     if (!psram) {
         *first = preferred ? MALLOC_CAP_8BIT : MALLOC_CAP_IRAM_8BIT;
         *second = preferred ? MALLOC_CAP_IRAM_8BIT : MALLOC_CAP_8BIT;
@@ -328,136 +334,77 @@ static bool dukHeapBudgetOk(size_t srcLen) {
            dukHeapNeed(srcLen);
 }
 
-// Le o main.js ENXUTO (sem comentarios/indentacao, linhas preservadas — ver
-// Utils/JsStrip.h) num bloco exato: passada 1 conta, passada 2 preenche.
-// Sem PSRAM o fonte inteiro precisa de um bloco contiguo durante o compile
-// (App Store: 44KB -> ~31KB); o std::string de antes abortava (new sem
-// excecao) quando o heap fragmentado nao tinha o bloco. nullptr = sem
-// arquivo; *oom = true quando faltou memoria.
-static char* loadAppSource(const char* path, size_t* lenOut, bool* oom) {
-    *oom = false;
+char* CelerKernel::loadSource(const char* path, size_t& len, bool& oom, size_t expected) {
+    len = 0;
+    oom = false;
     FILE* f = fopen(path, "rb");
-    if (f == nullptr) return nullptr;
-    if (Board::profile().hasPsram) {
-        // Com PSRAM o bloco do tamanho do arquivo cru e barato: uma leitura
-        // so e o enxugamento IN-PLACE (o JsStripper nunca escreve a frente
-        // do que ja leu — test/cpp confere contra as duas passadas em todos
-        // os apps). Eram duas leituras do LittleFS + dois strips por launch.
-        size_t raw = 0;
-        if (fseek(f, 0, SEEK_END) == 0) {
-            long sz = ftell(f);
-            if (sz > 0) raw = (size_t)sz;
-            rewind(f);
-        }
-        if (raw > 0) {
-            char* buf = (char*)mem::alloc(raw + 1, mem::Want::Psram);
-            if (buf == nullptr) {
-                fclose(f);
-                *oom = true;
-                return nullptr;
-            }
-            const size_t got = fread(buf, 1, raw, f);
-            fclose(f);
-            celer::JsStripper strip(buf);
-            strip.feed(buf, got);
-            const size_t len = strip.finish();
-            if (len == 0) {
-                free(buf);
-                return nullptr;
-            }
-            buf[len] = 0;
-            *lenOut = len;
-            return buf;
-        }
-        // tamanho desconhecido: cai nas duas passadas
-    }
-    char chunk[512];
-    size_t n;
-    celer::JsStripper count;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) count.feed(chunk, n);
-    const size_t len = count.finish();
-    if (len == 0) {
-        fclose(f);
-        return nullptr;
-    }
-    // PSRAM quando ha; sem PSRAM, a IRAM livre acessivel a byte (CYD:
-    // CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY, ~40KB que o heap 8-bit
-    // nao usa) — o fonte sai do heap durante o pico do compile. Cada acesso
-    // a byte la custa uma excecao (~167 ciclos): ~30ms num app de 30KB.
-    char* buf = (char*)heap_caps_malloc(len + 1, Board::profile().hasPsram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-                                                                            : MALLOC_CAP_IRAM_8BIT);
-    if (buf == nullptr) buf = (char*)heap_caps_malloc(len + 1, MALLOC_CAP_8BIT);
-    if (buf == nullptr) {
-        fclose(f);
-        *oom = true;
-        return nullptr;
-    }
-    rewind(f);
-    celer::JsStripper fill(buf);
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) fill.feed(chunk, n);
-    fill.finish();
+    if (!f) return nullptr;
+    const bool psram = Board::profile().hasPsram;
+    char* src = celer::readJsSource(f, psram, expected, len, oom, [psram](size_t n, bool raw) {
+        // O arquivo bruto nao disputa a RAM interna com o sistema. Sem
+        // PSRAM, prefira a IRAM acessivel a byte para o fonte enxuto.
+        if (psram) return (char*)mem::alloc(n, mem::Want::Psram,
+                                            raw ? mem::Want::Psram : mem::Want::Any);
+        char* buf = (char*)heap_caps_malloc(n, MALLOC_CAP_IRAM_8BIT);
+        return buf ? buf : (char*)heap_caps_malloc(n, MALLOC_CAP_8BIT);
+    });
     fclose(f);
-    buf[len] = 0;
-    *lenOut = len;
-    return buf;
+    return src;
+}
+
+// Uma linha por sessao de app, mesmo se o GC conseguir recuperar o bloco.
+// O heap de servicos tem contador separado e nao e reiniciado a cada app.
+static void noteOom(void* udata, size_t size) {
+    static uint32_t svcFailures = 0;
+    const bool svc = udata == CelerKernel::kBackgroundHeap;
+    if ((svc ? svcFailures : s_appMemory.failures)++ != 0) return;
+    char b[80];
+    snprintf(b, sizeof(b), "[duk-oom] %s size=%u free=%u", svc ? "svc" : "app",
+             (unsigned)size, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    celer_log_println(b);
+}
+
+static void trackBlock(void* udata, bool add) {
+    if (add) DeviceStats::noteJsAlloc();
+    else DeviceStats::noteJsFree();
+    if (udata == CelerKernel::kBackgroundHeap) return;
+    if (add) s_appMemory.allocated();
+    else s_appMemory.released();
 }
 
 static void *my_alloc(void *udata, duk_size_t size) {
-    (void)udata;
     if (size == 0) return nullptr;
     // NOTA: sem piso AQUI de proposito — negar alocacao no meio do run
     // derruba o Duktape no caminho de erro (intern -> throw error object ->
     // malloc -> spinlock corrupto, LoadStoreError medido no device). O piso
     // age so no duk_create_heap (dukHeapBudgetOk no runFile).
     uint32_t first, second;
-    duk_caps(size, &first, &second);
+    duk_caps(udata, size, &first, &second);
     void *p = heap_caps_malloc(size, first);
     if (!p && second != first) p = heap_caps_malloc(size, second);
-    if (!p) {
-        static int oomLogs = 0;
-        if (oomLogs++ < 1) {
-            char b[80];
-            snprintf(b, sizeof(b), "[duk-oom] size=%u free=%u", (unsigned)size,
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
-            celer_log_println(b);
-        }
-    } else {
-        DeviceStats::noteJsAlloc();  // profiling (celerctl top): vivas + pico
-    }
+    if (!p) noteOom(udata, size);
+    else trackBlock(udata, true);
     return p;
 }
 
 static void *my_realloc(void *udata, void *ptr, duk_size_t size) {
-    (void)udata;
     if (size == 0) {
         free(ptr);
-        if (ptr) DeviceStats::noteJsFree();
+        if (ptr) trackBlock(udata, false);
         return nullptr;
     }
     uint32_t first, second;
-    duk_caps(size, &first, &second);
+    duk_caps(udata, size, &first, &second);
     void *p = heap_caps_realloc(ptr, size, first);
     if (!p && second != first) p = heap_caps_realloc(ptr, size, second);
-    if (!p) {
-        // Mesmo rate-limit do my_alloc (1 log): o realloc e gancho do
-        // Duktape — um app em loop de OOM cuspiria "out of memory" por
-        // chamada e inundava o logcat.
-        static int oomLogs = 0;
-        if (oomLogs++ < 1) {
-            char b[80];
-            snprintf(b, sizeof(b), "[duk-oom] realloc size=%u free=%u", (unsigned)size,
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
-            celer_log_println(b);
-        }
-    } else if (ptr == nullptr) {
-        DeviceStats::noteJsAlloc();  // realloc(nullptr) = alloc novo bloco
-    }
+    if (!p) noteOom(udata, size);
+    else if (!ptr) trackBlock(udata, true);
     // realloc de bloco existente: contagem viva nao muda
     return p;
 }
 
 static void my_free(void *udata, void *ptr) {
-    if (ptr) DeviceStats::noteJsFree();
+    if (ptr) trackBlock(udata, false);
     free(ptr);
 }
 
@@ -602,10 +549,11 @@ void CelerKernel::init(CelerDisplay *tft) {
 static void logAppSession(const char* appPkg, uint32_t startMs, size_t heapStart) {
     const size_t heapEnd = heap_caps_get_free_size(MALLOC_CAP_8BIT) +
                            heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
-    char msg[112];
-    snprintf(msg, sizeof(msg), "sessao=%.1fs saida=%s heap %u->%u",
+    char msg[144];
+    snprintf(msg, sizeof(msg), "sessao=%.1fs saida=%s heap %u->%u pico_blocos=%u falhas_alloc=%u",
              (millis() - startMs) / 1000.0f, s_exitReason,
-             (unsigned)heapStart, (unsigned)heapEnd);
+             (unsigned)heapStart, (unsigned)heapEnd,
+             (unsigned)s_appMemory.peak, (unsigned)s_appMemory.failures);
     LogPersist::app((appPkg != nullptr && appPkg[0] != '\0') ? appPkg : "run", msg);
 }
 
@@ -657,8 +605,7 @@ void CelerKernel::checkJSError(duk_context *ctx, duk_int_t result) {
             return;
         }
 
-        // O RangeError do hook de timeout ja marca la cima; substring aqui so
-        // cobre o caso de o app re-lancar o erro dele mesmo
+        // O executor do app devolve o timeout como RangeError.
         s_exitReason = strstr(errorMsg, "execution timeout") != nullptr ? "timeout" : "erro";
 
         celer_log_print("JS Execution Error: ");
@@ -699,6 +646,8 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
         ctx = nullptr;
     }
 
+    s_appMemory = {};
+
     // Sem PSRAM: o app e dono do vidro — buffer do Canvas (16KB) e caches
     // de icone (~10KB cada) voltam ao heap para o Duktape; o launcher
     // realoca/recarrega sozinho ao voltar
@@ -716,7 +665,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     // (antes do heap Duktape espalhar alocacoes pequenas)
     size_t srcLen = 0;
     bool srcOom = false;
-    char* src = loadAppSource(filePath, &srcLen, &srcOom);
+    char* src = loadSource(filePath, srcLen, srcOom);
     if (src == nullptr) {
         celer_log_printf(srcOom ? "sem bloco para o fonte: %s (maior bloco %u)\n" : "Failed to read JS file: %s\n",
                          filePath, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
@@ -742,9 +691,13 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     }
 
     celer_log_printf("[duk] fonte lido: %u ms\n", (unsigned)(millis() - t0));
+    CodeCache::beginApp(src, srcLen);  // sem heap de app vivo: pode apagar o log de codigo
+    if (perms & celer::PERM_NET) TlsReserve::hold();
     const size_t freeBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    s_capsCalls = kCapsRefresh;  // descarta a estimativa do app anterior ou do svchost
     ctx = duk_create_heap(my_alloc, my_realloc, my_free, nullptr, my_fatal);
     if (!ctx) {
+        TlsReserve::release();
         free(src);
         celer_log_println("Failed to create Duktape heap for app.");
         s_exitReason = "heap_oom";
@@ -753,8 +706,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
         showRuntimeError(i18n::TR("Sem memória", "Out of memory"), kOomHint);
         return; // Soft exit back to OS
     }
-    s_jsSliceStart = 0;
-    s_jsTimedOut = false;
+    s_appWindow = {};
 
     // `debug on` (celerctl debug): attacha ANTES de compilar/executar, com
     // o heap ainda vazio — breakpoints e o handshake completos do app
@@ -792,10 +744,13 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
         duk_push_string(ctx, filePath);
         duk_int_t rc = duk_pcompile_lstring_filename(ctx, 0, src, srcLen);
         free(src);  // o bytecode ja esta no heap: o fonte volta antes do app rodar
+        // Com o fonte grande nao coube antes; o bloco que ele libera serve
+        if (perms & celer::PERM_NET) TlsReserve::hold();
         celer_log_printf("[duk] compilado: livre %u (fonte %u B, %u ms)\n",
                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)srcLen,
                          (unsigned)(millis() - t0));
         if (rc != 0) {
+            TlsReserve::release();
             checkJSError(ctx, rc);
             s_exitReason = "compile";  // checkJSError marcou "erro": o app nem rodou
             logAppSession(appPkg, s_sessionStart, appLaunchFreeHeap);
@@ -815,8 +770,8 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     }
 
     duk_int_t rc = duk_pcall(ctx, 0);
-    s_jsSliceStart = 0;  // fora do app: a janela do timeout recomeca no proximo
-    s_jsTimedOut = false;
+    TlsReserve::release();
+    s_appWindow = {};
     // o recorte do display e do app (faixa/System.setClip): o launcher e as
     // telas de erro desenham na tela inteira
     if (tftInstance) tftInstance->clearClipRect();
@@ -841,7 +796,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
             // lancamento (ou para o boot decidir).
             if (celer::apppkg::trialPending(s_appDir.c_str())) {
                 const std::string json =
-                    FileSystem::readTextFile((s_appDir + "/app.json").c_str());
+                    FileSystem::readManifest((s_appDir + "/app.json").c_str());
                 // Mesmo teto do installZip (16 KB): app.json gigante (SD
                 // mexido a mao) nao pode crescer sem teto dentro do parser
                 // no caminho sem PSRAM; acima disso o trial fica pendente e

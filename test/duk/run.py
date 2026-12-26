@@ -16,6 +16,7 @@ o duktape.o fica em cache em test/duk/.build)
 import os
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 BUILD = os.path.join(os.path.dirname(__file__), '.build')
@@ -36,6 +37,7 @@ EXPECT = [
 DRIVER = r'''
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <cstring>
 #include <string>
 #include "duktape.h"
@@ -59,6 +61,10 @@ inline int parseJsonStringMap(const std::string& j, JsonStringPair* o, int m) {
 #define MALLOC_CAP_8BIT 2
 inline void* heap_caps_malloc(size_t n, unsigned) { return malloc(n); }
 inline void heap_caps_free(void* p) { free(p); }
+#define MALLOC_CAP_DEFAULT 4
+#define MALLOC_CAP_IRAM_8BIT 8
+inline void* heap_caps_realloc(void* p, size_t n, unsigned) { return realloc(p, n); }
+namespace Board { struct P { bool hasPsram; }; inline P profile() { return {false}; } }
 // shim do mem::alloc (main/Utils/Mem.h e firmware-only: inclui esp_heap_caps.h)
 namespace mem {
 enum class Want : unsigned { Internal, Psram, Any };
@@ -208,16 +214,94 @@ def run(cmd):
     return r.stdout
 
 
+def run_cache(exe):
+    # O getter do Duktape distingue chave ausente de exports undefined.
+    # Confere tambem a normalizacao do nome e a remocao no erro de eval.
+    with tempfile.TemporaryDirectory() as folder:
+        modules = {
+            'vazio.js': '++loads; module.exports = undefined;',
+            'dep.local.js': 'module.exports = {};',
+            'retry.js': 'if (++tries === 1) throw Error("falha"); module.exports = 42;',
+            'main.js': r'''
+                var loads = 0, tries = 0;
+                var dep = require("dep.local.js");
+                for (var i = 0; i < 1000; ++i) {
+                    if (require("dep.local") !== dep) throw Error("identidade");
+                    if (require(i % 2 ? "vazio" : "vazio.js") !== undefined) throw Error("valor");
+                }
+                if (loads !== 1) throw Error("recarga");
+                try { require("retry.js"); } catch (e) {}
+                if (require("retry") !== 42 || tries !== 2) throw Error("retry");
+                try { require("vazio\x00x"); } catch (e) { System.print("cache OK"); }
+            ''',
+        }
+        for name, src in modules.items():
+            with open(os.path.join(folder, name), 'w') as f:
+                f.write(src)
+        result = run([exe, folder])
+        if result.strip() != 'cache OK':
+            sys.exit('falha no cache de modulos: ' + result)
+
+
+def run_heap_caps():
+    # Mesma politica de alocacao do firmware, com leitura de heap controlada.
+    with open(os.path.join(ROOT, 'main', 'Kernel', 'Core', 'CelerKernel.cpp')) as f:
+        src = f.read()
+    start = src.rindex('#if CONFIG_CELEROS_A2DP', 0, src.index('static constexpr size_t kInternalReserve'))
+    end = src.index('\n}', src.index('static void duk_caps(', start)) + 2
+    with open(os.path.join(BUILD, 'heap_caps_body.inc'), 'w') as f:
+        f.write(src[start:end])
+    exe = os.path.join(BUILD, 'heap_caps_test')
+    for a2dp, js_psram in ((0, 0), (1, 0), (0, 1)):
+        run(['g++', '-std=c++17', '-O2', '-I', BUILD, '-DCONFIG_CELEROS_A2DP=%d' % a2dp,
+             '-DCONFIG_CELEROS_JS_HEAP_PSRAM=%d' % js_psram,
+             os.path.join(ROOT, 'test', 'duk', 'heap_caps.cpp'), '-o', exe])
+        run([exe])
+
+
+def run_code_flash(exe, drv, inc, duk_c):
+    """prototype sob demanda e bytecode fora da RAM (placas sem PSRAM)."""
+    log = os.path.join(BUILD, 'codelog')
+    run(['g++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-I', os.path.join(ROOT, 'main'),
+         os.path.join(ROOT, 'test', 'duk', 'codelog.cpp'), '-o', log])
+    run([log])
+    duk_o = os.path.join(BUILD, 'duktape_flash.o')
+    if not os.path.exists(duk_o) or os.path.getmtime(duk_o) < os.path.getmtime(duk_c):
+        run(['gcc', '-c', '-O1', '-w', '-DCELER_DUK_CODE_FLASH=1', '-I', inc, '-I', DUK, '-o', duk_o, duk_c])
+    flash = os.path.join(BUILD, 'require_test_flash')
+    run(['g++', '-std=c++17', '-O0', '-w', '-I', inc, '-I', DUK, '-I', os.path.join(ROOT, 'main'), '-o', flash,
+         drv, os.path.join(ROOT, 'test', 'duk', 'codeflash_shim.cpp'), duk_o, '-lm'])
+    proto = os.path.join(ROOT, 'test', 'duk', 'proto')
+    for e in (exe, flash):
+        out = run([e, proto])
+        if 'prototype ok' not in out or 'ERRO' in out:
+            raise SystemExit('FAIL prototype sob demanda (%s): %s' % (os.path.basename(e), out))
+    if run([flash, FIXTURE]) != run([exe, FIXTURE]):
+        raise SystemExit('FAIL bytecode na flash mudou a saida da fixture')
+    print('  PASS  prototype sob demanda: 23 casos, bytecode na RAM e na flash')
+    print('  PASS  CodeLog: reuso, log cheio, queda de energia em 211 pontos e lixo')
+
+
 def main():
     os.makedirs(BUILD, exist_ok=True)
     inc = os.path.join(BUILD, 'inc')
     os.makedirs(inc, exist_ok=True)
     open(os.path.join(inc, 'sdkconfig.h'), 'w').close()  # duk_config.h inclui
     duk_o = os.path.join(BUILD, 'duktape.o')
-    duk_c = os.path.join(DUK, 'duktape.c')
+    # mesma fonte do firmware: duktape.c + celeros_patch.py
+    patch = os.path.join(DUK, 'celeros_patch.py')
+    duk_src = os.path.join(DUK, 'duktape.c')
+    duk_c = os.path.join(BUILD, 'duktape_celer.c')
+    if not os.path.exists(duk_c) or os.path.getmtime(duk_c) < max(map(os.path.getmtime, (patch, duk_src))):
+        run([sys.executable, patch, duk_src, duk_c])
     duk_inputs = [duk_c, os.path.join(DUK, 'duktape.h'), os.path.join(DUK, 'duk_config.h')]
     if not os.path.exists(duk_o) or os.path.getmtime(duk_o) < max(map(os.path.getmtime, duk_inputs)):
         run(['gcc', '-c', '-O1', '-w', '-I', inc, '-I', DUK, '-o', duk_o, duk_c])
+    exe = os.path.join(BUILD, 'toint32')
+    run(['gcc', '-O2', '-w', '-I', BUILD, '-I', inc, '-I', DUK,
+         os.path.join(ROOT, 'test', 'duk', 'toint32.c'), '-o', exe, '-lm'])
+    run([exe])
+    print('  PASS  ToInt32 por bits igual ao algoritmo do Duktape (10M valores)')
     drv = os.path.join(os.path.dirname(__file__), '.build', 'require_test.cpp')
     open(drv, 'w').write(DRIVER.replace('%BODY%', extract_require()))
     exe = os.path.join(BUILD, 'require_test')
@@ -234,6 +318,11 @@ def main():
         hit = want in out
         print(('  PASS  ' if hit else '  FAIL  ') + 'require: ' + want)
         fails += 0 if hit else 1
+    run_cache(exe)
+    print('  PASS  require: identidade, undefined, sufixo .js, retry e nome invalido')
+    run_code_flash(exe, drv, inc, duk_c)
+    run_heap_caps()
+    print('  PASS  alocador: consultas de heap, transbordo e retorno a DRAM')
 
     # travanco da tabela de builtins do app_lint (a lista "ausente no device"
     # tem que continuar verdadeira no build real deste repo)
@@ -249,15 +338,38 @@ def main():
                   'tabela do lint bate com o device (%d metodos ausentes, %d presentes)' %
                   (len(BUILTINS_AUSENTE), len(BUILTINS_PRESENTE)))
 
+    # Dois heaps com os alocadores e o interrupt do kernel, sem o IDF.
+    with open(os.path.join(ROOT, 'main', 'Kernel', 'Core', 'CelerKernel.cpp')) as src:
+        kernel = src.read()
+    with open(os.path.join(BUILD, 'health_body.inc'), 'w') as body:
+        for sig in ('static celer::ExecWindow ', 'static celer::AppMemory '):
+            start = kernel.index(sig)
+            body.write(kernel[start:kernel.index('\n', start) + 1])
+        for sig in ('void CelerKernel::noteAppYield()', 'extern "C" duk_bool_t celer_exec_timeout_check(',
+                    'static void noteOom(', 'static void trackBlock(', 'static void *my_alloc(',
+                    'static void *my_realloc(', 'static void my_free(void *udata,'):
+            start = kernel.index(sig)
+            body.write(kernel[start:kernel.index('\n}', start) + 2] + '\n')
+    exe = os.path.join(BUILD, 'health_test')
+    run(['g++', '-std=c++17', '-O2', '-I', inc, '-I', DUK, '-I', BUILD,
+         os.path.join(ROOT, 'test', 'duk', 'health.cpp'), duk_o, '-o', exe])
+    run([exe])
+    print('  PASS  timeout e alocacoes isolados entre app e servico')
+
     # Compila o corpo real com millis/WDT de host (os includes de IDF ficam fora).
     timers = os.path.join(ROOT, 'main', 'Runtime', 'JsTimers.cpp')
     with open(timers) as src, open(os.path.join(BUILD, 'timers_body.inc'), 'w') as body:
         body.write(''.join(line for line in src if not line.startswith('#include')))
+    with open(os.path.join(ROOT, 'main', 'Runtime', 'JsSystem.cpp')) as src:
+        system = src.read()
+    start = system.index('void JSBindings::appWait(')
+    with open(os.path.join(BUILD, 'wait_body.inc'), 'w') as body:
+        body.write(system[start:system.index('\n}', start) + 2])
     exe = os.path.join(BUILD, 'timers_test')
     run(['g++', '-std=c++17', '-O2', '-I', inc, '-I', DUK, '-I', BUILD,
          os.path.join(ROOT, 'test', 'duk', 'timers.cpp'), duk_o, '-o', exe])
     run([exe])
-    print('  PASS  timers: ociosidade, atraso, wrap, reuso e isolamento do servico')
+    print('  PASS  timers: ociosidade, atraso, wrap, reuso e servicos durante System.delay')
 
     print()
     if fails:

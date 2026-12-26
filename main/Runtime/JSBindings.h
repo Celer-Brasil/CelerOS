@@ -151,13 +151,18 @@ public:
     // Host do svchost (API 42): zera os slots do servico e troca o host
     // CORRENTE dos bindings (app <-> servicos) durante o dispatch.
     // timersTick e o drain: present() (host do app) e AppServices (servicos)
-    static void timersTick(duk_context *ctx);
+    // Orcamento cooperativo em ms, incluindo a carga do svchost.
+    // Zero mantem a ordem e o giro completo dos timers do app.
+    static void timersTick(duk_context *ctx, uint32_t startMs = 0, uint32_t budgetMs = 0);
+    // So na task do pump, depois de drenar os callbacks do svchost.
+    static int timersSvcDelayMs(int limit);
     static void timersResetSvc();
     static void timersUseSvcHost(bool svc);
     // Hooks do dispatch do svchost: identidade do dono do slot por callback
     // (svcIdentity/svcIdentityRestore) e o consumo do erro de callback (o
     // ofensor para; sem isso o duk_throw sem frame protegido ia ao fatal
-    // handler do heap = reboot). begin/end/crash podem ser nullptr.
+    // handler do heap = reboot). Depois de begin, end (sucesso) OU crash
+    // (consome o erro) restaura a identidade e pode soltar a thread.
     static void timersSvcHooks(void (*begin)(duk_context*), void (*end)(duk_context*),
                               void (*crash)(duk_context*, const char*));
     // Um servico parou: mata os timers DAQUELA thread (interval nao refire)

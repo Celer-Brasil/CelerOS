@@ -67,6 +67,9 @@ CONFIG_SPIRAM_MEMTEST=n
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Honra EXT_RAM_BSS_ATTR (historico de logs e canais do celerctl).
+# O IDF tambem pode colocar BSS da pilha de rede na PSRAM.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # NimBLE (CelerNet + CelerLink + Pack): 4 papeis (malha = broadcaster/
 # observer; link = peripheral/central), 1 conexao, pools do host na PSRAM.

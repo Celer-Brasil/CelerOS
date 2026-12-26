@@ -1,0 +1,14 @@
+menu "CelerOS: Duktape"
+
+    config CELEROS_DUK_IRAM
+        int "Caminho quente do JS na RAM interna"
+        range 0 2
+        default 1 if ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY
+        default 0
+        help
+            0: tudo na flash. 1: propriedades, chamadas e refcount (~8 KB).
+            2: tambem o interpretador (mais ~24 a 29 KB). Tira o JS da
+            disputa pelo cache de instrucoes. So compensa no ESP32: medido
+            sem ganho no S3 e no S31.
+
+endmenu

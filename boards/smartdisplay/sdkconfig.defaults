@@ -145,3 +145,8 @@ CONFIG_CELEROS_JS_NATIVE=y
 
 # CelerLink sobre Wi-Fi com vinculo v2
 CONFIG_ESP_TLS_PSK_VERIFICATION=y
+
+# RAM interna: o controlador BLE executa da PSRAM (XIP), que segue legivel
+# durante escrita na flash. Libera mais de 20 KB de IRAM.
+CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
+CONFIG_CELEROS_JS_HEAP_PSRAM=y

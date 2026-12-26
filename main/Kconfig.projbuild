@@ -313,6 +313,16 @@ config CELEROS_UI
       painel stub que jogava tudo fora). O catalogo de apps (scan/launch/
       autostart) e o shell seguem de pe: a interface e o celerctl/web.
 
+config CELEROS_JS_HEAP_PSRAM
+    bool "Heap JS do app sempre na PSRAM"
+    depends on SPIRAM
+    default n
+    help
+      Por padrao o app usa a RAM interna ate a reserva do sistema. Com PSRAM
+      octal nao ha ganho: na SmartDisplay (S3) o PerfLab empata, e na Guition
+      S31 a RAM interna e ate 6x mais lenta que a PSRAM com cache para o
+      interpretador. Ligado, a RAM interna fica para WiFi, BLE e DMA.
+
 config CELEROS_UI_EXTRAS
     bool "Extras de UI para apps (UI.custom com callback JS + pilha de clip)"
     depends on CELEROS_UI
@@ -412,5 +422,15 @@ config CELEROS_BLE_HID
       radio). Exige BT_NIMBLE_SECURITY_ENABLE (SMP) e
       BT_NIMBLE_NVS_PERSIST no board, e MAX_CONNECTIONS >= 2 (o enlace
       do pad coexiste com o Celer Link/Phone Link).
+
+config CELEROS_JS_CODE_FLASH
+    bool "Bytecode dos apps JS na sobra do slot OTA"
+    depends on IDF_TARGET_ESP32 && !SPIRAM
+    default y
+    help
+      Sem PSRAM, um app grande (App Store, Ajustes) gasta 50 a 60 KB so em
+      instrucoes. Com a RAM livre abaixo de 100 KB, as funcoes compiladas
+      vao para a flash vazia depois da imagem no slot em execucao, e o
+      Duktape as executa de la. Ver main/Kernel/Core/CodeLog.h.
 
 endmenu

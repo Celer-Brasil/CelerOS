@@ -83,6 +83,47 @@ python3 tools/celerctl.py apps deps             # shared deps cache: usage + orp
 python3 tools/celerctl.py apps deps --gc --yes  # remove orphan dep versions from /local/modules
 ```
 
+### Reading the performance monitor
+
+Run `python3 tools/celerctl.py top -w --interval 1` to watch the device.
+The monitor calculates FPS from the device timestamps of consecutive samples.
+The measured window can exceed the requested interval, especially over UART.
+
+- **RAM interna** shows current free internal RAM, the minimum since boot,
+  the largest contiguous block available now and the change since the last
+  sample. A low minimum can reflect a temporary spike that has already passed.
+- **UI nativa** appears when the launcher, a panel or the keyboard draws.
+  It separates average composition and transfer time per frame and reports
+  how many frames used partial updates.
+- **CPU%** uses each task's runtime counters. When the firmware supplies
+  FreeRTOS IDs, the monitor tracks tasks with identical names even if they
+  change positions. Older firmware uses names and list order.
+
+### Checking memory use by app
+
+Run `python3 tools/celerctl.py cat /local/log/apps.log` after closing the app
+and allowing a few seconds for the log to flush. Each session records
+`pico_blocos`, the peak number of live Duktape allocations for that app,
+and `falhas_alloc`, the number of allocation requests that failed even after
+trying the fallback memory pool. A nonzero count can appear after a successful
+run if garbage collection freed enough memory for a retry.
+
+Compare the same workload across versions. The block count excludes background
+services and does not measure bytes. The `heap` values show device-wide free
+memory before and after the session.
+
+### Checking an individual service
+
+Run `python3 tools/celerctl.py svc list` to see installed services.
+To check the clock, run `python3 tools/celerctl.py svc info celeros.nucleo`
+twice a few seconds apart. The `callbacks` line shows how many callbacks
+finished since service discovery, how long ago the last one ended and how
+long the slowest one took. The `pump` line covers the whole service host.
+
+Núcleo normally runs a callback every second. After 15 minutes without a
+successful callback from Núcleo, the firmware handles time synchronization
+retries and periodic clock saves until Núcleo responds again.
+
 ### Multiple boards on the same machine
 
 `-p` accepts a port path **or the prefix of the board's USB serial** (the

@@ -631,6 +631,8 @@ static DeviceStats::Snapshot statsFixture() {
 // (task parcial volta para tras, "trunc":1, nunca JSON quebrado).
 static void testDeviceStatsJson() {
     DeviceStats::Snapshot s = statsFixture();
+    s.tasks[0].id = 42;
+    s.svcBusyMsSum = 4294967297ULL;
     char buf[2048];
     size_t n = DeviceStats::toJson(s, buf, sizeof(buf));
     CHECK(n > 0 && n < sizeof(buf));
@@ -641,6 +643,8 @@ static void testDeviceStatsJson() {
     CHECK(js.find("\"psram_total\":8000000") != std::string::npos);
     CHECK(js.find("\"n\":\"IDLE0\"") != std::string::npos);
     CHECK(js.find("\"rt\":499999") != std::string::npos);
+    CHECK(js.find("\"id\":42") != std::string::npos);
+    CHECK(js.find("\"sum_ms\":4294967297") != std::string::npos);
     CHECK(js.find("\"stk\":12000") != std::string::npos);
     CHECK(js.find("\"trunc\":0") != std::string::npos);
     CHECK(js.find("\"allocs_peak\":700") != std::string::npos);
@@ -658,6 +662,15 @@ static void testDeviceStatsJson() {
         size_t m = DeviceStats::toJson(s, small, cap);
         CHECK(m > 0 && m < cap);
         CHECK(small[0] == '{' && small[m - 1] == '}');
+    }
+    // Nas bordas do fechamento, a falta de um byte descarta so o bloco
+    // opcional ou a ultima task. O resumo nunca regride para o esqueleto.
+    const size_t first = js.find("\"tasks\":[") + strlen("\"tasks\":[");
+    for (size_t cap = first + sizeof("],\"trunc\":1}"); cap <= n; ++cap) {
+        char small[2048];
+        const size_t used = DeviceStats::toJson(s, small, cap);
+        CHECK(used && used < cap && small[used - 1] == '}');
+        CHECK(strstr(small, "\"tasks\":[") && strstr(small, "],\"trunc\":"));
     }
     // buffer impossivel: 0 (host descarta em vez de parsear lixo)
     char tiny[16];

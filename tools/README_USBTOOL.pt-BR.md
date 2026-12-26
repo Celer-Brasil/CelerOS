@@ -79,6 +79,47 @@ python3 tools/celerctl.py apps install meuapp --sd             # no cartão
 python3 tools/celerctl.py apps rm "Touch Test"                  # desinstala
 ```
 
+### Como ler o painel de desempenho
+
+Use `python3 tools/celerctl.py top -w --interval 1` para acompanhar a placa.
+O painel usa a diferença entre os relógios das duas amostras para calcular FPS.
+A janela pode durar mais que o intervalo pedido, especialmente pela UART.
+
+- **RAM interna** mostra o espaço livre agora, o mínimo desde o boot, o maior
+  bloco contíguo disponível e a variação desde a amostra anterior. Um mínimo
+  baixo pode refletir um pico de uso que já passou.
+- **UI nativa** aparece quando o launcher, um painel ou o teclado desenha.
+  A linha separa o tempo médio de composição e envio por quadro e mostra
+  quantos quadros tiveram atualização parcial.
+- **CPU%** usa os contadores de cada tarefa. Quando o firmware fornece o ID
+  do FreeRTOS, o painel distingue tarefas de mesmo nome mesmo que mudem de
+  posição. Em firmware antigo, usa o nome e a ordem na lista.
+
+### Como verificar a memória por app
+
+Feche o app, aguarde alguns segundos para a gravação do registro e execute
+`python3 tools/celerctl.py cat /local/log/apps.log`. Cada sessão registra
+`pico_blocos`, o maior número de alocações simultâneas do Duktape daquele
+app, e `falhas_alloc`, a quantidade de pedidos que falharam mesmo após
+tentar a memória alternativa. Pode haver falhas em uma sessão bem-sucedida
+se a coleta de lixo liberar espaço para uma nova tentativa.
+
+Compare a mesma tarefa entre versões. A contagem de blocos exclui serviços
+em segundo plano e não mede bytes. Os valores de `heap` representam a
+memória livre de todo o aparelho antes e depois da sessão.
+
+### Como verificar um serviço
+
+Use `python3 tools/celerctl.py svc list` para ver os serviços instalados.
+Para investigar o relógio, execute `python3 tools/celerctl.py svc info celeros.nucleo`
+duas vezes com alguns segundos de intervalo. A linha `callbacks` mostra quantas
+chamadas terminaram desde a descoberta do serviço, o tempo desde a última e a
+duração da mais lenta. A linha `pump` se refere ao conjunto de serviços.
+
+O Núcleo normalmente executa uma chamada por segundo. Após 15 minutos sem uma
+chamada bem-sucedida dele, o firmware assume as tentativas de sincronização e
+a gravação periódica da hora até que o Núcleo volte a responder.
+
 ### Varias placas na mesma maquina
 
 O `-p` aceita caminho da porta **ou prefixo do serial USB da placa** (o

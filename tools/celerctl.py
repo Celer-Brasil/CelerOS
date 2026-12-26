@@ -2036,23 +2036,21 @@ def _poll_stats(link):
 
 
 def _task_rows(a, b):
-    """CPU% por task na janela entre duas fotos: runtime e cumulativo no
-    device, a taxa e o delta (tasks pareadas pelo nome; task que nasceu na
-    janela entra com o runtime todo — base 0)."""
+    """Pareia pelo id do FreeRTOS. Em firmware antigo usa o nome e a
+    ordem de aparicao, pois duas tasks podem ter o mesmo nome."""
     base = {}
     for t in a["tasks"]:
-        base.setdefault(t["n"], t["rt"])  # nomes duplicados: parea 1 a 1
+        base.setdefault(t.get("id", t["n"]), []).append(t["rt"])
     rows = []
-    matched = set()
-    for t in b["tasks"]:
-        prev = base.get(t["n"], 0)
-        if t["n"] in matched:
-            prev = t["rt"]  # 2a task com o mesmo nome: sem par, delta 0
-        matched.add(t["n"])
-        rows.append(dict(t, drt=t["rt"] - prev))
     total = b["total_rt_us"] - a["total_rt_us"]
-    for r in rows:
-        r["cpu"] = 100.0 * r["drt"] / total if total > 0 else 0.0
+    if total <= 0 or (a.get("trunc") and not a["tasks"]):
+        total = 0
+    for t in b["tasks"]:
+        matches = base.get(t.get("id", t["n"]))
+        # Uma task ausente na lista truncada pode existir desde o boot.
+        prev = matches.pop(0) if matches else (t["rt"] if a.get("trunc") else 0)
+        drt = max(0, t["rt"] - prev) if total else 0
+        rows.append(dict(t, drt=drt, cpu=100.0 * drt / total if total else 0.0))
     return rows, total
 
 
@@ -2073,9 +2071,14 @@ def _summary_lines(b, a=None, window_s=None):
     # heap.low vem do MemWatch (firmware >= Onda 2); firmware antigo nao manda.
     low = "  RAM INTERNA BAIXA" if h.get("low") else ""
     lines.append(f"heap {human_size(h['free'])} (min {human_size(h['min'])}, "
-                 f"maior {human_size(h['largest'])})  "
-                 f"interna {human_size(h['int_free'])} (min {human_size(h['int_min'])})"
-                 f"{psram}{low}")
+                 f"maior {human_size(h['largest'])}){psram}")
+    change = ""
+    if a is not None:
+        delta = h["int_free"] - a["heap"]["int_free"]
+        change = f"  variacao {'+' if delta >= 0 else '-'}{human_size(abs(delta))}"
+    largest = f", maior bloco {human_size(h['int_largest'])}" if "int_largest" in h else ""
+    lines.append(f"RAM interna {human_size(h['int_free'])} (min {human_size(h['int_min'])}"
+                 f"{largest}){change}{low}")
     js = b["js"]
     if js["active"]:
         uso = max(0, js["launch_free"] - js["now_free"])
@@ -2094,6 +2097,15 @@ def _summary_lines(b, a=None, window_s=None):
             ui_txt = (f"  UI {fps:.0f} fps (present medio {avg_us / 1000:.1f} ms, "
                       f"pico {b['ui']['us_max'] / 1000:.1f} ms)")
         lines.append(f"loop OS: {loop}{ui_txt}")
+        if a.get("kui") and b.get("kui") and window_s:
+            old, new = a["kui"], b["kui"]
+            frames = new["presents"] - old["presents"]
+            if frames > 0:
+                compose = (new["compose_us"] - old["compose_us"]) / frames / 1000
+                push = (new["push_us"] - old["push_us"]) / frames / 1000
+                partial = new.get("partial", 0) - old.get("partial", 0)
+                lines.append(f"UI nativa: {frames / window_s:.1f} fps  compor {compose:.2f} ms  "
+                             f"enviar {push:.2f} ms  parciais {partial}/{frames}")
     return lines
 
 
@@ -2108,9 +2120,11 @@ def _svc_line(a, b):
     if not sb:
         return None
     sa = (a or {}).get("svc") or {}
-    dticks = sb.get("ticks", 0) - sa.get("ticks", 0)
-    dovr = sb.get("overruns", 0) - sa.get("overruns", 0)
+    dticks = (sb.get("ticks", 0) - sa.get("ticks", 0)) & 0xffffffff
+    dovr = (sb.get("overruns", 0) - sa.get("overruns", 0)) & 0xffffffff
     dsum = sb.get("sum_ms", 0) - sa.get("sum_ms", 0)
+    if dsum < 0:  # firmware antigo enviava so os 32 bits baixos
+        dsum &= 0xffffffff
     pior = sb.get("max_ms", 0)
     if dticks <= 0:
         return f"svchost: sem giros na janela (pior do boot {pior}ms, {dovr} overrun)"
@@ -2120,12 +2134,19 @@ def _svc_line(a, b):
 
 
 def _render_top(a, b, window_s, sort="cpu", limit=0):
-    lines = _summary_lines(b, a, window_s)
+    # A latencia do canal tambem faz parte da janela vista pela placa.
+    elapsed = b["uptime_us"] - a["uptime_us"]
+    if elapsed <= 0 or "heap" not in a or "heap" not in b:
+        reason = "relogio reiniciado" if elapsed <= 0 else "foto incompleta"
+        return f"top: {reason}, sem taxas nesta janela"
+    lines = _summary_lines(b, a, elapsed / 1e6)
+    if window_s and abs(elapsed / 1e6 - window_s) > 0.010:
+        lines[0] += f"  (espera solicitada {window_s * 1000:.0f} ms)"
     svc = _svc_line(a, b)
     if svc:
         lines.append(svc)
     lines.append("")
-    rows, _total = _task_rows(a, b)
+    rows, total = _task_rows(a, b)
     if sort == "stack":
         rows.sort(key=lambda r: r["stk"])
     elif sort == "name":
@@ -2134,10 +2155,21 @@ def _render_top(a, b, window_s, sort="cpu", limit=0):
         rows.sort(key=lambda r: -r["drt"])
     if limit:
         rows = rows[:limit]
-    lines.append(f"{'TAREFA':<16} {'EST':>3} {'PRIO':>4} {'STACK':>7} {'CPU%':>6}")
-    for r in rows:
-        lines.append(f"{r['n']:<16.16} {r['s']:>3} {r['p']:>4} {r['stk']:>7} {r['cpu']:>6.1f}")
+    lines.extend(_task_lines(rows, total))
     return "\n".join(lines)
+
+
+def _task_lines(rows, total, since_boot=False):
+    if not rows:
+        return ["Lista de tarefas indisponivel nesta janela"]
+    has_id = "id" in rows[0]
+    lines = [f"{'TAREFA':<16} {'EST':>3} {'PRIO':>4} {'STACK':>7} {'CPU%':>6}"
+             + ("     ID" if has_id else "") + ("  (desde o boot)" if since_boot else "")]
+    for r in rows:
+        cpu = f"{r['cpu']:.1f}" if total else "-"
+        lines.append(f"{r['n']:<16.16} {r['s']:>3} {r['p']:>4} {r['stk']:>7} {cpu:>6}"
+                     + (f" {r['id']:>6}" if has_id else ""))
+    return lines
 
 
 def cmd_top(args):
@@ -2180,15 +2212,17 @@ def cmd_stats(args):
     if args.json:
         print(json.dumps(snap, indent=2))
         return
+    if "heap" not in snap:
+        print("stats: foto incompleta")
+        return
     # foto unica: taxas de CPU vem do acumulado desde o boot
     lines = _summary_lines(snap)
     lines.append("")
     total = snap["total_rt_us"]
     rows = sorted(snap["tasks"], key=lambda t: -t["rt"])
-    lines.append(f"{'TAREFA':<16} {'EST':>3} {'PRIO':>4} {'STACK':>7} {'CPU%':>6}  (desde o boot)")
     for t in rows:
-        cpu = 100.0 * t["rt"] / total if total > 0 else 0.0
-        lines.append(f"{t['n']:<16.16} {t['s']:>3} {t['p']:>4} {t['stk']:>7} {cpu:>6.1f}")
+        t["cpu"] = 100.0 * t["rt"] / total if total > 0 else 0.0
+    lines.extend(_task_lines(rows, total, since_boot=True))
     print("\n".join(lines))
 
 

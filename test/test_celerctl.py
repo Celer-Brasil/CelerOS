@@ -1324,6 +1324,44 @@ class TestStats(unittest.TestCase):
         # task nascida na janela aparece
         self.assertIn("nova", text)
 
+    def test_top_relogio_da_placa_e_ui_nativa(self):
+        a = dict(STATS_SNAP_A, kui=dict(presents=1, compose_us=20, push_us=30, partial=1))
+        b = dict(STATS_SNAP_B, uptime_us=60_500_000,
+                 kui=dict(presents=5, compose_us=8020, push_us=6030, partial=4))
+        text = C._render_top(a, b, 0.3)
+        self.assertIn("janela 500 ms", text)
+        self.assertIn("UI 14 fps", text)
+        self.assertIn("UI nativa: 8.0 fps  compor 2.00 ms  enviar 1.50 ms  parciais 3/4", text)
+        self.assertIn("maior bloco 58.6K", text)
+        self.assertIn("variacao -2.0K", text)
+        self.assertIn("sem taxas", C._render_top(b, a, 0.3))
+        self.assertIn("foto incompleta", C._render_top(a, {"uptime_us": 61_000_000}, 0.3))
+
+    def test_top_tasks_homonimas_e_foto_truncada(self):
+        task = STATS_SNAP_A["tasks"][0]
+        a = dict(STATS_SNAP_A, tasks=[dict(task, id=3, rt=500), dict(task, id=5, rt=900)])
+        b = dict(STATS_SNAP_B, tasks=[dict(task, id=5, rt=950), dict(task, id=3, rt=600),
+                                      dict(task, id=7, rt=25)])
+        rows, _ = C._task_rows(a, b)
+        self.assertEqual([r["drt"] for r in rows], [50, 100, 25])
+        self.assertIn("CPU%     ID", C._render_top(a, b, 0.3))
+        rows, _ = C._task_rows(dict(a, trunc=1), b)
+        self.assertEqual(rows[2]["drt"], 0)
+        short = dict(b, trunc=1, tasks=[], total_rt_us=0)
+        out = C._render_top(a, short, 0.3)
+        self.assertIn("RAM interna", out)
+        self.assertIn("indisponivel", out)
+        rows, total = C._task_rows(dict(a, trunc=1, tasks=[], total_rt_us=0), b)
+        self.assertEqual(total, 0)
+        self.assertTrue(all(r["drt"] == 0 for r in rows))
+
+    def test_top_antigo_pareia_nomes_em_ordem(self):
+        task = STATS_SNAP_A["tasks"][0]
+        a = dict(STATS_SNAP_A, tasks=[dict(task, rt=90), dict(task, rt=10)])
+        b = dict(STATS_SNAP_B, tasks=[dict(task, rt=2), dict(task, rt=22)])
+        rows, _ = C._task_rows(a, b)
+        self.assertEqual([r["drt"] for r in rows], [0, 12])
+
     def test_render_top_limite_e_ordenacao(self):
         text = C._render_top(STATS_SNAP_A, STATS_SNAP_B, 0.3, sort="stack", limit=2)
         self.assertNotIn("main", text)  # maior stack: cortada pelo -n 2
@@ -2673,6 +2711,11 @@ class TestTopSvc(unittest.TestCase):
     def test_foto_anterior_sem_bloco_usa_base_zero(self):
         text = C._render_top(STATS_SNAP_A, self.SVC_B, 0.3)
         self.assertIn("30 giro(s)", text)
+
+    def test_contadores_antigos_com_volta_em_32_bits(self):
+        a = dict(STATS_SNAP_A, svc=dict(ticks=2**32 - 1, sum_ms=2**32 - 7, overruns=2**32 - 1))
+        b = dict(STATS_SNAP_B, svc=dict(ticks=3, sum_ms=3, overruns=0))
+        self.assertIn("4 giro(s) na janela (media 2.5ms, 1 overrun", C._svc_line(a, b))
 
     def test_sem_giros_na_janela(self):
         iguais = dict(STATS_SNAP_B, svc=dict(self.SVC_A["svc"]))

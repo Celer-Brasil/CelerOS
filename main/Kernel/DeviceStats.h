@@ -24,6 +24,7 @@ struct TaskInfo {
     char state;          // R rodando | r pronta | B bloqueada | S suspensa | D morta
     uint8_t prio;
     uint32_t stackFree;  // watermark em bytes: o minimo que ja ficou livre
+    uint32_t id;         // xTaskNumber do FreeRTOS, mesmo se o nome se repetir
     uint64_t runTimeUs;  // tempo acumulado no CPUs (clock esp_timer)
 };
 
@@ -67,7 +68,7 @@ struct Snapshot {
     uint32_t svcTicks;      // giros do pump do svchost
     uint32_t svcOverruns;   // giros que estouraram o orcamento de ms
     uint32_t svcBusyMsMax;  // pior giro ja visto (ms)
-    uint32_t svcBusyMsSum;  // ms somados (media = sum/ticks no consumidor)
+    uint64_t svcBusyMsSum;  // ms somados (media = sum/ticks no consumidor)
     TaskInfo tasks[kMaxTasks];
 };
 
@@ -76,7 +77,7 @@ struct Snapshot {
 // coube. Tasks vao por ultimo: cap curto corta a lista e acenda "trunc":1.
 size_t toJson(const Snapshot& s, char* buf, size_t cap);
 
-// Coleta uma foto completa (false so se faltar RAM para a tabela de tasks).
+// Coleta uma foto. Sem espaco para as tasks, preserva o resumo com truncated.
 // Implementado no .cpp do firmware (depends de ESP-IDF).
 bool take(Snapshot& out);
 
@@ -169,10 +170,10 @@ inline size_t toJson(const Snapshot& s, char* buf, size_t cap) {
             // marca a ultima task COMPLETA: task parcial volta para tras
             char* mark = j.p;
             size_t markLeft = j.left;
-            j.add("%s{\"n\":\"%s\",\"s\":\"%c\",\"p\":%u,\"stk\":%u,\"rt\":%llu}",
+            j.add("%s{\"n\":\"%s\",\"s\":\"%c\",\"p\":%u,\"stk\":%u,\"rt\":%llu,\"id\":%u}",
                   i == 0 ? "" : ",", t.name, t.state, (unsigned)t.prio,
-                  t.stackFree, (unsigned long long)t.runTimeUs);
-            if (j.ovf) {
+                  t.stackFree, (unsigned long long)t.runTimeUs, t.id);
+            if (j.ovf || j.left < sizeof("],\"trunc\":1}")) {
                 j.p = mark;
                 j.left = markLeft;
                 j.ovf = false;
@@ -188,9 +189,9 @@ inline size_t toJson(const Snapshot& s, char* buf, size_t cap) {
                 // o JSON fecha sem ele (celerctl antigo segue parseando)
                 char* mark = j.p;
                 size_t markLeft = j.left;
-                j.add(",\"svc\":{\"ticks\":%u,\"overruns\":%u,\"max_ms\":%u,\"sum_ms\":%u}",
-                      s.svcTicks, s.svcOverruns, s.svcBusyMsMax, s.svcBusyMsSum);
-                if (j.ovf) {
+                j.add(",\"svc\":{\"ticks\":%u,\"overruns\":%u,\"max_ms\":%u,\"sum_ms\":%llu}",
+                      s.svcTicks, s.svcOverruns, s.svcBusyMsMax, (unsigned long long)s.svcBusyMsSum);
+                if (j.ovf || j.left < sizeof("}")) {
                     j.p = mark;
                     j.left = markLeft;
                     j.ovf = false;

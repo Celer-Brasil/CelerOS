@@ -125,11 +125,12 @@ bool take(Snapshot& out) {
     out.cpuFreqMHz = (uint32_t)(esp_clk_cpu_freq() / 1000000);
 
     // mesmo recorte do "free" do shell (o "heap" geral inclui a PSRAM)
-    out.heapFree = (uint32_t)esp_get_free_heap_size();
-    out.heapMin = (uint32_t)esp_get_minimum_free_heap_size();
-    out.heapLargest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-
     multi_heap_info_t mi;
+    heap_caps_get_info(&mi, MALLOC_CAP_8BIT);
+    out.heapFree = (uint32_t)mi.total_free_bytes;
+    out.heapMin = (uint32_t)mi.minimum_free_bytes;
+    out.heapLargest = (uint32_t)mi.largest_free_block;
+
     heap_caps_get_info(&mi, MALLOC_CAP_INTERNAL);
     out.intFree = (uint32_t)mi.total_free_bytes;
     out.intMin = (uint32_t)mi.minimum_free_bytes;
@@ -145,8 +146,7 @@ bool take(Snapshot& out) {
     // app JS: mesmas contas do appLaunchFreeHeap para o delta fazer sentido
     out.jsActive = CelerKernel::ctx != nullptr;
     out.jsLaunchFree = (uint32_t)CelerKernel::appLaunchFreeHeap;
-    out.jsNowFree = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_8BIT) +
-                               heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT));
+    out.jsNowFree = out.heapFree + (uint32_t)heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
     out.jsAllocs = s_jsAlive.load(std::memory_order_relaxed);
     out.jsAllocsPeak = s_jsPeak.load(std::memory_order_relaxed);
 
@@ -168,17 +168,21 @@ bool take(Snapshot& out) {
     out.svcTicks = s_svcTicks.load(std::memory_order_relaxed);
     out.svcOverruns = s_svcOverruns.load(std::memory_order_relaxed);
     out.svcBusyMsMax = s_svcBusyMsMax.load(std::memory_order_relaxed);
-    out.svcBusyMsSum = (uint32_t)s_svcBusyMsSum.load(std::memory_order_relaxed);
+    out.svcBusyMsSum = s_svcBusyMsSum.load(std::memory_order_relaxed);
 
     // tasks: tabela so durante a coleta (mesma economia de RAM do ps do shell)
     UBaseType_t want = uxTaskGetNumberOfTasks();
     if (want == 0) return true;
     TaskStatus_t* sts = (TaskStatus_t*)malloc(want * sizeof(TaskStatus_t));
-    if (sts == nullptr) return false;
+    if (sts == nullptr) {
+        out.truncated = true;  // heap e UI ainda sao uteis sob pressao
+        return true;
+    }
     // configRUN_TIME_COUNTER_TYPE (U64 no nosso sdkconfig; local para nao
     // quebrar de vez num sdkconfig stale ainda em U32)
     configRUN_TIME_COUNTER_TYPE totalRt = 0;
     UBaseType_t got = uxTaskGetSystemState(sts, want, &totalRt);
+    if (!got) out.truncated = true;  // uma task pode ter nascido entre as consultas
     out.totalRunTimeUs = (uint64_t)totalRt;
     for (UBaseType_t i = 0; i < got; i++) {
         if (out.taskCount >= kMaxTasks) {
@@ -186,6 +190,7 @@ bool take(Snapshot& out) {
             break;
         }
         TaskInfo& t = out.tasks[out.taskCount++];
+        t.id = (uint32_t)sts[i].xTaskNumber;
         strncpy(t.name, sts[i].pcTaskName, kTaskNameLen);
         t.name[kTaskNameLen] = '\0';
         t.state = stateChar(sts[i].eCurrentState);  // IDF 6: eTaskState -> eCurrentState

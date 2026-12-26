@@ -2600,6 +2600,8 @@ function runInline(src, env) {
           JSON.stringify(calls) === '[[20,360],[20,480],[20,0],[20,0],[20,240],[20,360]]', calls);
 })();
 
+require(path.join(ROOT, 'hub_apps', 'Croqui', 'test.js')).suite(runApp, check);
+
 // --- Physics Drop (hub_apps): verlet nativo (API 31) no stub ---------------
 // A bateria vive no proprio app (hub_apps/Physics Drop/test.js, a mesma do
 // `celer.js test`): o caminho NATIVO do P.verletFast (feature-detect acha o

@@ -35,12 +35,14 @@ The C++ side of the JS API: exposes the firmware to apps as the `System`, `Net` 
 |------|----------|
 | Add a binding | define `JSBindings::js_x` in the module file, declare it in `JSBindings.h`, add `{"name", js_x, nargs}` to the right `kFnsN[]` table in `init()` |
 | Per-app reset of all binding state | `JSBindings::init(ctx, tft, appTitle, topbarFixed)`, called by CelerKernel on each app launch |
-| API level reported to apps | `System.getAPILevel()` and `App.info().runtimeApi` push `CELEROS_API_LEVEL` (defined in `main/CMakeLists.txt`, currently 64) |
+| API level reported to apps | `System.getAPILevel()` and `App.info().runtimeApi` push `CELEROS_API_LEVEL` (defined in `main/CMakeLists.txt`, currently 68) |
 | Watch edge gestures inside apps / topbar reveal | `JSBindings.cpp` `pollWatchEdges` (runs BEFORE the retractable-topbar block of `pollAppChrome`) — twin of the native hook `Launcher/WatchPanels.cpp` `edgeGestureHook`; keep the map in sync |
 | Streaming download | `Net.download` in `JsNet.cpp` (API 6; older firmware truncated bodies at 32KB) |
 | Public docs of every call | `Documentation/JS_API_Guide.md` (EN) / `.pt-BR.md` |
 
 ## API LEVEL HISTORY
+
+68 adds optional silence detection to `Mic.start`. 67 adds `AI.transcribe`. 66 adds the HTTPS token keyring and keyboard length control. 65 adds a byte offset to `FS.readFile`.
 
 64 adds `wifi:` and `auto:` to `CelerLink.connect` and reports `wifiAvailable` and `transport` in `status()`. Check `net` before Wi-Fi discovery. API 63 added `System.btAudio` in the optional A2DP profile.
 

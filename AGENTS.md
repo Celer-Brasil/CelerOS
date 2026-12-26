@@ -1,7 +1,7 @@
 # PROJECT KNOWLEDGE BASE
 
-**Updated:** 2026-12-25
-**Commit:** main @ CelerOS 1.21.0, API 64
+**Updated:** 2026-12-26
+**Commit:** main @ CelerOS 1.22.0, API 68
 **Branch:** main
 
 ## OVERVIEW
@@ -34,7 +34,7 @@ CelerOS/
 | Local Quadrupede robot and Guition S31 controller | `~/Modelos3D/Quadrupede/AGENTS.md` (when present) | Read the external project's `BANCADA.md` for wiring, S3 Zero OTA, CelerLink and S31 app installation. Check the installed GPIO map before any motion. |
 | Boot flow, kernel, UI, launcher, BLE, power | `main/AGENTS.md` | entry `main/main.cpp` |
 | Multitouch (fingers, injector, `System.getTouches`, `celerctl mtap`) | `main/AGENTS.md` "TOUCH PIPELINE" | primary = oldest finger; system chrome consumes ONLY the primary; call ONE of `getTouch`/`getTouches` per loop |
-| Add or change a JS API call / API level | `main/Runtime/AGENTS.md` | bump `CELEROS_API_LEVEL` (now 64) |
+| Add or change a JS API call / API level | `main/Runtime/AGENTS.md` | bump `CELEROS_API_LEVEL` (now 68) |
 | Physical keyboard / mouse / BT HID devices | `main/UI/Keyboard.{h,cpp}` + `main/Bluetooth/BleHid.*` + `tools/sdk/engine/celeros.hid.js` | keys go through `InputBus`; `BT.state().kind` is classified from the Report Map; one HID link at a time |
 | Gamepad as OS input (API 61) | `main/Runtime/JsInput.cpp` + `main/Hardware/InputBus.*` + `main/Launcher/Screens.cpp` | `Input.pad`/`padState` = broadcast channel fed by the resident Controle BT driver (boards/*/data/apps); launcher focus/A/B/guide + right-stick pointer |
 | CelerLink over Wi-Fi | `main/Bluetooth/LinkWifi.*`, `main/Runtime/JsLink.cpp` | API 64 central, v2 bond, `net` permission, sealed messages only. The peer runs a separate TLS server. |

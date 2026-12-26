@@ -16,6 +16,13 @@ desenvolvimento.
 
 ## Novidades
 
+**Firmware 1.22.0 · API JS 68**
+
+* A CYD volta a ler as senhas de Wi-Fi salvas e a abrir conexões HTTPS. A Loja carrega o catálogo em blocos menores para caber na RAM.
+* Configure o OpenRouter uma vez em **Ajustes > Segurança > Chaveiro**. Chat IA, Qwen, Quiz IA e Croqui CAD podem usar o mesmo token.
+* Na Guition S31, use o teclado dividido em modo paisagem ou dite uma planta no [Croqui CAD](hub_apps/Croqui/README.md). Confira a prévia antes de aplicar as mudanças. O desenho por toque funciona offline. Os pedidos por voz enviam áudio ao OpenRouter e podem consumir saldo.
+* Depois de atualizar o firmware, abra a Loja para atualizar os apps. A imagem de fábrica da S31 também inclui Teste STT e Teste TTS.
+
 **Firmware 1.21.0 · API JS 64**
 
 * A CYD pode guardar bytecode JavaScript na flash quando a RAM está baixa. Atualize a App Store e o Celer Agent na Loja para reduzir o consumo de memória dos serviços ociosos.

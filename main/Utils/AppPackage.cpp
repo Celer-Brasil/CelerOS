@@ -3,7 +3,6 @@
 #include "AppZip.h"
 #include "AppManifest.h"
 
-#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
@@ -120,8 +119,8 @@ bool readSmall(const char* path, std::string* out, size_t cap) {
         }
         out->append(buf, n);
     }
-    fclose(f);
-    return true;
+    const bool ok = !ferror(f);
+    return fclose(f) == 0 && ok;
 }
 
 // "sub/arq.js" -> cria <base>/sub e devolve o caminho do arquivo
@@ -155,11 +154,11 @@ bool criticalTrialApp(const std::string& id) {
 
 // Marcador do update em trial (app de sistema). A EXISTENCIA e o estado; o
 // conteudo e so diagnostico.
-void writeTrial(const std::string& stage, const std::string& base) {
-    FILE* f = fopen(trialPath(stage, base).c_str(), "w");
-    if (f == nullptr) return;
-    fprintf(f, "base=%s\n", base.c_str());
-    fclose(f);
+bool writeTrial(const std::string& trial, const std::string& base) {
+    FILE* f = fopen(trial.c_str(), "w");
+    if (f == nullptr) return false;
+    const bool wrote = fprintf(f, "base=%s\n", base.c_str()) > 0;
+    return fclose(f) == 0 && wrote;
 }
 
 // Confirma o trial: a versao nova abriu limpa. Remove a copia anterior.
@@ -170,9 +169,10 @@ bool commitTrialLocked(const std::string& dest) {
     const std::string base = dest.substr(slash + 1);
     const std::string stage = parent + "/.install";
     const std::string trial = trialPath(stage, base);
-    if (!existsPath(trial.c_str())) return false;
+    // Uma queda durante a limpeza nunca pode fazer o boot restaurar
+    // uma pasta .old ja parcialmente apagada.
+    if (unlink(trial.c_str()) != 0) return false;
     rmRf(stage + "/" + base + ".old");
-    unlink(trial.c_str());
     rmdir(stage.c_str());
     return true;
 }
@@ -232,55 +232,43 @@ Recovery recoverLocked(const std::string& root, bool lastBootUnstable) {
     }
     closedir(d);
 
-    // Trial primeiro: o .old de um update nao confirmado nao e "sobra".
-    for (const auto& base : trials) {
-        const std::string dest = root + "/" + base;
-        const std::string oldDir = stage + "/" + base + ".old";
-        if (!existsPath(oldDir.c_str())) {
-            unlink(trialPath(stage, base).c_str());  // orfao: nada a reverter
-            continue;
-        }
-        if (!existsPath(dest.c_str())) {
-            // Queda entre os dois renames: a versao nova nao chegou a existir
-            // no destino; volta a antiga.
-            if (rename(oldDir.c_str(), dest.c_str()) == 0) {
-                rec.restored++;
-                if (rec.revertedName[0] == '\0')
-                    snprintf(rec.revertedName, sizeof(rec.revertedName), "%s", base.c_str());
-            }
-            unlink(trialPath(stage, base).c_str());
-            continue;
-        }
-        if (lastBootUnstable) {
-            // O boot anterior nao chegou a estabilizar com a versao nova:
-            // devolve a que rodava.
-            if (revertTrialLocked(dest)) {
-                rec.reverted++;
-                if (rec.revertedName[0] == '\0')
-                    snprintf(rec.revertedName, sizeof(rec.revertedName), "%s", base.c_str());
-            }
-        } else {
-            rec.pending++;  // aguarda o primeiro lancamento limpo
-        }
-        olds.erase(std::remove(olds.begin(), olds.end(), base), olds.end());
-    }
-
-    // .old sem trial: se o destino sumiu, e a ultima copia que rodou.
+    // Uma passagem pelos backups, sem procurar e apagar cada trial no
+    // vetor de .old. Erro de leitura nao equivale a um marcador ausente.
     for (const auto& base : olds) {
-        if (existsPath(trialPath(stage, base).c_str())) continue;  // revert falhou
+        const std::string trial = trialPath(stage, base);
+        const bool pending = existsPath(trial.c_str());
+        if (!pending && errno != ENOENT) continue;
         const std::string dest = root + "/" + base;
         const std::string oldDir = stage + "/" + base + ".old";
-        if (existsPath(dest.c_str())) {
-            if (rmRf(oldDir)) rec.completed++;  // troca concluida: so a sobra
-        } else if (rename(oldDir.c_str(), dest.c_str()) == 0) {
-            rec.restored++;  // queda entre os dois renames: volta o antigo
+        if (!existsPath(dest.c_str())) {
+            // Queda entre os renames, inclusive na troca de uma candidata.
+            if (errno != ENOENT || rename(oldDir.c_str(), dest.c_str()) != 0) continue;
+            rec.restored++;
+            if (!pending) continue;
+        } else if (!pending) {
+            if (rmRf(oldDir)) rec.completed++;
+            continue;
+        } else if (!lastBootUnstable) {
+            rec.pending++;
+            continue;
+        } else {
+            if (!revertTrialLocked(dest)) continue;
+            rec.reverted++;
         }
+        if (rec.revertedName[0] == '\0')
+            snprintf(rec.revertedName, sizeof(rec.revertedName), "%s", base.c_str());
+    }
+    // Marcador sem .old: queda antes da troca ou restauracao ja feita.
+    for (const auto& base : trials) {
+        const std::string oldDir = stage + "/" + base + ".old";
+        if (!existsPath(oldDir.c_str()) && errno == ENOENT)
+            unlink(trialPath(stage, base).c_str());
     }
     // .new so e promovido pelo installZip, que validou o pacote inteiro.
     for (const auto& base : news) {
         if (rmRf(stage + "/" + base + ".new")) rec.dropped++;
     }
-    // .bad e sobra de um revert interrompido (a versao ruim ja saiu do ar).
+    // .bad e candidata descartada durante uma troca ou reversao.
     for (const auto& base : bads) rmRf(stage + "/" + base + ".bad");
 
     unlink((stage + "/journal.txt").c_str());  // diagnostico, nao estado
@@ -330,12 +318,12 @@ bool revertTrial(const char* destDir) {
 }
 
 bool installZip(const char* zipPath, const char* destDir, Result* out) {
-#ifndef CELER_HOST_TEST
-    setupDeviceAlloc();
-#endif
     // Shell e svchost podem instalar ao mesmo tempo (NVS/servico): um staging
     // compartilhado fazia um apagar o do outro. Serializa a instalacao.
     std::lock_guard<std::mutex> installLock(s_installMux);
+#ifndef CELER_HOST_TEST
+    setupDeviceAlloc();
+#endif
     Result r;
     if (out) *out = r;
     if (zipPath == nullptr || destDir == nullptr) return false;
@@ -350,12 +338,8 @@ bool installZip(const char* zipPath, const char* destDir, Result* out) {
     // Uma instalacao anterior interrompida e resolvida ANTES de apagar
     // qualquer .old (o rmRf abaixo podia destruir a unica copia do app).
     recoverLocked(parent, false);
-    // Um trial pendente desta base e superado pela versao nova: confirma o
-    // anterior (remove o .old) antes de abrir espaco para o proximo.
-    commitTrialLocked(dest);
     if (!mkdirP(stage)) return false;
     const std::string newDir = stage + "/" + base + ".new";
-    const std::string oldDir = stage + "/" + base + ".old";
 
     // 1. Validacao INTEIRA antes de tocar o disco de destino. O Reader vai
     //    pro heap (~8,4 KB de central directory): na stack nao cabe nem na
@@ -408,6 +392,9 @@ bool installZip(const char* zipPath, const char* destDir, Result* out) {
         if (ok && strcmp(e.name, "app.json") == 0) appJsonPath = file;
     }
 
+    z.close();
+    appzip::freeReader(zp);  // libera a central antes de ler o manifesto
+
     // 3. Contrato do app.json: o entry declarado existe e o manifesto passa
     //    pelas MESMAS regras do runtime (AppManifest). `system` + packageName
     //    decidem se o update ganha health check (guarda o .old para reverter).
@@ -418,41 +405,45 @@ bool installZip(const char* zipPath, const char* destDir, Result* out) {
         if (ok) {
             const celer::AppManifest mf = celer::parseAppManifest(appJson);
             trialApp = mf.isSystem && criticalTrialApp(mf.id);
-            ok = !mf.mainInvalid && existsPath((newDir + "/" + mf.main).c_str());
+            struct stat st;
+            ok = !mf.mainInvalid && stat((newDir + "/" + mf.main).c_str(), &st) == 0 &&
+                 S_ISREG(st.st_mode);
         }
     }
 
-    // 4. Troca com rollback: dest -> .old, .new -> dest; qualquer falha
-    //    devolve o app antigo inteiro.
+    // 4. O .old e sempre a ultima versao confirmada. Se outra atualizacao
+    // chegar antes da primeira abertura, so a candidata vai para .bad.
+    // O boot ja sabe descartar .bad e restaurar .old se a troca parar.
     if (ok) {
-        writeJournal(stage, base, "swap");  // a queda aqui e recuperada no boot
-        rmRf(oldDir);
-        const bool hadOld = existsPath(dest.c_str());
-        if (hadOld && rename(dest.c_str(), oldDir.c_str()) != 0) {
-            ok = false;
-        } else if (rename(newDir.c_str(), dest.c_str()) != 0) {
-            if (hadOld) rename(oldDir.c_str(), dest.c_str());  // rollback
-            ok = false;
-        }
+        writeJournal(stage, base, "swap");
+        const std::string trial = trialPath(stage, base);
+        const std::string old = stage + "/" + base + ".old";
+        const bool pending = existsPath(trial.c_str());
+        ok = pending || errno == ENOENT;
+        struct stat st;
+        const bool installed = stat(dest.c_str(), &st) == 0;
+        if (installed ? !S_ISDIR(st.st_mode) : errno != ENOENT) ok = false;
+        // Uma recuperacao incompleta pode ter deixado a unica copia em .old.
+        if (pending) ok = ok && installed && isDirPath(old.c_str());
+        else if (existsPath(old.c_str()) || errno != ENOENT) ok = false;
+
+        const std::string backup = pending ? stage + "/" + base + ".bad" : old;
+        // Grava ANTES dos renames: uma queda logo apos publicar nao pode
+        // deixar o boot confundir a copia de recuperacao com uma sobra.
+        const bool startTrial = ok && installed && trialApp && !pending;
+        if (startTrial) ok = writeTrial(trial, base);
+        if (ok && installed) ok = rename(dest.c_str(), backup.c_str()) == 0;
         if (ok) {
-            if (trialApp && hadOld) {
-                // App do caminho de reparo atualizado: guarda a versao
-                // anterior ate a nova abrir limpa (commitTrial) ou falhar
-                // (revertTrial). O boot tambem decide: instavel = volta o .old.
-                writeTrial(stage, base);
-            } else {
-                // App comum: a loja reinstala; guardar copia so consumiria o
-                // LittleFS apertado da CYD.
-                rmRf(oldDir);
-            }
+            ok = rename(newDir.c_str(), dest.c_str()) == 0;
+            if (installed && !ok) rename(backup.c_str(), dest.c_str());
+            if (installed && ok && !startTrial) rmRf(backup);
         }
+        if (!ok && startTrial) unlink(trial.c_str());
     }
 
     if (!ok) rmRf(newDir);  // dest/.old ficam intactos
     unlink((stage + "/journal.txt").c_str());  // sucesso ou rollback: nada pendente
     rmdir(stage.c_str());   // staging vazio sai; com resto, o proximo boot limpa
-    z.close();
-    appzip::freeReader(zp);
     r.ok = ok;
     if (out) *out = r;
     return ok;

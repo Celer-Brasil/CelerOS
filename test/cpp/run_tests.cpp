@@ -9,6 +9,7 @@
 #include "../../main/Utils/SemVer.h"
 #include "../../main/Utils/AppPerms.h"
 #include "../../main/Utils/AppManifest.h"
+#include "../../main/Utils/ManifestFilter.h"
 #include "../../main/Utils/UpdatePolicy.h"
 #include "../../main/Utils/JsStrip.h"
 #include "../../main/USBDevice/HostFrame.h"
@@ -22,6 +23,7 @@
 #include "../../main/Hardware/MusicEngine.h"
 #include "../../main/Display/DirtyRects.h"
 #include "../../main/Utils/JsonMap.h"
+#include "../../main/FileSystem/FileReplace.h"
 #include "../../main/Bluetooth/LinkState.h"
 #include "../../main/Bluetooth/LinkWrite.h"
 #include "../../main/Bluetooth/CelerLink.h"
@@ -146,6 +148,12 @@ static void testAppManifest() {
     // chave de objeto aninhado nao confunde a varredura
     m = parseAppManifest("{\"extra\":{\"api\":77},\"api\":12}");
     CHECK(m.api == 12);
+
+    // Literais longos e escapes nao deslocam a busca das chaves seguintes.
+    m = parseAppManifest("{\"description\":\"" + std::string(8192, 'x') +
+                         "\\\"api\\\":1\",\"apiExtra\":2,\"api\":64,\"main\":\"go.js\"}");
+    CHECK(m.api == 64 && m.main == "go.js");
+    CHECK(!parseAppManifest("{\"description\":\"fim\\").hasApi);
 
     // presente e ilegivel = marcado (o launcher recusa com mensagem)
     m = parseAppManifest("{\"api\":\"56\"}");
@@ -3338,6 +3346,77 @@ static void writeTextSt(const std::string& path, const char* text) {
     fclose(f);
 }
 
+static void testFileReplace() {
+    using namespace celer::file_replace;
+    namespace fs = std::filesystem;
+    const std::string root = "/tmp/celeros_replace";
+    fs::remove_all(root);
+    fs::create_directory(root);
+    const std::string from = root + "/novo", to = root + "/dados";
+    const std::string backup = to + ".bak";
+    writeTextSt(from, "novo");
+    writeTextSt(to, "anterior");
+    writeTextSt(to + ".tmp", "original");
+
+    // Duas gravacoes simultaneas e uma sobra (ou origem) com nome .tmp.
+    Path a, b;
+    FILE* fa = openTemp(to.c_str(), a);
+    FILE* fb = openTemp(to.c_str(), b);
+    CHECK(fa && fb && strcmp(a.get(), b.get()) != 0);
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    CHECK(slurpZip((to + ".tmp").c_str()) == "original");
+
+    // O host sobrescreve por rename. Simula a recusa do FAT e falhas
+    // em cada etapa, executando os demais renames em arquivos reais.
+    int calls = 0, firstError = EXDEV, failAt = 0;
+    bool failRestore = false;
+    auto move = [&](const char* src, const char* dst) {
+        ++calls;
+        if (calls == 1 && firstError) { errno = firstError; return -1; }
+        if (calls == failAt || (calls == 4 && failRestore)) { errno = EIO; return -1; }
+        return rename(src, dst);
+    };
+    auto replace = [&]() {
+        calls = 0;
+        return replaceFat(from.c_str(), to.c_str(), move);
+    };
+    for (int error : {EXDEV, EIO, EACCES, ENOSPC}) {
+        firstError = error;
+        CHECK(!replace() && calls == 1);
+        CHECK(slurpZip(to.c_str()) == "anterior" && slurpZip(from.c_str()) == "novo");
+    }
+    firstError = EEXIST;
+    fs::create_directory(root + "/pasta");
+    calls = 0;
+    CHECK(!replaceFat(from.c_str(), (root + "/pasta").c_str(), move) && calls == 1);
+    CHECK(fs::is_directory(root + "/pasta") && slurpZip(from.c_str()) == "novo");
+    writeTextSt(backup, "reserva");
+    failAt = 3;
+    CHECK(!replace() && calls == 4);
+    CHECK(slurpZip(backup.c_str()) == "reserva");
+    CHECK(!fs::exists(to + ".ba1") && slurpZip(to.c_str()) == "anterior");
+    fs::remove(backup);
+    for (int step : {2, 3}) {
+        failAt = step;
+        CHECK(!replace());
+        CHECK(slurpZip(to.c_str()) == "anterior" && slurpZip(from.c_str()) == "novo");
+        CHECK(!fs::exists(backup));
+    }
+    failRestore = true;
+    CHECK(!replace() && calls == 4);
+    CHECK(slurpZip(backup.c_str()) == "anterior" && slurpZip(from.c_str()) == "novo");
+    fs::rename(backup, to);
+    failAt = 0;
+    failRestore = false;
+    CHECK(replace() && calls == 3);
+    CHECK(slurpZip(to.c_str()) == "novo" && !fs::exists(backup) && !fs::exists(from));
+    firstError = 0;
+    writeTextSt(from, "direto");
+    CHECK(replace() && calls == 1 && slurpZip(to.c_str()) == "direto");
+    fs::remove_all(root);
+}
+
 static void makeAppSt(const std::string& dir, const char* js) {
     mkdir(dir.c_str(), 0755);
     writeTextSt(dir + "/app.json", "{\"name\":\"X\",\"packageName\":\"x\",\"version\":\"1.0.0\"}");
@@ -3471,13 +3550,69 @@ static void testAppPackageTrial() {
     CHECK(!trialPending(dest.c_str()));
     CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 2;\n");
 
-    // v3 + erro no primeiro lancamento: revert na hora
+    // v3 instalada, ainda sem primeiro lancamento.
     CHECK(buildSys("3.0.0", "var v = 3;\n"));
     CHECK(installZip(zpath.c_str(), dest.c_str(), &res));
     CHECK(trialPending(dest.c_str()));
+
+    // Outra tentativa, recusada: nem confirma a v3 nem perde a v2.
+    const std::string stage = apps + "/.install";
+    const std::string old = stage + "/Sys.old";
+    const std::string marker = stage + "/Sys.trial";
+    writeTextSt(zpath, "zip incompleto");
+    CHECK(!installZip(zpath.c_str(), dest.c_str(), &res));
+    CHECK(trialPending(dest.c_str()));
+    CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 3;\n");
+    CHECK(slurpZip((old + "/main.js").c_str()) == "var v = 2;\n");
+
+    // Atualizacoes seguidas sem abrir: a v4 ainda deve voltar a v2.
+    CHECK(buildSys("4.0.0", "var v = 4;\n"));
+    CHECK(installZip(zpath.c_str(), dest.c_str(), &res));
+    CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 4;\n");
+    CHECK(recover(apps.c_str()).pending == 1);
+    CHECK(!fs::exists(stage + "/Sys.bad"));
     CHECK(revertTrial(dest.c_str()));
     CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 2;\n");
     CHECK(!trialPending(dest.c_str()));
+
+    // Falha ao criar o marcador: nao publica sem protecao.
+    fs::create_directories(marker);
+    CHECK(!installZip(zpath.c_str(), dest.c_str(), &res));
+    CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 2;\n");
+    CHECK(!fs::exists(old) && !fs::exists(stage + "/Sys.new"));
+
+    // Se a confirmacao nao remove o marcador, preserva o backup inteiro.
+    makeAppSt(old, "var v = 2;\n");
+    CHECK(!commitTrial(dest.c_str()));
+    CHECK(slurpZip((old + "/main.js").c_str()) == "var v = 2;\n");
+    fs::remove_all(marker);
+
+    // Queda no meio de outra troca em trial: so a v2 foi confirmada.
+    writeTextSt(dest + "/main.js", "var v = 4;\n");
+    writeTextSt(marker, "base=Sys\n");
+    fs::rename(dest, stage + "/Sys.bad");
+    makeAppSt(stage + "/Sys.new", "var v = 5;\n");
+    r = recover(apps.c_str());
+    CHECK(r.restored == 1 && r.dropped == 1);
+    CHECK(slurpZip((dest + "/main.js").c_str()) == "var v = 2;\n");
+    CHECK(!fs::exists(stage));
+
+    // Queda apos preparar o marcador e antes de mover o app atual.
+    fs::create_directories(stage);
+    writeTextSt(marker, "base=Sys\n");
+    makeAppSt(stage + "/Sys.new", "var v = 6;\n");
+    r = recover(apps.c_str(), true);
+    CHECK(r.reverted == 0 && r.pending == 0 && r.dropped == 1);
+    CHECK(!fs::exists(stage) && slurpZip((dest + "/main.js").c_str()) == "var v = 2;\n");
+
+    // Uma pasta com o nome do entry nao e um programa executavel.
+    ZipTEntry dirMain[] = {
+        {"app.json", (const uint8_t*)"{}", 2, false, false},
+        {"main.js/", (const uint8_t*)"", 0, false, true},
+    };
+    CHECK(buildZip(zpath.c_str(), dirMain, 2));
+    CHECK(!installZip(zpath.c_str(), dest.c_str(), &res));
+    CHECK(fs::is_regular_file(dest + "/main.js"));
 
     // app comum: update NAO guarda .old (LittleFS da CYD e apertado)
     const std::string dest2 = apps + "/Plain";
@@ -4283,7 +4418,30 @@ static void testSealCache() {
     for (int i = 0; i < 16; i++) CHECK(sc.key[i] == 0);
 }
 
+static std::string semChangelog(const std::string& in, size_t step) {
+    celer::ManifestFilter f;
+    std::string out;
+    for (size_t i = 0; i < in.size(); i += step)
+        f.feed(in.data() + i, std::min(step, in.size() - i), [&](char c) { out += c; });
+    return out;
+}
+
+// Todas as fatias possiveis: a chave e o escape podem cair na emenda.
+static void testManifestFilter() {
+    const struct { const char *in, *out; } casos[] = {
+        {R"({"a":"1","changelog":"x \"permissions\": [\"fs\"] \\","version":"2"})", R"({"a":"1","changelog":"","version":"2"})"},
+        {"{\n  \"changelog\" : \"linha\\nduas\",\n  \"b\": 3\n}", "{\n  \"changelog\" : \"\",\n  \"b\": 3\n}"},
+        {R"({"d":"changelog","x":{"changelog":"fica"},"changelogs":"fica"})", R"({"d":"changelog","x":{"changelog":"fica"},"changelogs":"fica"})"},
+        {R"({"changelog":["a","b"],"n":"changelog: x"})", R"({"changelog":["a","b"],"n":"changelog: x"})"},
+        {R"({"change\log":"fica","changelog":"","z":1})", R"({"change\log":"fica","changelog":"","z":1})"},
+        {"", ""}, {"{\"changelog\":\"cortado", "{\"changelog\":\""},
+    };
+    for (const auto& c : casos)
+        for (size_t step = 1; step <= strlen(c.in) + 1; step++) CHECK(semChangelog(c.in, step) == c.out);
+}
+
 int main() {
+    testManifestFilter();
     testServoAlloc();
     testI2cRecover();
     testSealCache();
@@ -4334,6 +4492,7 @@ int main() {
     testShScript();
     testAppZip();
     testAppZipAdversarial();
+    testFileReplace();
     testAppPackage();
     testAppPackageRecover();
     testAppPackageTrial();

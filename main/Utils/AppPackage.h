@@ -7,7 +7,7 @@
  * @file AppPackage.h
  * @brief Instalacao do pacote unico do app (.zip que o hub ja produz):
  * validacao de conteudo com os tetos do lint, extracao para
- * <destDir>.new e troca com rollback (o app antigo fica intacto se algo
+ * .install/<nome>.new e troca com rollback (o app antigo fica intacto se algo
  * falhar no meio — queda de energia incluida).
  *
  * POSIX puro pelo mesmo motivo do AppZip (os mounts sao VFS real e o
@@ -37,9 +37,9 @@ struct Result {
 /** Instala <zipPath> em <destDir> (ex.: "/local/apps/Meu App"; a pasta pai
  *  tem que existir). O zip e FLAT (app.json na raiz, layout do hub).
  *  Passos: valida o zip inteiro ANTES de extrair (nomes, metodos, tetos,
- *  app.json presente) -> extrai em <destDir>.new -> confere que o entry
- *  declarado no app.json ("main", default main.js) existe -> troca
- *  <destDir> <-> <destDir>.new via <destDir>.old com rollback. */
+ *  app.json presente) -> extrai em .install/<nome>.new -> confere se o
+ *  entry declarado ("main", default main.js) e arquivo regular -> troca
+ *  com rollback em .install/<nome>.old. */
 bool installZip(const char* zipPath, const char* destDir, Result* out);
 
 // Resultado da recuperacao de uma instalacao interrompida (queda de energia
@@ -66,7 +66,8 @@ struct Recovery {
 Recovery recover(const char* appsDir, bool lastBootUnstable = false);
 
 // ---- Update de app de sistema com health check -------------------------
-// installZip guarda o .old de um app "system": true e grava <base>.trial.
+// Em apps criticos, installZip grava <base>.trial antes da troca e
+// preserva o mesmo .old ate a confirmacao, mesmo em updates seguidos.
 // O runtime confirma no primeiro lancamento limpo (commitTrial) ou reverte
 // na hora se o app falhar (revertTrial). Sem nenhum dos dois, o proximo boot
 // decide pelo estado do boot anterior (recover).

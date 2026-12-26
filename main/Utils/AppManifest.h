@@ -56,19 +56,23 @@ inline bool keyValuePos(const std::string& js, const char* key, size_t& pos) {
             i++;
             continue;
         }
-        // Le o literal inteiro (com escape) e compara com a chave.
+        // Compara direto na entrada. Mesmo uma descricao de varios KB
+        // custa espaco constante nas buscas por campos do manifesto.
         size_t j = i + 1;
-        std::string lit;
-        bool esc = false;
+        size_t matched = 0;
+        bool same = depth == 1;
         for (; j < js.size(); j++) {
-            const char d = js[j];
-            if (esc) { lit += d; esc = false; continue; }
-            if (d == '\\') { esc = true; continue; }
+            char d = js[j];
             if (d == '"') break;
-            lit += d;
+            if (d == '\\') {
+                if (++j == js.size()) return false;
+                d = js[j];
+            }
+            if (same && (matched >= klen || d != key[matched])) same = false;
+            ++matched;
         }
         if (j >= js.size()) return false;  // literal sem fechamento
-        if (depth == 1 && lit.size() == klen && memcmp(lit.data(), key, klen) == 0) {
+        if (same && matched == klen) {
             size_t c2 = j + 1;
             while (c2 < js.size() && isSpace(js[c2])) c2++;
             if (c2 < js.size() && js[c2] == ':') {

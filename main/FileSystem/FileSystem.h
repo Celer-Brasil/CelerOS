@@ -34,13 +34,13 @@ public:
     // desde a F2 nao se formata mais silenciosamente apos o primeiro mount)
     static bool localMountFailed();
     static std::string readTextFile(const char* path);
-    // Atomica em /local: grava em <path>.tmp e renomeia por cima (queda de
-    // energia no meio deixa o arquivo antigo intacto, nunca um pela metade)
+    /// app.json sem o valor de "changelog" (ver Utils/ManifestFilter.h)
+    static std::string readManifest(const char* path);
+    /** Texto e bytes usam temporario exclusivo e conferem o flush.
+     *  LittleFS troca atomicamente. No SD, uma interrupcao entre os
+     *  renames pode deixar a versao anterior em <path>.bak (ou .ba1
+     *  ate .ba9 se o nome ja estiver ocupado). */
     static bool writeTextFile(const char* path, const char* content);
-    // Idem para bytes (WAV/foto/cache): LittleFS troca por rename; no FAT
-    // remove o destino antes (o FAT nao renomeia por cima). Checa fclose
-    // (erro de disco cheio aparece no flush) e nunca apaga o destino antes
-    // de o tmp estar completo.
     static bool writeFileAtomic(const char* path, const void* data, size_t len);
     static bool exists(const char* path);
     static int listDir(const char* dirPath, std::string* resultFiles, int maxFiles);

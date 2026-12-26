@@ -1,4 +1,7 @@
+#include "../Utils/ManifestFilter.h"
 #include "FileSystem.h"
+#include "FileReplace.h"
+#include <mutex>
 #include "../Utils/StrUtils.h"
 #include "../USBDevice/LogSink.h"
 #include "../Boards/Board.h"
@@ -410,16 +413,22 @@ static bool pathOk(const char* path) {
     // O prefixo tem que ser um SEGMENTO inteiro: "/localfoo"/"/sdcard"
     // passavam no strncmp e caíam fora do jail (F6).
     if (path == nullptr) return false;
-    // Teto de comprimento: o caminho vem de fora (JS/HostLink/web) e os
-    // caminhos de escrita montam "std::string(path) + \".tmp\"" e buffers de
-    // pilha (writeTextFile/copyFile/makeParentDirs). Sem excecoes, o new de
-    // uma string de 100+ KB aborta a placa (CYD sem PSRAM) — nenhum caminho
-    // legitimo do sistema passa de ~300 (mkdirs tetam 128, writeFileAtomic
-    // 296, HostLink 256). 512 cobre com folga e mata o crescimento sem teto.
+    // Teto para caminhos vindos de JS, HostLink e web. Os temporarios
+    // internos acrescentam quatro bytes depois desta validacao.
     if (strlen(path) >= 512) return false;
     if (strncmp(path, "/local", 6) == 0) return path[6] == '\0' || path[6] == '/';
     if (strncmp(path, "/sd", 3) == 0) return path[3] == '\0' || path[3] == '/';
     return false;
+}
+
+// Sonda antes de um std::string grande: sem excecoes, o new aborta. O volatile
+// e obrigatorio: o GCC elimina um par malloc/free sem uso e assume sucesso,
+// e a sonda sumia do binario em todas as placas.
+static bool canAlloc(size_t n) {
+    void* volatile p = malloc(n);
+    const bool ok = p != nullptr;
+    free(p);
+    return ok;
 }
 
 std::string FileSystem::readTextFile(const char* path) {
@@ -448,9 +457,7 @@ std::string FileSystem::readTextFile(const char* path) {
     // (sem PSRAM + heap fragmentado: FS.readTextFile de arquivo grande
     // derrubava o aparelho). Sonda com alocacao real (o TLSF pode recusar
     // mesmo com o "maior bloco livre" acima); sem bloco: "" como ilegivel.
-    void* probe = malloc((size_t)st.st_size + 1);
-    free(probe);
-    if (probe == nullptr) {
+    if (!canAlloc((size_t)st.st_size + 1)) {
         fclose(f);
         celer_log_printf("readTextFile: sem bloco p/ %u B (%s)\n", (unsigned)st.st_size, path);
         return "";
@@ -467,70 +474,70 @@ std::string FileSystem::readTextFile(const char* path) {
         if (n == 0) break;
         total += n;
     }
-    content.resize(total);
-
-    fclose(f);
+    // Um manifesto ou configuracao parcial nao e uma leitura valida.
+    const bool complete = total == content.size() && !ferror(f);
+    if (fclose(f) != 0 || !complete) return "";
     return content;
 }
 
-bool FileSystem::writeTextFile(const char* path, const char* content) {
-    if (!pathOk(path) || content == nullptr) return false;
-
-    // LittleFS: rename sobre arquivo existente e atomico (troca de metadados),
-    // entao escreve ao lado e troca. No FAT do SD rename nao sobrescreve:
-    // escrita direta (como antes).
-    const bool atomic = strncmp(path, "/local", 6) == 0;
-    std::string tmp = atomic ? std::string(path) + ".tmp" : std::string(path);
-
-    FILE* f = fopen(tmp.c_str(), "wb");
-    if (f == nullptr) return false;
-
-    size_t len = strlen(content);
-    bool ok = (fwrite(content, 1, len, f) == len);
-    ok = (fclose(f) == 0) && ok;  // fclose faz o flush: erro de disco cheio aparece aqui
-    if (!atomic) return ok;
-    if (!ok || rename(tmp.c_str(), path) != 0) {
-        unlink(tmp.c_str());
-        return false;
+std::string FileSystem::readManifest(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return "";
+    std::string out;
+    size_t need = 0;
+    // 1a passada mede, a 2a copia: um bloco so, do tamanho certo
+    for (int pass = 0; pass < 2; pass++) {
+        celer::ManifestFilter filter;
+        char chunk[256];
+        size_t n, at = 0;
+        while ((n = fread(chunk, 1, sizeof(chunk), f)) != 0) {
+            filter.feed(chunk, n, [&](char c) {
+                if (pass && at < need) out[at] = c;
+                at++;
+            });
+        }
+        if (ferror(f) || (pass && at != need)) { fclose(f); return ""; }
+        if (pass) break;
+        need = at;
+        if (need > 64 * 1024 || !canAlloc(need + 1) || fseek(f, 0, SEEK_SET) != 0) {
+            fclose(f);
+            return "";
+        }
+        out.resize(need);
     }
-    return true;
+    fclose(f);
+    return out;
+}
+
+// Caminhos ja validados. No SD, protege a sequencia de renames entre
+// tasks. O LittleFS faz a troca em uma unica operacao.
+static bool replaceFile(const char* from, const char* to) {
+    const bool sd = strncmp(to, "/sd/", 4) == 0;
+    if (sd != (strncmp(from, "/sd/", 4) == 0)) return false;
+    if (!sd) return rename(from, to) == 0;
+    static std::mutex sdMux;
+    std::lock_guard<std::mutex> lock(sdMux);
+    return celer::file_replace::replaceFat(from, to, rename);
+}
+
+static bool finishWrite(FILE* f, const char* tmp, const char* dest, bool ok) {
+    // Erro de disco cheio pode aparecer apenas no flush.
+    if (fclose(f) == 0 && ok && replaceFile(tmp, dest)) return true;
+    unlink(tmp);
+    return false;
+}
+
+bool FileSystem::writeTextFile(const char* path, const char* content) {
+    return content && writeFileAtomic(path, content, strlen(content));
 }
 
 bool FileSystem::writeFileAtomic(const char* path, const void* data, size_t len) {
     if (!pathOk(path) || (data == nullptr && len > 0)) return false;
-    // Buffer fixo: std::string num caminho de escrita pode abortar sem
-    // excecoes quando a RAM aperta (CYD). Mesmo teto pratico do jail.
-    char tmp[300];
-    const int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof(tmp)) return false;
-    FILE* f = fopen(tmp, "wb");
-    if (f == nullptr) return false;
-    const bool wrote = (len == 0) || (fwrite(data, 1, len, f) == len);
-    const bool closed = fclose(f) == 0;  // flush: disco cheio aparece aqui
-    if (!wrote || !closed) {
-        unlink(tmp);
-        return false;
-    }
-    // LittleFS troca por rename (atomico). FAT nao renomeia por cima: so
-    // remove o destino DEPOIS do tmp completo (a janela sem arquivo e do
-    // FAT, nao do LittleFS).
-    if (rename(tmp, path) == 0) return true;
-    if (strncmp(path, "/local", 6) == 0) {
-        unlink(tmp);
-        return false;
-    }
-    // FAT: so remove o destino se ele realmente existe (erro de permissao/
-    // caminho nao pode virar perda do arquivo antigo).
-    struct stat st;
-    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) {
-        unlink(tmp);
-        return false;
-    }
-    if (unlink(path) != 0) {
-        unlink(tmp);
-        return false;
-    }
-    return rename(tmp, path) == 0;
+    celer::file_replace::Path tmp;
+    FILE* f = celer::file_replace::openTemp(path, tmp);
+    if (!f) return false;
+    const bool wrote = len == 0 || fwrite(data, 1, len, f) == len;
+    return finishWrite(f, tmp.get(), path, wrote);
 }
 
 bool FileSystem::appendTextFile(const char* path, const char* content) {
@@ -644,17 +651,13 @@ bool FileSystem::copyFile(const char* srcPath, const char* dstPath) {
     if (src == nullptr) return false;
 
     struct stat st;
-    if (fstat(fileno(src), &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (fstat(fileno(src), &st) != 0 || !S_ISREG(st.st_mode)) {
         fclose(src);
         return false;
     }
 
-    // Copia ao lado e troca no fim (como o writeTextFile): o "wb" direto
-    // zerava o destino e uma falha no meio (disco cheio, SD solto) apagava
-    // o arquivo que existia — atualizar um app instalado o deixava sem
-    // main.js. renameFile cobre o FAT (remove o destino antes).
-    std::string tmp = std::string(dstPath) + ".tmp";
-    FILE* dst = fopen(tmp.c_str(), "wb");
+    celer::file_replace::Path tmp;
+    FILE* dst = celer::file_replace::openTemp(dstPath, tmp);
     if (dst == nullptr) {
         fclose(src);
         return false;
@@ -666,16 +669,15 @@ bool FileSystem::copyFile(const char* srcPath, const char* dstPath) {
     uint8_t* buf = (uint8_t*)malloc(BUF);
     bool ok = buf != nullptr;
     size_t n;
+    uint64_t copied = 0;
     while (ok && (n = fread(buf, 1, BUF, src)) > 0) {
+        copied += n;
         if (fwrite(buf, 1, n, dst) != n) ok = false;
     }
-    if (ok && ferror(src)) ok = false;
+    if (ferror(src) || copied != (uint64_t)st.st_size) ok = false;
     free(buf);
-    fclose(src);
-    ok = (fclose(dst) == 0) && ok;
-    if (ok) ok = renameFile(tmp.c_str(), dstPath);
-    if (!ok) unlink(tmp.c_str());  // sem copia pela metade com cara de valida
-    return ok;
+    if (fclose(src) != 0) ok = false;
+    return finishWrite(dst, tmp.get(), dstPath, ok);
 }
 
 // Teto de profundidade dos caminhadores recursivos: o mesmo motivo do
@@ -740,8 +742,13 @@ bool copyTree(const std::string& srcDir, const std::string& dstDir, CopyProgress
     if (dir == nullptr) return false;
 
     bool ok = true;
-    struct dirent* ent;
-    while (ok && (ent = readdir(dir)) != nullptr) {
+    while (ok) {
+        errno = 0;
+        struct dirent* ent = readdir(dir);
+        if (!ent) {
+            ok = errno == 0;  // cartao removido nao e fim da pasta
+            break;
+        }
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         std::string src = srcDir + (kstr::endsWith(srcDir, "/") ? "" : "/") + ent->d_name;
         std::string dst = dstDir + (kstr::endsWith(dstDir, "/") ? "" : "/") + ent->d_name;
@@ -758,22 +765,23 @@ bool copyTree(const std::string& srcDir, const std::string& dstDir, CopyProgress
         } else {
             ok = FileSystem::copyFile(src.c_str(), dst.c_str());
             if (!ok) ESP_LOGW(FS_TAG, "copia falhou: %s -> %s", src.c_str(), dst.c_str());
-            pr.copied++;
-            if (pr.cb) pr.cb(pr.copied, pr.total);
+            if (ok && pr.cb) pr.cb(++pr.copied, pr.total);
             taskYIELD();
         }
     }
-    closedir(dir);
-    return ok;
+    return closedir(dir) == 0 && ok;
 }
 }  // namespace
 
 bool FileSystem::copyDirectory(const char* srcDir, const char* destDir, void (*progressCb)(int current, int total)) {
     if (!srcDir || !destDir || !pathOk(srcDir) || !pathOk(destDir)) return false;
     CopyProgress pr;
-    pr.total = countFilesInDir(srcDir);
-    if (pr.total <= 0) pr.total = 1;
-    pr.cb = progressCb;
+    // Sem barra de progresso (cp -r), evita percorrer a arvore duas vezes.
+    if (progressCb) {
+        pr.total = countFilesInDir(srcDir);
+        if (pr.total <= 0) pr.total = 1;
+        pr.cb = progressCb;
+    }
     return copyTree(srcDir, destDir, pr, 0);
 }
 
@@ -966,17 +974,7 @@ bool FileSystem::isFile(const char* path) {
 
 bool FileSystem::renameFile(const char* pathFrom, const char* pathTo) {
     if (!pathOk(pathFrom) || !pathOk(pathTo)) return false;
-    if (rename(pathFrom, pathTo) == 0) return true;
-    // FAT (SD) nao renomeia por cima de arquivo existente (EEXIST), ao
-    // contrario do LittleFS: sem isso, atualizar app instalado no cartao
-    // (main.js.new -> main.js) falhava. Remove o destino e tenta de novo —
-    // nao-atomico, mas o FAT nao oferece troca atomica.
-    struct stat st;
-    if (stat(pathTo, &st) == 0 && !S_ISDIR(st.st_mode) && stat(pathFrom, &st) == 0 &&
-        !S_ISDIR(st.st_mode) && unlink(pathTo) == 0) {
-        return rename(pathFrom, pathTo) == 0;
-    }
-    return false;
+    return replaceFile(pathFrom, pathTo);
 }
 
 size_t FileSystem::getFileSize(const char* path) {

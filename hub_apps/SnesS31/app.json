@@ -1,0 +1,23 @@
+{
+  "name": "SNES S31",
+  "packageName": "celeros.sness31",
+  "version": "0.0.2",
+  "api": 62,
+  "permissions": [
+    "fs",
+    "input"
+  ],
+  "author": "CelerOS",
+  "type": "Game",
+  "category": "Arcade",
+  "description": "SNES para Guition S31 com CLRN. Abra arquivos .sfc e .smc em /sd/roms/snes ou /local/roms/snes.",
+  "changelog": "Controles laterais, biblioteca, pausa e três slots por jogo.",
+  "requires": [
+    "psram",
+    "native"
+  ],
+  "topbar": false,
+  "boards": [
+    "guition-s31"
+  ]
+}

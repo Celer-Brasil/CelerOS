@@ -20,6 +20,48 @@ O [HyperCore](hypersomnia/original/README.md) depende do serviço de arena de um
 
 No CelerOS 1.20.0, `build_core.py --io` marca o cabeçalho CLRN v2 no byte 112. Confira o marcador e o tamanho da [tabela CelerIO](common/celer_io.h) no início da memória de trabalho antes de usá-la. Cada módulo pode abrir um arquivo para leitura por posição nas mesmas pastas permitidas a `nativeLoadFile`. Durante `nativeScreen`, se `forkFrame` devolver zero, desenhe no núcleo atual. Caso contrário, chame `joinFrame` antes de reutilizar os dados do quadro.
 
+## Video direto VID1
+
+`build_core.py --video` grava `VID1` no byte 116 do CLRN v2. Pode ser
+usado com ou sem `--io`. A [estrutura CelerScreen](common/celer_screen.h)
+mantem os 32 bytes. Blobs antigos continuam com a opcao de entregar
+linhas a `put`. O novo perfil dispensa os tres blocos internos da GDMA
+(22,5 KiB ao todo) e permite limitar a sincronizacao da cache.
+
+Dentro de `nativeScreen`, use `celer_video(screen)`. Em firmware antigo
+o retorno e nulo. Em alvo fora do painel ou placa sem aceleradores,
+`caps` e zero. O compositor comum ja acompanha as linhas alteradas e
+os tres emuladores informam quando pularam o desenho. Outros cores
+podem chamar `celer_video_rows(screen, primeira, quantidade)` uma vez ao
+final, cobrindo todas as linhas escritas pela CPU, inclusive overlays.
+Sem declaracao ou com faixa invalida, o firmware sincroniza tudo.
+
+Exemplo para um quadro de 256x224 em RGB565 swap ja pronto na scratch,
+com um alvo do mesmo tamanho. `offset` esta em bytes e o passo em pixels.
+
+```c
+CelerVideo *v = celer_video(screen);
+CelerVideoOp op = {CELER_VIDEO_COPY, 0, 0, 256, 224, offset, 256, 256, 224, 0};
+if (v && (v->caps & op.op) && v->submit(v->ctx, &op)) {
+    celer_video_rows(screen, 0, 0);
+} else {
+    const uint8_t *src = (const uint8_t *)scratch + offset;
+    for (int y = 0; y < 224; ++y)
+        memcpy(screen->px + y * screen->stride, src + y * 512, 512);
+}
+```
+
+O destino e relativo ao retangulo de `nativeScreen`. A chamada bloqueia
+ate terminar. Use a tabela apenas na tarefa dona, depois de `joinFrame`
+se houve trabalho paralelo. Nunca guarde a tabela para outro quadro.
+Na Guition, `CELER_VIDEO_COPY` usa DMA2D sem conversao. O inicio da
+origem e o passo em bytes devem estar alinhados a 64 bytes, e o ultimo
+padding deve caber na scratch. `CELER_VIDEO_FILL` usa PPA com a cor na
+ordem do painel. Ambos exigem largura de pelo menos 64 pixels e area
+de pelo menos 8192 pixels. Sempre trate retorno zero com desenho pela CPU.
+O SRM do PPA interpolou cores no teste 2x. Os cores continuam usando
+vizinho mais proximo para ampliar imagens.
+
 ## Cores de emulador nativos
 
 Emulador no CelerOS **nao entra no firmware**: o nucleo do console compila como
@@ -81,7 +123,7 @@ relaxamento do linker e os acessos via `gp`. O perfil otimizado usa
 
 ```sh
 p=tools/native/nes
-python3 tools/native/build_core.py --target esp32s31 --src "$p/NESBlob.cpp" \
+python3 tools/native/build_core.py --target esp32s31 --video --src "$p/NESBlob.cpp" \
   --include tools/native/common --include "$p" --include "$p/core" \
   --out /tmp/nes_core_s31.bin --keep-elf /tmp/nes.elf
 riscv32-esp-elf-objdump -d /tmp/nes.elf
@@ -98,7 +140,11 @@ STAMP_PLACE guarda o bit 10 de x+256. A posicao y continua em 20..29.
 O script gera um app temporario em uma pasta nova. Usa g++ no host e
 o toolchain RISC-V do IDF. As ROMs sao a fixture de joystick do Atari,
 um NROM com fundo animado e a ROM 65816 de `test/cpp/snes_test.cpp`.
-O teste padrao roda os tres cores otimizados. Para comparar com a referencia,
+Antes dos cores, `video.c` testa as operacoes anunciadas no painel,
+confere cada pixel e os vizinhos, e rejeita uma origem fora da scratch.
+O tempo em ciclos cobre apenas a transferencia. Sem VID1 o teste de
+hardware e pulado. O teste padrao roda os tres cores otimizados.
+Para comparar com a referencia,
 passe `--compare a2600`, `--compare nes` ou `--compare snes` ao `build.py`
 em uma pasta nova por vez. Os seis blobs juntos excedem o limite de 512 KiB
 por app no toolchain 6.2-beta1.
@@ -115,6 +161,16 @@ python3 tools/celerctl.py -p /dev/ttyACM0 shell 'cat /local/rv31testrun.txt'
 Confira a origem `CLRN /sd/apps/RV31Test/`, os resultados de cada core e
 `done` no fim do log. Para testar a LittleFS, remova o app de teste com
 `apps rm --sd RV31Test` e repita a instalacao sem `--sd`.
+
+Guition a 320 MHz com ESP-IDF 6.2-beta1, `sdkconfig.clrn` e NimBLE,
+microSD. Com `VID1 caps 3` o teste de 256x224 mediu 271745 ciclos
+(0,85 ms) no preenchimento PPA e 846852 (2,65 ms) na copia DMA2D.
+Os tempos incluem a sincronizacao das linhas que contem os vizinhos.
+O custo de preparar os dados e a conferencia dos pixels ficam de fora.
+Nas ROMs sinteticas, a media de `nativeScreen` nos 180 quadros apos
+60 de aquecimento foi de 6,806 ms no Atari, 6,194 ms no NES e 8,089 ms
+no SNES. Os tres geraram PCM e restauraram o estado salvo. Estes testes
+usam o compositor por linhas e medem uma carga diferente da de um jogo.
 
 Em 2026-12-18, na Guition com ESP-IDF 6.2-beta1, `sdkconfig.audio` e
 `sdkconfig.clrn`, os tres cores otimizados passaram pelo microSD e pela
@@ -170,6 +226,126 @@ emulado (16,1 emulados e 8,1 desenhados por segundo). O custo da PPU
 caiu de 30,625 para 15,903 ms. O jogo ainda roda abaixo da velocidade real.
 Todos os casos passaram em save/load. No host, 7.920 quadros de sete
 ROMs bateram com os CRCs de video e audio da versao anterior.
+
+## Emuladores da Guition S31
+
+Na Loja, instale **Anemoia S31** ou **SNES S31** para usar toque e controle
+Bluetooth. Ambos exigem o [perfil experimental CLRN](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs).
+Os pacotes não incluem jogos. Use suas próprias ROMs. Os dois apps leem as
+mesmas pastas dos emuladores multiplataforma, mas salvam o progresso em
+pastas separadas. Para reproduzir os pacotes da Loja, use `--gamepad` nos
+comandos de geração.
+
+### Anemoia S31
+
+O [perfil NES para a Guition](nes/bench/README.md) usa os mesmos
+[paineis de toque](common/s31_ui.js) do SNES e compoe o video no outro
+nucleo. O Anemoia do catalogo continua com o perfil multiplataforma.
+
+### SNES S31
+
+O SNES S31 usa outro pacote (`celeros.sness31`) e diretorio de saves.
+Ela le os mesmos diretorios de ROMs do SNES. Requer o perfil CLRN da
+Guition. A [interface da S31](common/s31_ui.js) ja vai no pacote.
+Para gerar uma pasta nova e instalar no SD
+com a placa pareada, rode na raiz do repositorio
+
+```bash
+python3 tools/native/snes/bench/build_s31.py build-snes-s31/SnesS31
+python3 tools/celerctl.py -p "$PORT" apps install --sd build-snes-s31/SnesS31
+node tools/native/snes/bench/test_ui.js
+```
+
+Para usar um controle Bluetooth, gere a pasta com `--gamepad` para incluir
+a permissao `input`. Consulte os [controles e testes da interface](snes/bench/README.md).
+
+O builder pede `--io --video`. Com `forkFrame` e `joinFrame` a PPU pode desenhar
+as 64 primeiras linhas enfileiradas enquanto o 65816 continua. Escritas
+em VRAM, OAM ou CGRAM e leituras de status esperam o lote. No vblank
+o desenho restante coincide com a execucao da APU. Nos quadros pulados,
+o outro nucleo executa lotes de audio ja devidos. Sem os callbacks o
+mesmo blob roda em serie. O comando 23 com argumento 5 mostra os lotes
+concluidos no ultimo quadro (bits 0, 1 e 2, respectivamente).
+
+O XespV copia blocos alinhados de 128 bits no nucleo 1. No nucleo 0
+uma instrucao vetorial pode migrar a tarefa para o 1 e serializar os dois
+trabalhos. O compositor usa o framebuffer direto no caminho paralelo.
+O contrato do trabalhador nao permite chamar o SO. O SNES usa VID1 para
+limitar as linhas sincronizadas. O caminho rapido do modo 1 depende apenas
+da configuracao das camadas, com retorno ao geral para janelas, mosaico
+ativo, tiles grandes ou outra combinacao de prioridades e color math.
+
+Guition a 320 MHz, CelerOS 1.20.0 API 64, tela de 1024x600, imagem de
+686x600. Super Mario Bros. em All-Stars + World (USA), estado anterior ao
+quadro 1800 de `snes/bench/compare.cpp`. O teste injeta o mesmo roteiro
+de botoes por 720 quadros. Cada janela de 120 quadros mede o tempo total
+do laco de `celeros.emu` instrumentado, incluindo controles, envio de PCM
+e espera. As medias agregadas dividem o total de quadros pelo tempo.
+
+| Modo | Tempo (s) | Emulados/s | Desenhados/s | Desenhos |
+|---|---:|---:|---:|---:|
+| Auto, ritmo pelo PCM | 13,714 | 52,50 | 26,18 | 359 |
+| Desenha tudo | 17,284 | 41,66 | 41,66 | 720 |
+
+No auto as janelas variaram de 45,20 a 60,15 emulados/s. Nas duas
+execucoes o sistema aceitou PCM nos 720 quadros. Medindo apenas
+`nativeScreen`, com geracao de PCM mas sem envio ao player ou carimbos,
+os **primeiros 240** quadros passaram de 62,84 ms no 1.0.2 para 16,32 ms.
+Nos **720** a media do novo blob foi 17,92 ms. Os tempos da PPU e da
+APU se sobrepoem. O [painel da Guition](../../boards/guition-s31/README.md#display-refresh-profiles)
+tem relogio proprio. Com o app instalado, o controlador contou 2.000
+VSYNC em 43,107 s (46,40 Hz), sem timeout ou underrun nesse intervalo.
+
+### Comparacao dos blobs no firmware com VID1
+
+Mesmo roteiro de 720 quadros, perfil CLRN com NimBLE e a mesma imagem
+de firmware para as quatro execucoes. O blob anterior pede apenas CIO1.
+O novo tambem pede VID1. Cada linha inclui controles, PCM e espera.
+
+| Blob | Modo | Tempo (s) | Emulados/s | Desenhados/s | Desenhos |
+|---|---|---:|---:|---:|---:|
+| Anterior | Auto | 13,430 | 53,61 | 27,70 | 372 |
+| VID1 | Auto | 13,387 | 53,78 | 28,09 | 376 |
+| Anterior | Desenha tudo | 16,834 | 42,77 | 42,77 | 720 |
+| VID1 | Desenha tudo | 16,877 | 42,66 | 42,66 | 720 |
+
+O player aceitou PCM em todos os quadros. As diferencas de velocidade
+entre blobs ficaram abaixo de 0,4% em quadros emulados por segundo.
+Uma passagem por modo nao demonstra ganho de FPS. Isolando `nativeScreen`
+sem os carimbos e o envio ao player, a media foi 16,82 ms com o blob
+anterior e 17,45 e 16,90 ms em duas passagens com VID1. O SNES dispensa
+os buffers de GDMA e sincroniza so a faixa alterada. A escala e os
+controles sobrepostos ainda usam a CPU. No acompanhamento do painel,
+12000 VSYNC em 258,644 s, sem timeout ou underrun.
+
+### SNES S31 com atualizacao por blocos
+
+O compositor guarda oito assinaturas de 32 pixels por linha (7 KiB para
+224 linhas). Na escala de 2 a 3 vezes, amplia apenas o intervalo entre
+o primeiro e o ultimo bloco alterado. A troca de controles, o redesenho
+forcado e a entrega por GDMA continuam permitindo a linha inteira. O
+modo 1 detecta quais dos tres planos sao transparentes ao decodificar
+os tiles. Se so ha um plano secundario visivel e BG1 esta vazio, uma
+consulta por pixel ja inclui a mistura com a cor de fundo.
+
+Comparacao na mesma S31, com VID1 nas duas versoes, mesmo estado e
+roteiro de 720 quadros descritos acima. Uma execucao por modo e versao.
+
+| Compositor | Modo | Tempo (s) | Emulados/s | Desenhados/s | Desenhos |
+|---|---|---:|---:|---:|---:|
+| Linha inteira | Auto | 13,377 | 53,82 | 28,48 | 381 |
+| Blocos | Auto | 13,067 | 55,10 | 35,36 | 462 |
+| Linha inteira | Desenha tudo | 16,840 | 42,76 | 42,76 | 720 |
+| Blocos | Desenha tudo | 15,303 | 47,05 | 47,05 | 720 |
+
+O player aceitou PCM nos 720 quadros de cada execucao. Sem envio de
+PCM e sem controles sobrepostos, `nativeScreen` passou de 17,23 para
+16,15 ms por quadro. A taxa de desenho pode ultrapassar os 46,40 Hz
+do painel. O controlador contou 14000 VSYNC em 301,752 s sem timeout
+ou underrun. O [teste no host](snes/bench/README.md) conferiu tambem
+a escala de 686x600 em 5400 quadros. Uma primeira assinatura FNV por
+bloco deixava pixels antigos no quadro 1225. A versao com rotacao passou
+no roteiro completo, em serie, em paralelo e com salto de quadros.
 
 ## ABI (`emu_core.h`)
 

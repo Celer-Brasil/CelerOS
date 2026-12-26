@@ -2523,6 +2523,16 @@ function runInline(src, env) {
 // agora vivem so em studio_games/). O caminho P.rigid -> System.rigid* segue
 // coberto em test/sdk (bloco "SDK P.rigid") e o jogo roda em test/studio.
 
+// A Loja entrega a mesma interface exercitada pelos testes de toque e controle.
+[['AnemoiaS31', 'nes'], ['SnesS31', 'snes']].forEach(function(pair) {
+    var dir = path.join(ROOT, 'tools/native', pair[1], 'bench');
+    var app = path.join(ROOT, 'hub_apps', pair[0]);
+    var ui = fs.readFileSync(path.join(ROOT, 'tools/native/common/s31_ui.js'), 'utf8');
+    check(pair[0] + ' usa a interface testada', fs.readFileSync(path.join(app, 'main.js'), 'utf8') ===
+          ui + fs.readFileSync(path.join(dir, 'main.js'), 'utf8'));
+    require(path.join(dir, 'test_ui.js'));
+});
+
 // NES: simular o custo de composicao do vidro grande. Os 300 blocos de
 // 735 amostras devem durar 5 s, inclusive ao pular desenhos em auto.
 (function() {

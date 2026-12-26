@@ -23,6 +23,7 @@
 
 #include "JsInternal.h"
 #include "../UI/Kui.h"
+#include "../UI/ScrollPhysics.h"
 #include "../Display/Icon.h"
 #include "../Display/Theme.h"
 #include <cmath>
@@ -257,9 +258,7 @@ void scrollPhysics(Slot& s, int x, int y, int w, int h, int contentH) {
     } else if (!s_t.down) {
         s.drag = false;
         if (std::fabs(s.vel) >= 0.02f && dt > 0) {
-            if (dt > 50) dt = 50;
-            s.scroll += s.vel * (float)dt;
-            s.vel *= std::pow(0.995f, (float)dt);
+            kui::advanceScroll(s.scroll, s.vel, dt);
         } else {
             s.vel = 0;
         }

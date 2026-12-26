@@ -8,6 +8,7 @@
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
 #include "TextLayout.h"
+#include "ScrollPhysics.h"
 #include <cmath>
 #include <new>
 #include <cstring>  // memmove do shiftX
@@ -874,10 +875,8 @@ bool List::tick(uint32_t dtMs) {
         m_vel = m_dragging ? m_vel : 0;
         return false;
     }
-    if (dtMs > 50) dtMs = 50;
     const int oldScroll = (int)m_scroll;
-    m_scroll += m_vel * (float)dtMs;
-    m_vel *= std::pow(0.995f, (float)dtMs);  // atrito
+    advanceScroll(m_scroll, m_vel, dtMs);
     clampScroll();
     return (int)m_scroll != oldScroll;  // a posicao fracionaria segue acumulando
 }

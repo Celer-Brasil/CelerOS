@@ -8,6 +8,8 @@
 #include "../../main/Boards/guition-s31/Battery.h"
 #include "../../main/Display/LcdStandby.h"
 #include "../../main/UI/VolumeBar.h"
+#include "../../main/UI/ScrollPhysics.h"
+#include <cmath>
 #include "../../main/Utils/SemVer.h"
 #include "../../main/Utils/AppPerms.h"
 #include "../../main/Utils/AppManifest.h"
@@ -4784,7 +4786,21 @@ static void testManifestReader() {
     CHECK(read("", 0, 1).empty());
 }
 
+static void testScrollPhysics() {
+    for (uint32_t ms = 0; ms <= 51; ++ms) {
+        float offset = 200, v = -2;
+        kui::advanceScroll(offset, v, ms);
+        const float dt = (float)std::min(ms, uint32_t(50));
+        CHECK(offset == 200 - 2 * dt);
+        CHECK(std::fabs(v + 2 * std::pow(0.995f, dt)) < 0.000001f);
+    }
+    float offset = 0, v = 3;
+    kui::advanceScroll(offset, v, UINT32_MAX);
+    CHECK(offset == 150 && v > 0 && v < 3);
+}
+
 int main() {
+    testScrollPhysics();
     testManifestReader();
     testManifestFilter();
     testServoAlloc();

@@ -82,7 +82,13 @@ The `System` object provides low-level hardware-accelerated bindings to the ESP3
 #### `System.delay(ms)`
 - **Parameters:** `ms` (Integer) - The amount of milliseconds to pause execution.
 - **Returns:** `undefined`
-- **Description:** Pauses JavaScript execution. **CRITICAL:** This function commands the C++ kernel to perform Garbage Collection in the background. If you have an infinite `while(true)` loop, you MUST include a `System.delay(10)` call to prevent the OS from crashing due to heap exhaustion. Capped at 30 s per call (`delay(60000)` waits 30 s; it used to return immediately).
+- **Description:** Pauses the app for up to 30 seconds per call. Use a positive
+  delay in long loops to give other tasks time to run. On entry the runtime
+  processes pending app timers, presents the frame and checks whether to
+  collect garbage. During long waits the OS continues checking alarms and
+  exit requests in slices of at most 50 ms. Active background services can
+  shorten a slice. A busy service can delay the return. App timers that
+  become due during the wait run at the next yield after it returns.
 
 #### `System.delayMicroseconds(us)`
 - **Parameters:** `us` (Integer) - The amount of microseconds to pause execution.
@@ -117,10 +123,10 @@ The `System` object provides low-level hardware-accelerated bindings to the ESP3
   - `minFreeRAM`: The lowest free RAM amount recorded since boot.
   - `maxAllocRAM`: The largest single contiguous block of RAM you can allocate.
   - `appRAM`: Free heap when the current app was launched (before its code was loaded; on boards without PSRAM, internal RAM plus the byte-accessible IRAM the runtime overflows into) — how much RAM this board gives an app. `freeRAM` is measured now, with your app already loaded. Absent on older firmware.
-  - `hasDisplay` (API 17, Boolean): `false` on headless boards (barebone
-    devkit, no glass). Apps that draw should check this before touching
-    the Canvas/screen — on headless boards the panel is a stub that
-    discards everything.
+  - `hasDisplay` (API 17, Boolean) returns `false` on `devkit`, `devkit-s3`
+    and `esp32-cam`. Check it before drawing. Their standard firmware omits
+    `UI`, sprites and drawing functions. Use `System.print()` for output
+    and `System.delay(ms)` in loops so timers and OS services can run.
   - `shape` (API 15, String): `"rounded"` (glass with dead corners, e.g.
     the watch), `"rect"`, or `"headless"` (API 17, no display).
   - `board`: board id (`"cyd"`, `"devkit"`, ...).
@@ -397,9 +403,9 @@ CelerOS enables direct hardware control of the ESP32 microcontroller pins via `S
 
 #### `System.gpio.servo(pin, angle)` (API 10)
 - **Parameters:** `pin` (Integer), `angle` (Number, 0 to 180; fractions allowed for smooth ramps; values outside are clamped)
-- **Returns:** `Boolean` (`false` for an invalid output pin or no free channel — up to **5 servos at once**)
-- **Description:** drives a standard hobby servo (SG90 class) with a 50 Hz PWM (500–2500 µs pulse). The LEDC channel is allocated on the first write to a pin. Robots: pair it with the Celer Link — a remote app sends commands, the robot's app maps them to legs (`System.gpio.servo(13, 90)`).
-- **Note:** the channels come from the LEDC channels the board leaves free (never the backlight, `System.beep` or `System.led` ones); `analogWrite` channels 0..2 are only used as a last resort, on its own timer. Leaving the app releases every servo (no holding torque).
+- **Returns:** `Boolean` (`false` for an invalid output pin or no free channel — **3 to 8 servos at once** depending on the board's LEDC peripherals)
+- **Description:** drives a standard hobby servo (SG90 class) with a 50 Hz PWM (500–2500 µs pulse) and staggered phase (`hpoint`, spaced by 2.5 ms) to reduce simultaneous current spikes on battery-powered robots. The LEDC channel is allocated on the first write to a pin. Robots: pair it with the Celer Link — a remote app sends commands, the robot's app maps them to legs (`System.gpio.servo(13, 90)`).
+- **Note:** the channels come from the LEDC channels the board leaves free (never the backlight, `System.beep` or `System.led` ones); `analogWrite` channels 0..2 (or 0..5 on boards without an RGB LED) are coordinated via channel claims, on its own timer. Leaving the app releases every servo (no holding torque).
 
 #### `System.gpio.servoUs(pin, us)` (API 55)
 - **Parameters:** `pin` (Integer), `us` (Integer, 400 to 2600; clamped)
@@ -532,12 +538,14 @@ have a loop can call `HW.tick()` once per frame instead of using a timer. On a
 board without a board I²C bus, create the PCA9685 with explicit pins:
 `HW.pca9685.create({ addr: 0x40, sda: 22, scl: 27 })`.
 
-Limits: `analogWrite` has only 3 LEDC channels (8 bits, fixed 5 kHz), so two
-motors plus one dimmer fit (or one 2-PWM motor); `System.gpio.servo` has 5
-channels; the WS2812 strips have at most 8 LEDs each. The PCA9685 is the way
-to go beyond five servos. The `celeros.hw` kit stays with the five basic
-modules — `celeros.hw.encoder` and `celeros.hw.dht` are separate deps (min API
-55) so apps on older firmware keep the kit working.
+Limits: `analogWrite` has 3 LEDC channels on boards with an RGB LED or up to
+**6 channels** on boards without one (8 bits, fixed 5 kHz, coordinated with
+servos); `System.gpio.servo` supports **3 to 8 channels** (up to 8 on
+headless/robot boards without PWM backlight, LEDC buzzer or RGB LED, with
+staggered phase `hpoint`); the WS2812 strips have at most 8 LEDs each. The
+PCA9685 is the way to go beyond the board's LEDC channels. The `celeros.hw` kit
+stays with the five basic modules — `celeros.hw.encoder` and `celeros.hw.dht`
+are separate deps (min API 55) so apps on older firmware keep the kit working.
 
 ---
 
@@ -812,7 +820,8 @@ Height in pixels (virtual canvas) of a numeric font (1/2/4) as rendered on this 
 Restricts drawing to a rectangle of the virtual canvas (anything outside is discarded) — e.g. a scrolling list whose partial rows must not paint over the header. `clearClip()` restores the full screen. The clip is reset when an app starts.
 
 #### `System.isBuffered()`
-Returns `true` when the board has the automatic frame buffer (PSRAM boards).
+Returns `true` when the app has an automatic frame buffer. Headless builds
+return `false` even on boards with PSRAM.
 
 ### 12.3 Hardware & System
 
@@ -1654,8 +1663,11 @@ degrades gracefully on other boards.
   - `pct`: 0..100. From the PMU fuel gauge (watch AXP2101) or estimated
     from a LiPo discharge curve over `mv` on boards with a plain divider.
     `-1` if unknown.
-  - `charging` / `usb` / `full`: charge state; always `false` on boards
-    without a PMU.
+  - `charging` / `usb` / `full` report charging, external USB power and
+    charge completion when detected. On Guition S31, `usb` indicates an
+    active Serial/JTAG host. The voltage hint `USB?` leaves it false.
+    The S31 reports `false` for both `charging` and `full` because it cannot
+    read those signals.
 - **Description:** cached for ~2 s by the firmware, cheap to call once per
   frame.
 

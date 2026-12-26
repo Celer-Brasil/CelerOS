@@ -303,20 +303,27 @@ function parseGuide(filePath) {
         while ((s = sigRe.exec(lines[i]))) sigs.push(s);
         if (!sigs.length) continue;
         const apiM = /\(API\s+(\d+)\)/.exec(lines[i]);
-        // resumo: linha "- **Descricao:**" (+ 1 linha de continuacao indentada)
+        // Resumo do primeiro paragrafo, sem depender da quebra de linhas.
         let doc = '';
-        for (let j = i + 1; j < Math.min(i + 12, lines.length); j++) {
+        // O numero de campos de retorno varia. O proximo titulo delimita
+        // a secao mesmo quando nao e a assinatura de outra funcao.
+        for (let j = i + 1; j < lines.length; j++) {
             const t = lines[j];
+            if (/^#{1,6}\s/.test(t)) break;
             const dm = /^-\s*\*\*Descri(?:c|ç)(?:a|ã)o:\*\*\s*(.+)$/.exec(t);
             if (dm) {
-                doc = dm[1].replace(/[`*]/g, '').trim();
-                const nxt = lines[j + 1] || '';
-                if (/^ {2,}\S/.test(nxt) && !/^ {2,}-/.test(nxt)) doc += ' ' + nxt.trim();
+                doc = dm[1].trim();
+                while (/^ {2,}[^\s-]/.test(lines[j + 1] || '')) doc += ' ' + lines[++j].trim();
                 break;
             }
-            if (/^#{3,4}\s/.test(t)) break;  // heading seguinte sem descricao
         }
-        doc = doc.replace(/\s+/g, ' ').slice(0, 140);
+        doc = doc.replace(/[`*]/g, '').replace(/\s+/g, ' ');
+        if (doc.length > 140) {
+            // Reticencias em nomes como System.draw... nao fecham a frase.
+            const complete = /^.{0,138}[^.]\.(?= )/.exec(doc);
+            doc = complete ? complete[0]
+                : doc.slice(0, 137).replace(/\s+\S*$/, '') + '...';
+        }
         for (const sg of sigs) {
             const args = sg[2] ? sg[2].split(',').map((a) => a.trim()).filter(Boolean) : [];
             if (!out.has(sg[1])) out.set(sg[1], { args, api: apiM ? +apiM[1] : null, doc });

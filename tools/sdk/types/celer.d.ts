@@ -42,13 +42,13 @@ declare const System: {
     createSprite(width: number, height: number): any;
     /** destrói o Sprite instantaneamente e libera a RAM. Você DEVE chamar isso ao terminar para evitar vazamentos severos de memória! */
     deleteSprite(arg0?: number): void;
-    /** empurra todo o buffer oculto para a tela física instantaneamente via DMA. O buffer permanece na RAM e pode ser modificado */
+    /** empurra todo o buffer oculto para a tela física instantaneamente via DMA. */
     pushSprite(x: number, y: number, arg2?: number): void;
-    /** se true, TODAS as chamadas System.draw... e `System.fill...` subsequentes são interceptadas e desenhadas */
+    /** se true, TODAS as chamadas System.draw... e System.fill... subsequentes são interceptadas e desenhadas invisivelmente no Sprite... */
     bindSprite(enabled: boolean): void;
     useSprite(id: number): any;
     spriteSlots(): any;
-    /** desenho de linha vertical acelerado por hardware. Substancialmente mais rápido que `System.fillRect()` para fatias de */
+    /** desenho de linha vertical acelerado por hardware. Substancialmente mais rápido que System.fillRect() para fatias de raycaster. */
     drawFastVLine(x: number, y: number, h: number, color: number): void;
     /** desenho de linha horizontal acelerado por hardware. */
     drawFastHLine(x: number, y: number, w: number, color: number): void;
@@ -119,15 +119,15 @@ declare const System: {
     /** Linha grossa com anti-aliasing (ponteiros de relógio, gráficos). (API 22) */
     drawWideLine(x0: number, y0: number, x1: number, y1: number, width: number, color: number): void;
     mixColor(a: number, b: number, pct: number): number;
-    /** lê uma imagem .bmp de 16, 24 ou 32 bits do sistema de arquivos (`/sd/` ou `/local/`) e a transmite em `x, y` sem usar RAM do */
+    /** lê uma imagem .bmp de 16, 24 ou 32 bits do sistema de arquivos (/sd/ ou /local/) e a transmite em x, y sem usar RAM do JavaScript. */
     drawBMP(path: string, x: number, y: number): boolean;
-    /** desenha uma imagem .png do sistema de arquivos (/sd/ ou `/local/`) em `x, y`, decodificada em streaming linha a linha (sem pico de */
+    /** desenha uma imagem .png do sistema de arquivos (/sd/ ou /local/) em x, y, decodificada em streaming linha a linha (sem pico de RAM de... */
     drawPNG(path: string, x: number, y: number): boolean;
-    /** desenha um .jpg baseline (a saída do Pack.snap ou do `Camera.save`) decodificado em blocos 8x8 (sem a imagem inteira na RAM), (API 36) */
+    /** desenha um .jpg baseline (a saída do Pack.snap ou do Camera.save) decodificado em blocos 8x8 (sem a imagem inteira na RAM), escalado... (API 36) */
     drawJPG(path: string, x: number, y: number): boolean;
-    /** renderiza strings em alta velocidade no display. O texto é UTF-8 e todas as fontes cobrem Latin-1 (U+0020..U+00FF), então acentos */
+    /** renderiza strings em alta velocidade no display. */
     drawString(text: string, x: number, y: number, font?: number): void;
-    /** define as cores ativas de renderização de texto. Com `bg_color`, o texto sobrescreve em nível de hardware, apagando os pixels */
+    /** define as cores ativas de renderização de texto. */
     setTextColor(fg_color: number, bg_color?: number): void;
     /** multiplica a escala da fonte pixel padrão. */
     setTextSize(size: number): void;
@@ -137,41 +137,41 @@ declare const System: {
     /** empacota valores RGB 8/8/8 de 24 bits no formato RGB 5/6/5 de 16 bits esperado pelo hardware. */
     color(r: number, g: number, b: number): number;
     setAlpha(alpha: number): void;
-    /** largura do canvas de design em que os apps desenham. Em painéis maiores o runtime escala tudo para a tela física (veja a nota do */
+    /** largura do canvas de design em que os apps desenham. */
     screenWidth(): number;
     /** altura do canvas de design em que os apps desenham. */
     screenHeight(): number;
     /** consulta o controlador de toque. */
     getTouch(): TouchPoint;
-    /** consulta TODOS os dedos no controlador de toque (multitoque). Mesma cedida de quadro do `System.getTouch()` — chame UM dos dois por loop, (API 43) */
+    /** consulta TODOS os dedos no controlador de toque (multitoque). (API 43) */
     getTouches(): TouchState[];
-    /** lê o botão físico 1 da placa como input do app (o padrão é o botão ser "home" do SO). Poll consumível no estilo da casa: devolve o (API 17) */
+    /** lê o botão físico 1 da placa como input do app (o padrão é o botão ser "home" do SO). (API 17) */
     button(): any;
     /** devolve o uptime total do hardware ESP32 em milissegundos desde o boot. Útil para física com delta-time e temporização de loop. */
     millis(): number;
-    /** devolve o uptime total do hardware ESP32 em microssegundos desde o boot. Essencial para temporização de altíssima resolução (ex.: */
+    /** devolve o uptime total do hardware ESP32 em microssegundos desde o boot. */
     micros(): number;
-    /** pausa a execução do JavaScript. CRÍTICO: essa função comanda o kernel C++ para executar Garbage Collection em background. Se */
+    /** pausa o app por até 30 segundos por chamada. Use uma espera positiva em laços longos para dar tempo às outras tarefas. */
     delay(ms: number): void;
-    /** delays sub-milissegundo de alta precisão, nativamente. Bloqueia a CPU de forma limpa, sem disparar Garbage Collection. Espera */
+    /** delays sub-milissegundo de alta precisão, nativamente. Bloqueia a CPU de forma limpa, sem disparar Garbage Collection. */
     delayMicroseconds(us: number): void;
-    /** imprime uma mensagem no monitor serial USB físico num computador conectado (baud 115200). Útil para depurar variáveis enquanto a */
+    /** imprime uma mensagem no monitor serial USB físico num computador conectado (baud 115200). */
     print(str?: string): void;
     /** lê o sensor de temperatura interno do ESP32 e devolve o valor em Celsius. */
     getTemperature(): any;
-    /** verifica se a revisão do hardware ESP32 instalada suporta o sensor de temperatura interno (alguns chips novos removeram). Devolve */
+    /** verifica se a revisão do hardware ESP32 instalada suporta o sensor de temperatura interno (alguns chips novos removeram). */
     hasTemperatureSensor(): any;
-    /** devolve um objeto com o estado atual do hardware ESP32, incluindo uso de memória, velocidade de CPU e especificações. Útil para */
+    /** devolve um objeto com o estado atual do hardware ESP32, incluindo uso de memória, velocidade de CPU e especificações. */
     getInfo(): any;
-    /** estado do vidro AGORA. isScreenOn é true quando o app está visível (pleno ou dim) e `false` em AOD e apagado — o `present()` dos (API 51) */
+    /** estado do vidro AGORA. (API 51) */
     isScreenOn(): any;
-    /** estado do vidro AGORA. isScreenOn é true quando o app está visível (pleno ou dim) e `false` em AOD e apagado — o `present()` dos (API 51) */
+    /** estado do vidro AGORA. (API 51) */
     screenState(): any;
     /** devolve a hora local atual formatada pelo SO, respeitando automaticamente a preferência do usuário (12 ou 24 horas). */
     getTime(): any;
     /** devolve o segundo local atual direto do RTC. */
     getSeconds(): any;
-    /** o instante absoluto em UTC. As demais chamadas de tempo devolvem a hora *local* já formatada; um app que conversa com nuvem (API 49) */
+    /** o instante absoluto em UTC. (API 49) */
     epoch(): any;
     /** devolve a data local atual formatada como DD/MM/AAAA. */
     getDate(): any;
@@ -184,21 +184,23 @@ declare const System: {
     /** devolve o offset/fuso horário configurado pelo usuário. */
     getTimezone(): any;
     getWeekday(): any;
-    /** segura a tela acesa (pula a escada dim/AOD/off do ScreenPower) enquanto `true`, ou por `ms` milissegundos com */
+    /** segura a tela acesa (pula a escada dim/AOD/off do ScreenPower) enquanto true, ou por ms milissegundos com System.keepAwake(ms) (expira... */
     keepAwake(bool?: boolean | number): void;
     /** devolve a string da versão atual do SO. */
     getOSVersion(): any;
     /** devolve o inteiro do Nível de API do SO. */
     getAPILevel(): any;
-    /** a base para carregar assets do próprio pacote por caminho — em especial o blob nativo: `System.nativeLoad(System.appDir() + "/core.bin")`. (API 57) */
+    /** a base para carregar assets do próprio pacote por caminho — em especial o blob nativo: System.nativeLoad(System.appDir() + "/core.bin"). (API 57) */
     appDir(): any;
     /** devolve o endereço IP local atual do ESP32 (ex. "192.168.1.11") se o WiFi estiver conectado. */
     getIPAddress(): any;
     /** devolve true se o ESP32 estiver conectado a uma rede WiFi. */
     isWiFiActive(): any;
+    /** suspende completamente a execução do JavaScript e abre o teclado QWERTY nativo em C++ em tela cheia (com shift — toque duplo trava o... */
     prompt(promptMsg?: string, initialText?: string, options?: Record<string, any>): any;
+    /** abre a sessão de teclado e a desenha imediatamente. */
     keypadOpen(options?: Record<string, any>): any;
-    /** bombeia o toque para o teclado, redesenha as teclas quando necessário (feedback de pressionamento, páginas de layout, cursor piscando) */
+    /** bombeia o toque para o teclado, redesenha as teclas quando necessário (feedback de pressionamento, páginas de layout, cursor piscando) e... */
     keypadPoll(): any;
     keypadText(): any;
     keypadRect(): any;
@@ -209,9 +211,9 @@ declare const System: {
     topbarPop(): any;
     setBrightness(level: number): void;
     getBrightness(): any;
-    /** volume do áudio do OS. Nas placas I²S escala a forma de onda; no codec do watch (ES8311) também vai no registrador de volume de (API 13) */
+    /** volume do áudio do OS. Nas placas I²S escala a forma de onda; no codec do watch (ES8311) também vai no registrador de volume de hardware. (API 13) */
     setVolume(pct: number): void;
-    /** volume do áudio do OS. Nas placas I²S escala a forma de onda; no codec do watch (ES8311) também vai no registrador de volume de (API 13) */
+    /** volume do áudio do OS. Nas placas I²S escala a forma de onda; no codec do watch (ES8311) também vai no registrador de volume de hardware. (API 13) */
     getVolume(): any;
     backlightSupported(): any;
     setAutoBrightness(on?: boolean): any;
@@ -255,7 +257,7 @@ declare const System: {
     unreadNotifications(): any;
     playTone(notas?: number[] | number[][]): any;
     playWav(caminho: string): any;
-    /** uma música por vez; um novo playMusic só entra quando a anterior acaba (ou é cortada). Enquanto toca, o detector de wake word on-device dorm */
+    /** uma música por vez; um novo playMusic só entra quando a anterior acaba (ou é cortada). */
     playMusic(song?: Record<string, any>, opcoes?: Record<string, any>): any;
     musicStop(): any;
     sfx(melodia?: number): any;
@@ -265,7 +267,7 @@ declare const System: {
     setClip(x: number, y: number, w: number, h: number): void;
     clearClip(): void;
     setNativeCanvas(enable: number): any;
-    /** desenha um ícone 64x64 de /local/icons/<name>.png com mesclagem de alpha (`.bin` legado aceito). */
+    /** desenha um ícone 64x64 de /local/icons/<name>.png com mesclagem de alpha (.bin legado aceito). */
     drawIcon(name: string, x: number, y: number): void;
     /** @permission "gpio" */
     led(r?: number, g?: number, b?: number): any;
@@ -357,16 +359,16 @@ declare const System: {
         /** inicia um sinal PWM (Pulse Width Modulation) automático de hardware num pino. Útil para controle de motores ou dimmer de LEDs. */
         /** @permission "gpio" */
         analogWrite(pin: number, pwmValue: number): void;
-        /** Medição Nativa de Pulsos por Hardware. Suspende o motor JS e delega ao kernel C++ a medição precisa da duração de um pulso de */
+        /** Medição Nativa de Pulsos por Hardware. */
         /** @permission "gpio" */
         pulseIn(pin: number, state: number, timeout?: number): any;
-        /** move um servo hobby padrão (classe SG90) com PWM de 50 Hz (pulso de 500–2500 µs). O canal LEDC é alocado na primeira escrita do pino. Robôs: (API 10) */
+        /** move um servo hobby padrão (classe SG90) com PWM de 50 Hz (pulso de 500–2500 µs) e fase escalonada (hpoint, defasagem de 2,5 ms entre... (API 10) */
         /** @permission "gpio" */
         servo(pin: number, angulo: number): any;
-        /** mesmo canal LEDC de 50 Hz do servo, mas com o pulso exato em microssegundos (400–2600). Use para servo calibrado fora do mapa 0–180 (sail wi (API 55) */
+        /** mesmo canal LEDC de 50 Hz do servo, mas com o pulso exato em microssegundos (400–2600). (API 55) */
         /** @permission "gpio" */
         servoUs(pin: number, us: number): boolean;
-        /** para o PWM no pino e libera o canal — o servo fica solto (sem torque de sustentação). Chame ao terminar um movimento para economizar energia (API 10) */
+        /** para o PWM no pino e libera o canal — o servo fica solto (sem torque de sustentação). (API 10) */
         /** @permission "gpio" */
         servoOff(pin: number): any;
         /** constante */
@@ -384,7 +386,7 @@ declare const System: {
         /** abre/adota o bus I²C do perfil da placa. Na CYD/devkit use beginAt. (API 54) */
         /** @permission "gpio" */
         begin(): I2CBus | null;
-        /** abre um bus em pinos explícitos (criado pelo app e fechado por end()/saída). Se os pinos forem o par da placa, adota o bus existente. Pino n (API 54) */
+        /** abre um bus em pinos explícitos (criado pelo app e fechado por end()/saída). Se os pinos forem o par da placa, adota o bus existente. (API 54) */
         /** @permission "gpio" */
         beginAt(sda: number, scl: number, hz: number): I2CBus | null;
         /** remove os devices que este app adicionou e fecha o bus só se o app o criou. O bus da placa (touch/PMU/OLED) continua vivo. Idempotente. (API 54) */
@@ -424,7 +426,7 @@ declare const System: {
         free(id: number): boolean;
     };
     dht: {
-        /** faz uma leitura (bloqueante ~20 ms na primeira chamada; depois usa o cache). ok=false sem sensor/checksum; o app pode tentar de novo depois  (API 55) */
+        /** faz uma leitura (bloqueante ~20 ms na primeira chamada; depois usa o cache). (API 55) */
         /** @permission "gpio" */
         read(pin: number, type?: number): { ok: boolean; temp: number; humidity: number; error: string };
     };
@@ -442,7 +444,7 @@ declare const Storage: {
 declare const Sensors: {
     /** última amostra da task de movimento (cache a ~30 Hz — não faz I²C na chamada, segura em loops). */
     accel(): any;
-    /** pedômetro portado do firmware de referência do watch (pico/vale sobre a aceleração dinâmica, linha de base com LPF, cadência */
+    /** pedômetro portado do firmware de referência do watch (pico/vale sobre a aceleração dinâmica, linha de base com LPF, cadência mínima de... */
     steps(): any;
     temp(): any;
     /** o pedômetro agora vira o dia à meia-noite com o relógio ligado (antes, só no boot) e arquiva o dia encerrado. (API 15) */
@@ -450,14 +452,14 @@ declare const Sensors: {
 };
 
 declare const UI: {
-    /** Abre o frame: leva o quadro anterior ao vidro, lê o toque uma vez (tap/arrasto/pressão para todos os widgets do frame) e trata a topbar (X d (API 22) */
+    /** Abre o frame: leva o quadro anterior ao vidro, lê o toque uma vez (tap/arrasto/pressão para todos os widgets do frame) e trata a topbar... (API 22) */
     begin(bg?: number): boolean;
     /** Fecha o frame: present + espera até completar 1000/fps ms desde o último end (padrão 30, teto 60). Substitui o System.delay do laço. (API 22) */
     end(fps?: number): void;
     /** Marca o próximo frame como total (troca de tela, dados novos). (API 22) */
     invalidate(): void;
     touch(): UITouch;
-    /** Aviso curto (pílula na base da tela, padrão 1800 ms) dentro do app, desenhado pelo UI.end — o System.toast só aparece quando o app sai. Ao v (API 22) */
+    /** Aviso curto (pílula na base da tela, padrão 1800 ms) dentro do app, desenhado pelo UI.end — o System.toast só aparece quando o app sai. (API 22) */
     toast(msg: string, ms?: number): void;
     /** Texto com as fontes de papel do sistema (FreeSans/DejaVu escolhidas pela densidade da tela). Redesenha sozinho quando o conteúdo muda. (API 22) */
     text(s: string, x: number, y: number, opts?: UITextOpts): number;
@@ -480,13 +482,13 @@ declare const UI: {
     card(x: number, y: number, w: number, h: number, opts?: { color?: number; radius?: number; stroke?: boolean }): void;
     /** Fecha o card (volta ao fundo anterior). (API 22) */
     cardEnd(): void;
-    /** Área rolável genérica (recorte + arrasto + inércia). Rolar marca o próximo frame como total, então o conteúdo vai dentro do if (full). Toque (API 22) */
+    /** Área rolável genérica (recorte + arrasto + inércia). Rolar marca o próximo frame como total, então o conteúdo vai dentro do if (full). (API 22) */
     scrollBegin(id: string, x: number, y: number, w: number, h: number, contentH: number): number;
     /** Fecha a área (restaura o recorte e desenha a barra de rolagem). (API 22) */
     scrollEnd(): void;
     /** Volta ao topo a lista/área id (troca de tela). (API 22) */
     resetScroll(id: string): void;
-    /** Posiciona a lista/área id no deslocamento y (um valor grande vai ao fim — o próximo UI.list/UI.scrollBegin limita ao conteúdo) e para a inér (API 22) */
+    /** Posiciona a lista/área id no deslocamento y (um valor grande vai ao fim — o próximo UI.list/UI.scrollBegin limita ao conteúdo) e para a... (API 22) */
     scrollTo(id: string, y: number): void;
     badge(text: string, x: number, y: number, opts?: { color?: number; textColor?: number }): number;
     /** Diálogo modal bloqueante (como System.prompt) sobre a tela escurecida. Ao voltar, o próximo UI.begin é total. (API 22) */
@@ -495,7 +497,7 @@ declare const UI: {
     alert(title: string, body?: string, ok?: string): void;
     /** Área pintada pelo app com o slot e o recorte do firmware: no frame parcial limpa o retângulo e chama o callback só quando a assinatura muda. (API 52) */
     custom(id: string, x: number, y: number, w: number, h: number, sig?: number | string, draw: (x: number, y: number, w: number, h: number) => void, opts?: Record<string, any>): boolean;
-    /** Empilha o recorte corrente e restringe ao retângulo virtual (interseção). Par com UI.unclip(); um throw entre os dois é curado no próximo UI (API 52) */
+    /** Empilha o recorte corrente e restringe ao retângulo virtual (interseção). (API 52) */
     clip(x: number, y: number, w: number, h: number): void;
     /** Volta ao recorte anterior (pilha de até 8). Sem par aberto, não faz nada. (API 52) */
     unclip(): void;
@@ -504,19 +506,22 @@ declare const UI: {
 };
 
 declare const Net: {
-    /** executa um HTTP GET. Segue redirects. Lança erro se o WiFi não estiver conectado. O corpo tem **teto de 32 KB** (`NET_MAX_BODY`): */
+    /** executa um HTTP GET. Segue redirects. Lança erro se o WiFi não estiver conectado. */
     /** @permission "net" */
     get(url?: string): any;
-    /** como Net.get(), mas parseia o corpo como JSON. Mesmo **teto de 32 KB** do `Net.get()`: um JSON maior que o teto chega truncado e */
+    /** como Net.get(), mas parseia o corpo como JSON. */
     /** @permission "net" */
     getJSON(url?: string): any;
     /** executa um HTTP POST. Lança erro se o WiFi não estiver conectado. */
     /** @permission "net" */
     post(url?: string, body?: string, contentType?: number): any;
+    /** requisição com cabeçalhos próprios e status visível. (API 49) */
     /** @permission "net" */
     request(opts?: Record<string, any>): any;
+    /** o pedido que o app não precisa orquestrar. (API 56) */
     /** @permission "net" */
     fetch(opts?: Record<string, any>): any;
+    /** baixa direto para um arquivo em modo streaming — o corpo nunca passa pela heap do JS, então não sofre o teto de 32 KB (é o mecanismo da... (API 6) */
     /** @permission "net+fs" */
     download(url: string, caminho: string, onProgress?: (...args: any[]) => any): any;
     /** @permission "net" */
@@ -537,13 +542,13 @@ declare const Net: {
 };
 
 declare const AI: {
-    /** Assíncrono: o POST HTTPS roda em task própria (timeout de 60 s) enquanto o app continua desenhando. O callback recebe {ok, status, content,  (API 18) */
+    /** Assíncrono: o POST HTTPS roda em task própria (timeout de 60 s) enquanto o app continua desenhando. (API 18) */
     /** @permission "net" */
     chat(opts: Record<string, any>, cb: (...args: any[]) => any): any;
-    /** o download toca ao vivo (o som sai no primeiro byte da resposta, não no fim do arquivo; corpo de erro nunca toca no alto-falante). O callbac (API 24) */
+    /** o download toca ao vivo (o som sai no primeiro byte da resposta, não no fim do arquivo; corpo de erro nunca toca no alto-falante). (API 24) */
     /** @permission "net" */
     speak(opts: Record<string, any>, cb: (...args: any[]) => any): any;
-    /** abre a conexão TLS com o provider agora, para o próximo AI.chat/AI.speak pular DNS + TCP + handshake (~2 s no S3). Não ocupa o slot serial:  (API 24) */
+    /** abre a conexão TLS com o provider agora, para o próximo AI.chat/AI.speak pular DNS + TCP + handshake (~2 s no S3). (API 24) */
     /** @permission "net" */
     warm(provider?: number): any;
     /** true quando existe chave daquele provider provisionada no aparelho. Use junto de Net.isConnected() antes de conversar. (API 18) */
@@ -557,7 +562,7 @@ declare const Mic: {
     /** Inicia a captura. No teto de ms o gravador para sozinho (Mic.recording() vira false; o buffer espera o Mic.stop()). (API 19) */
     /** @permission "mic" */
     start(opts?: Record<string, any>): any;
-    /** Encerra a captura e devolve o áudio. Uma gravação por vez. O silêncio das pontas sai cortado (160 ms antes da primeira voz, 240 ms depois da (API 19) */
+    /** Encerra a captura e devolve o áudio. Uma gravação por vez. (API 19) */
     /** @permission "mic" */
     stop(opts?: Record<string, any>): any;
     /** @permission "mic" */
@@ -597,12 +602,12 @@ declare const WakeWord: {
 };
 
 declare const FS: {
-    /** carregador de alta velocidade para RAM. Lê o arquivo inteiro num bloco contíguo de String na RAM. Não use em arquivos maiores */
+    /** carregador de alta velocidade para RAM. Lê o arquivo inteiro num bloco contíguo de String na RAM. Não use em arquivos maiores que ~20KB! */
     /** @permission "fs" */
     readTextFile(path: string): string | null;
     /** @permission "fs" */
     readFile(caminho: string, max?: number): string | null;
-    /** apaga qualquer arquivo existente e escreve a totalidade de `content` no disco. */
+    /** apaga qualquer arquivo existente e escreve a totalidade de content no disco. */
     /** @permission "fs" */
     writeTextFile(path: string, content: string): any;
     /** @permission "fs" */
@@ -619,7 +624,7 @@ declare const FS: {
     /** valida se um arquivo ou pasta existe fisicamente. */
     /** @permission "fs" */
     exists(path: string): any;
-    /** percorre um diretório e devolve um array de caminhos absolutos (ex.: `["/local/app.js"]`). */
+    /** percorre um diretório e devolve um array de caminhos absolutos (ex.: ["/local/app.js"]). */
     /** @permission "fs" */
     listDir(path: string): string[];
     /** cria um novo diretório. */
@@ -677,7 +682,7 @@ interface CelerLinkApi {
     poll(): any;
     /** Envia a mensagem cifrada e autenticada ao peer conectado. Mensagem maior que o teto lança RangeError. (API 21) */
     sendSealed(mensagem?: string | object): any;
-    /** O poll() comum nunca entrega quadros selados, e um selo que não confere é descartado pelo firmware — então o que sai daqui veio de quem pare (API 21) */
+    /** O poll() comum nunca entrega quadros selados, e um selo que não confere é descartado pelo firmware — então o que sai daqui veio de quem... (API 21) */
     pollSealed(): any;
     status(): any;
     verify(codigo: number): any;
@@ -811,6 +816,7 @@ declare const BT: {
 };
 
 declare const App: {
+    /** identidade e contrato do app corrente, sem tocar no disco. (API 56) */
     info(): any;
 };
 

@@ -117,11 +117,14 @@ para o SO do ESP32.
 - **Parâmetros:** `ms` (Integer) - Quantidade de milissegundos para pausar a
   execução.
 - **Retorna:** `undefined`
-- **Descrição:** pausa a execução do JavaScript. **CRÍTICO:** essa função
-  comanda o kernel C++ para executar Garbage Collection em background. Se
-  você tem um loop `while(true)`, é OBRIGATÓRIO incluir um `System.delay(10)`
-  para evitar que o SO trave por exaustão de heap. Teto de 30 s por chamada
-  (`delay(60000)` espera 30 s; antes não esperava nada).
+- **Descrição:** pausa o app por até 30 segundos por chamada. Use uma espera
+  positiva em laços longos para dar tempo às outras tarefas. Ao entrar, o
+  runtime processa os timers pendentes do app, apresenta o quadro e verifica
+  se precisa coletar lixo. Em esperas longas, o sistema verifica alarmes e
+  pedidos de saída em intervalos de até 50 ms. Serviços ativos podem encurtar
+  esses intervalos. Um serviço demorado pode atrasar o retorno. Os timers do
+  app que vencerem durante a espera rodam na próxima vez que o app ceder
+  após o retorno.
 
 #### `System.delayMicroseconds(us)`
 - **Parâmetros:** `us` (Integer) - Quantidade de microssegundos para pausar.
@@ -171,9 +174,11 @@ para o SO do ESP32.
   - `minFreeRAM`: o menor valor de RAM livre registrado desde o boot.
   - `maxAllocRAM`: o maior bloco contíguo único que se pode alocar.
   - `appRAM`: heap livre quando o app atual foi aberto (antes de carregar o código; em placas sem PSRAM, RAM interna mais a IRAM acessível a byte para onde o runtime transborda) — quanto de RAM a placa dá a um app. `freeRAM` é medido agora, com o app já carregado. Ausente em firmware antigo.
-  - `hasDisplay` (API 17, Boolean): `false` em placas headless (devkit
-    barebone, sem vidro). Apps que desenham devem testar antes de tocar em
-    Canvas/tela — em placas headless o painel é um stub que descarta.
+  - `hasDisplay` (API 17, Boolean) devolve `false` em `devkit`, `devkit-s3`
+    e `esp32-cam`. Verifique antes de desenhar. O firmware padrão dessas
+    placas omite `UI`, sprites e funções de desenho. Use `System.print()`
+    para exibir mensagens e `System.delay(ms)` nos laços para que os timers
+    e serviços do sistema possam rodar.
   - `shape` (API 15, String): `"rounded"` (vidro com cantos mortos, ex.
     relogio), `"rect"` ou `"headless"` (API 17, sem display).
   - `board`: id da placa (`"cyd"`, `"devkit"`, ...).
@@ -564,9 +569,9 @@ O CelerOS habilita controle direto dos pinos do microcontrolador ESP32 via
 
 #### `System.gpio.servo(pin, angulo)` (API 10)
 - **Parâmetros:** `pin` (Integer), `angulo` (Number, 0 a 180; aceita fração para rampas suaves; fora da faixa é travado)
-- **Retorna:** `Boolean` (`false` com pino de saída inválido ou sem canal livre — no máximo **5 servos ao mesmo tempo**)
-- **Descrição:** move um servo hobby padrão (classe SG90) com PWM de 50 Hz (pulso de 500–2500 µs). O canal LEDC é alocado na primeira escrita do pino. Robôs: combine com o Celer Link — o app do controle envia comandos e o app do robô mapeia para as perninhas (`System.gpio.servo(13, 90)`).
-- **Nota:** os canais vêm dos canais LEDC que a placa deixa livres (nunca os do backlight, `System.beep` ou `System.led`); os canais 0..2 do `analogWrite` só entram como último recurso, com timer próprio. Sair do app solta todos os servos (sem torque de sustentação).
+- **Retorna:** `Boolean` (`false` com pino de saída inválido ou sem canal livre — de **3 a 8 servos ao mesmo tempo**, conforme os periféricos LEDC da placa)
+- **Descrição:** move um servo hobby padrão (classe SG90) com PWM de 50 Hz (pulso de 500–2500 µs) e fase escalonada (`hpoint`, defasagem de 2,5 ms entre canais) para reduzir picos simultâneos de corrente em robôs a bateria. O canal LEDC é alocado na primeira escrita do pino. Robôs: combine com o Celer Link — o app do controle envia comandos e o app do robô mapeia para as perninhas (`System.gpio.servo(13, 90)`).
+- **Nota:** os canais vêm dos canais LEDC que a placa deixa livres (nunca os do backlight, `System.beep` ou `System.led`); os canais do `analogWrite` (0..2, ou 0..5 em placas sem LED RGB) são coordenados por reserva de canal, com timer próprio. Sair do app solta todos os servos (sem torque de sustentação).
 
 #### `System.gpio.servoUs(pin, us)` (API 55)
 - **Parâmetros:** `pin` (Integer), `us` (Integer, 400 a 2600; travado)
@@ -699,12 +704,7 @@ que já têm laço podem chamar `HW.tick()` uma vez por quadro em vez de usar
 timer. Em placa sem bus I²C de placa, crie o PCA9685 com pinos explícitos:
 `HW.pca9685.create({ addr: 0x40, sda: 22, scl: 27 })`.
 
-Limites: o `analogWrite` tem só 3 canais LEDC (8 bits, 5 kHz fixos), então
-cabem dois motores + um dimmer (ou um motor de 2 PWM); o `System.gpio.servo`
-tem 5 canais; as fitas WS2812 têm no máximo 8 LEDs cada. O PCA9685 é o
-caminho para passar de cinco servos. O kit `celeros.hw` fica com os cinco
-módulos básicos — `celeros.hw.encoder` e `celeros.hw.dht` são deps separadas
-(API mínima 55) para o kit continuar valendo em firmware antigo.
+Limites: o `analogWrite` usa 3 canais LEDC em placas com LED RGB ou até **6 canais** em placas sem LED RGB (8 bits, 5 kHz fixos, coordenados com os servos); o `System.gpio.servo` vai de **3 a 8 canais** (até 8 em placas headless/robôs sem backlight PWM, buzzer LEDC ou LED RGB); as fitas WS2812 têm no máximo 8 LEDs cada. O PCA9685 é o caminho para passar dos canais LEDC disponíveis. O kit `celeros.hw` fica com os cinco módulos básicos — `celeros.hw.encoder` e `celeros.hw.dht` são deps separadas (API mínima 55) para o kit continuar valendo em firmware antigo.
 
 ---
 
@@ -1066,8 +1066,8 @@ pintar sobre o cabeçalho. `clearClip()` restaura a tela inteira. O clip é
 zerado quando um app inicia.
 
 #### `System.isBuffered()`
-Devolve `true` quando a placa tem o frame buffer automático (placas com
-PSRAM).
+Devolve `true` quando o app tem um frame buffer automático. O firmware
+sem tela devolve `false` mesmo em placas com PSRAM.
 
 ### 12.3 Hardware e Sistema
 
@@ -1998,8 +1998,11 @@ chamadas degradam sem erro nas outras placas.
   - `pct`: 0..100. Vem do fuel gauge do PMU (AXP2101 do relógio) ou é
     estimado pela curva de descarga LiPo sobre `mv` nas placas com divisor
     simples. `-1` se desconhecido.
-  - `charging` / `usb` / `full`: estado de carga; sempre `false` em placas
-    sem PMU.
+  - `charging` / `usb` / `full` indicam carga em andamento, alimentação USB
+    e carga concluída quando detectadas. Na Guition S31, `usb` indica um
+    computador ativo na porta Serial/JTAG. O aviso por tensão `USB?` mantém
+    esse campo em `false`. A S31 devolve `false` em `charging` e `full`
+    porque não consegue ler esses sinais.
 - **Descrição:** o firmware guarda em cache por ~2 s; pode chamar uma vez
   por quadro.
 

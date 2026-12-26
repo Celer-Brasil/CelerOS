@@ -90,7 +90,24 @@ function check(name, ok, detail) {
 // ------------------------------------------------------------------ types --
 (function () {
     console.log('SDK types:');
-    var { generate } = require('../../tools/sdk/lib/dts.js');
+    var { generate, parseGuide } = require('../../tools/sdk/lib/dts.js');
+    var tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'celer-sdk-guide-'));
+    try {
+        var file = path.join(tmp, 'guide.md');
+        fs.writeFileSync(file, '### System.longResult()\n' + '  - campo\n'.repeat(20) +
+            '- **Descricao:** resumo longo\n  com continuacao\n' +
+            '#### System.noDoc()\n## Outro capitulo\n- **Descricao:** outro assunto\n' +
+            '### System.longDoc()\n- **Descricao:** Um resumo...\n  em tres\n  linhas. ' +
+            'Detalhes adicionais '.repeat(10) + '\n');
+        var guide = parseGuide(file);
+        check('descricao depois de muitos campos de retorno',
+              guide.get('System.longResult').doc === 'resumo longo com continuacao');
+        check('nao herda a descricao do proximo capitulo', guide.get('System.noDoc').doc === '');
+        check('resumo longo termina na frase completa',
+              guide.get('System.longDoc').doc === 'Um resumo... em tres linhas.');
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
     var typesPath = path.join(ROOT, 'tools', 'sdk', 'types', 'celer.d.ts');
     var committed = fs.existsSync(typesPath) ? fs.readFileSync(typesPath, 'utf8') : '';
     var fresh = generate() + '\n';

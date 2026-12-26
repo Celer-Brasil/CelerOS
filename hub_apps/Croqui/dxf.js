@@ -17,6 +17,14 @@ module.exports = function(items, automatic) {
     }
     items.forEach(function(e) {
         var off = G.stats(e).area > 0 ? -100 : 100;
+        if (e.kind === 'room' && e.name) {
+            var x = m((e.p[0][0] + e.p[1][0]) / 2), y = m((e.p[0][1] + e.p[1][1]) / 2);
+            // R12 ASCII: translitera acentos sem depender de uma pagina de codigo.
+            var plain = e.name.replace(/[À-ÿ]/g, function(c) {
+                return 'AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty'.charAt(c.charCodeAt(0) - 192);
+            });
+            out.push(0, 'TEXT', 8, 'NOMES', 10, x, 20, y, 40, '0.25', 1, plain, 72, 1, 11, x, 21, y);
+        }
         G.edges(e, function(a, b) {
             if (e.kind === 'dim') dimension(a, b, e.off);
             else line(a, b, layers[e.kind]);

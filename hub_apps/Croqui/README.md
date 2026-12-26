@@ -1,25 +1,28 @@
 # Croqui CAD para o Guition S31
 
-O app abre com um exemplo editável na tela de 1024 × 600. Toque em **Novo** para começar uma folha vazia ou em **Abrir** para recuperar um projeto salvo. O asterisco indica alterações em aberto.
+O Croqui abre com uma planta de exemplo editável. Toque em **Novo** para começar uma folha vazia ou em **Abrir** para recuperar um projeto salvo. Os desenhos da versão 1.0 continuam funcionando. O asterisco indica alterações em aberto.
 
 ## Desenhar um lote de 12,50 × 20 m
 
 1. Toque em **Novo** e mantenha **Terreno** selecionado.
-2. Toque em **Retângulo**. Digite `12,50` para a largura e `20` para a profundidade. Sem ponto inicial, o canto inferior esquerdo fica em (0, 0). A área será de 250 m² e o perímetro de 65 m.
-3. Para marcar um cômodo, escolha **Ambiente** e toque em dois cantos opostos. Também é possível tocar no primeiro canto e escolher **Medidas** para digitar largura e profundidade.
-4. Para cotar um recuo, escolha **Cota**. Toque nos dois extremos da distância e, em seguida, onde a linha de cota deve ficar.
-5. Toque em **Salvar** e dê um nome ao projeto. Salve antes de fechar pelo sistema. O app não salva automaticamente.
+2. Toque em **Retângulo** e digite `12,50`. Toque no campo **Profundidade** e digite `20`. A prévia mostra 250 m². Toque em **Aplicar** e confira o perímetro de 65 m. O canto inferior esquerdo fica em (0, 0), a menos que você já tenha colocado um ponto.
+3. Escolha **Cômodo** e arraste na diagonal entre dois cantos opostos. Para entrar com valores exatos, toque no primeiro canto e em **Medidas**.
+4. Escolha **Editar**, toque dentro do cômodo e use **Nome** para identificá-lo. O desenho mostra o nome e a área onde houver espaço.
+5. Para cotar um recuo, escolha **Cota**. Arraste entre os extremos da distância ou toque em cada um. Toque onde a linha de cota deve ficar.
+6. Toque em **Salvar** e dê um nome ao projeto. Salve antes de fechar pelo sistema. O app não salva automaticamente.
 
-## Terrenos irregulares e edição
+## Desenho e edição
 
-- Em **Terreno**, toque em cada vértice na ordem do contorno. Toque de novo no primeiro ou escolha **Fechar**. Se dois lados se cruzarem, use **Desfazer** para voltar um ponto.
-- **Medidas** desenha cada lado ou **Linha** por comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Aceita ponto ou vírgula decimal. As coordenadas são arredondadas ao centímetro.
-- **Editar** seleciona um objeto pelo lado e permite arrastar um vértice ou excluir o objeto. Cada objeto é independente. As cotas azuis acompanham o terreno. As cotas manuais em laranja mantêm os próprios extremos, que também podem ser arrastados.
-- Arraste o fundo para navegar. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Quando a grade fica densa, o app desenha só parte das linhas e mantém o passo escolhido. Aproxime para ver as cotas de lados curtos.
+- **Terreno** aceita o primeiro lado por arrasto e vértices por toque. Para fechar, toque no ponto verde ou em **Fechar**. Se dois lados se cruzarem, use **Desfazer** para voltar um ponto.
+- **Orto** alinha os lados do terreno e as linhas à horizontal ou à vertical. O encaixe de fechamento leva ao primeiro vértice. As medidas digitadas prevalecem sobre a grade e o modo ortogonal.
+- **Medidas** permite desenhar um lado ou uma linha por comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Toque no campo que deseja alterar e digite o valor com vírgula. **Voltar** descarta a prévia. As coordenadas são arredondadas ao centímetro.
+- **Editar** seleciona o objeto pelo lado ou pelo interior. Arraste um vértice para mudar o contorno ou arraste pelo centro para mover o objeto. **Duplicar** cria uma cópia deslocada. **Medidas** redimensiona cômodos, terrenos retangulares alinhados aos eixos e linhas.
+- Cada objeto é independente. Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis do terreno. Elas acompanham o contorno. As cotas manuais em laranja mantêm seus próprios extremos. Arraste a linha para mudar o afastamento ou uma ponta para alterar a distância.
+- **Mover** desloca a folha sem perder o traço em andamento. Toque de novo para continuar desenhando. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Em escalas menores, a tela omite algumas linhas da grade e cotas de lados curtos. Aproxime para vê-las.
 - Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão.
 
 ## Arquivos e instalação
 
-O app usa apenas a permissão de arquivos. O projeto editável fica em `/local/data/celeros.croqui/<nome>.json`. **DXF** cria uma cópia para CAD em formato ASCII R12, com uma unidade por metro. As cotas são linhas e textos, sem vínculos paramétricos. O botão de visibilidade das cotas do lote também controla sua inclusão no DXF. Para copiar um arquivo chamado Lote para o computador, use `python3 tools/celerctl.py pull /local/data/celeros.croqui/Lote.dxf Lote.dxf`.
+O app usa apenas a permissão de arquivos. O projeto editável fica em `/local/data/celeros.croqui/<nome>.json`. **DXF** cria uma cópia para CAD em formato ASCII R12, com uma unidade por metro. Os nomes saem sem acentos na camada NOMES. As cotas são linhas e textos, sem vínculos paramétricos. A visibilidade das cotas do lote também controla sua inclusão no DXF. Para copiar um arquivo chamado Lote para o computador, use `python3 tools/celerctl.py pull /local/data/celeros.croqui/Lote.dxf Lote.dxf`.
 
 Instale pela loja do CelerOS ou a partir da raiz deste repositório com `python3 tools/celerctl.py apps install hub_apps/Croqui`. O app dispensa o carregador de código nativo. Para visualizar a tela inicial no emulador, execute `node tools/sdk/celer.js emu hub_apps/Croqui --out /tmp/croqui.png`.

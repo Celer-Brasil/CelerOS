@@ -26,6 +26,21 @@ function intersects(a, b, c, d) {
            cross(c, d, a) * cross(c, d, b) <= 0;
 }
 function closed(e) { return e.kind === 'lot' || e.kind === 'room'; }
+function contains(e, p) {
+    if (!closed(e)) return false;
+    var inside = false;
+    edges(e, function(a, b) {
+        if ((a[1] > p[1]) !== (b[1] > p[1]) &&
+            p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) inside = !inside;
+    });
+    return inside;
+}
+function translate(e, dx, dy) {
+    var copy = {kind: e.kind, p: e.p.map(function(p) { return [p[0] + dx, p[1] + dy]; })};
+    if (e.name) copy.name = e.name;
+    if (e.kind === 'dim') copy.off = e.off;
+    return copy;
+}
 function points(e) {
     var a = e.p[0], b = e.p[1];
     return e.kind === 'room' ? [a, [b[0], a[1]], b, [a[0], b[1]]] : e.p;
@@ -63,6 +78,8 @@ function error(e) {
         for (j = 0; j < i; j++) if (same(a, p[j])) return 'Pontos repetidos';
     }
     if (e.kind === 'dim' && !integer(e.off)) return 'Cota inválida';
+    if (e.name !== undefined && (typeof e.name !== 'string' || !/^[ -~À-ÿ]{1,18}$/.test(e.name)))
+        return 'Use até 18 caracteres no nome.';
     if (closed(e) && !stats(e).area) return 'A área precisa ser maior que zero';
     if (e.kind !== 'lot') return '';
     for (i = 0; i < n; i++) {
@@ -87,5 +104,6 @@ function valid(doc) {
 
 module.exports = {
     same: same, distance: distance, polar: polar, cross: cross, segmentDistance: segmentDistance,
-    points: points, edges: edges, stats: stats, offset: offset, error: error, valid: valid
+    points: points, edges: edges, stats: stats, offset: offset, error: error, valid: valid,
+    contains: contains, translate: translate
 };

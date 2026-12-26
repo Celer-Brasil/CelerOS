@@ -2644,6 +2644,52 @@ function runInline(src, env) {
     check('recorde carregado do FS (17)', j.indexOf('Rec 17') >= 0);
 })();
 
+// CYD: catalogo maior que o teto de Net.get. O ultimo registro cruza
+// a fronteira dos 32 KB e o rodape protege o cache de download truncado.
+(function() {
+    console.log('App Store (CYD):');
+    var header = '#pkg\tname\tversion\tapi\tcategory\tsize\tmd5\trequires\tdeps\tzip_md5\tzip_size\ticon\tnfiles\tchangelog\n';
+    var body = header;
+    for (var i = 0; i < 75; i++) {
+        body += ['celeros.' + i, i === 74 ? 'Amostra' : 'Teste ' + i, '1.0.0', '50', 'Utility',
+                 128, 'md5', i < 74 ? 'psram' : '', '', '', '', 0, 0, 'x'.repeat(430)].join('\t') + '\n';
+    }
+    var cache = '/local/appstore_catalog.tsv';
+    function run(data, saved, install) {
+        return runApp('data/apps/App Store/main.js', function(env) {
+            if (saved) env.FS.writeTextFile(cache, saved);
+            env.System.getInfo = function() { return { screenW: 320, screenH: 240, totalPSRAM: 0 }; };
+            env.Net.isConnected = function() { return true; };
+            env.Net.download = function(url, p) { return env.FS.writeTextFile(p, url.endsWith('.zip') ? 'zip' : data); };
+            env.Net.getJSON = function() {
+                return { packageName: 'celeros.74', version: '1.0.0', zip: { size: 3, md5: 'deadbeef' } };
+            };
+            var end = env.UI.end, frames = 0;
+            env.UI.end = function(fps) {
+                end(fps);
+                frames++;
+                if (install && frames === 3) env.__harness.tap(60, 80);
+                if (install && frames === 8) env.__harness.tap(180, 285);
+                if (frames === 14) throw { harnessStop: true };
+            };
+        });
+    }
+    var r = run(body + '#end\t75\n'), log = joinLog(r.log);
+    check('catalogo em blocos, sem apps que exigem PSRAM',
+          !r.err && log.indexOf('Amostra') >= 0 && log.indexOf('Teste 0') < 0, r.err || log);
+    check('guarda somente o catalogo completo', r.env.FS.exists(cache));
+    r = run(body + '#end\t76\n');
+    check('contagem divergente nao publica lista parcial nem cache',
+          !r.err && !r.env.FS.exists(cache) && joinLog(r.log).indexOf('Amostra') < 0, r.err || '');
+    var saved = body + '#end\t75\n';
+    r = run(body.substring(0, 2000), saved);
+    check('download truncado preserva e carrega o cache anterior', !r.err &&
+          r.env.FS.readTextFile(cache) === saved && joinLog(r.log).indexOf('Amostra') >= 0, r.err || '');
+    r = run(saved, null, true);
+    check('instalacao via zip mantem o catalogo quando ha espaco', !r.err &&
+          joinLog(r.log).indexOf('[installZip] celeros.74') >= 0 && r.env.FS.exists(cache), r.err || joinLog(r.log));
+})();
+
 // --- App Store (fluxo de atualizacao via hub) -------------------------------
 (function() {
     console.log('App Store:');

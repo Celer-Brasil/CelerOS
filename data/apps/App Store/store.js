@@ -255,6 +255,8 @@ function planUpdates(inst, c, maxApps) { inst = inst || {}; var lim = maxApps ||
     return out; }
 
 // ---- troca de UM app pelo app.zip do hub -----------------------------------
+function spaceNeeded(meta, zip) { return (zip.size || 0) + pktSize(meta) * 2 + 16384; }
+
 // Ordem: deps (o erro aqui nao troca o app) -> zip com MD5 -> installZip ->
 // deps.json (o zip nao carrega o fecho; sem ele o require cai em modulo
 // errado) -> sombras. Devolve {ok, version, skipped} ou {ok:false, err}.
@@ -275,7 +277,7 @@ function updateOne(cand, ui, batch) {
     if (!zip || !zip.md5) return { ok: false, err: "hub sem app.zip" };
     // espaco: zip + pacote novo + copia ativa (o staging .install convive com
     // as duas) + folga do app.json/icone.
-    var need = (zip.size || 0) + pktSize(meta) * 2 + 16384, free = 0;
+    var need = spaceNeeded(meta, zip), free = 0;
     try { free = FS.getFreeSpace("/local"); } catch (e) { free = 0; }
     if (free > 0 && free < need) return { ok: false, err: "sem espaço em /local" };
     var dep = null;
@@ -322,5 +324,6 @@ module.exports = {
     scanInstalled: scanInstalled, dirOf: dirOf, removeShadows: removeShadows, pktSize: pktSize,
     cfgLoad: cfgLoad, cfgSave: cfgSave, pinned: pinned, setPin: setPin, prunePins: prunePins,
     hourOf: hourOf, dueNow: dueNow,
-    hubVersions: hubVersions, planUpdates: planUpdates, updateOne: updateOne, runBatch: runBatch
+    hubVersions: hubVersions, planUpdates: planUpdates, updateOne: updateOne, runBatch: runBatch,
+    spaceNeeded: spaceNeeded
 };

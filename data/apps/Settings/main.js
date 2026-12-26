@@ -312,6 +312,35 @@ function askPin(title) {
     return true;
 }
 
+// Paineis do sistema continuam instalados e atualizaveis. So listar
+// atalhos das pastas de fabrica presentes nesta placa.
+function panelInstalled(folder) {
+    var file = "/apps/" + folder + "/app.json";
+    return FS.exists("/local" + file) || FS.exists("/sd" + file);
+}
+var hasCorePanel = panelInstalled("Nucleo");
+var hasAgentPanel = panelInstalled("Celer Agent");
+var hasWebPanel = panelInstalled("Web Server") && typeof System.webSetActive === "function";
+var hasControlPanel = panelInstalled("Controle BT");
+var hasKeyring = typeof System.keyringList === "function" && typeof Net !== "undefined" &&
+                 typeof Net.hasToken === "function";
+
+function panel(label, pkg, sub) {
+    return A.form.action(label, function () { System.launchApp(pkg); }, { sub: sub });
+}
+
+function scrServices() {
+    UI.invalidate();
+    A.form.run("Serviços", function () {
+        var rows = [];
+        if (hasCorePanel) rows.push(panel("Núcleo", "celeros.nucleo", "Relógio e atualizações"));
+        if (hasAgentPanel) rows.push(panel("Celer Agent", "celeros.agent", "Gerenciamento de frota"));
+        if (hasWebPanel) rows.push(panel("Servidor web", "celeros.webserver", "Acesso a arquivos e firmware"));
+        return rows;
+    });
+    return A.BACK;
+}
+
 // ---- menu principal --------------------------------------------------------
 
 function buildMenu() {
@@ -329,7 +358,8 @@ function buildMenu() {
                     HAS_HID ? "HID" : "Indisponível",
              rightColor: fone || cv ? T.ok : T.textDim });
     a.push({ label: "Aplicativos", icon: "apps", a: "apps" });
-    a.push({ label: "Segurança", icon: "shield", right: System.pinState() > 0 ? "PIN" : "",
+    a.push({ label: "Segurança", icon: "shield", right: hasKeyring ?
+             (System.pinState() > 0 ? "PIN e chaveiro" : "Chaveiro") : (System.pinState() > 0 ? "PIN" : ""),
              rightColor: T.ok, a: "security" });
     a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
     a.push({ label: "Tela", icon: "monitor", a: "display",
@@ -349,6 +379,8 @@ function buildMenu() {
     a.push({ label: "Sobre", icon: "info", right: "v" + System.getOSVersion(), a: "about" });
     if (notifSupported())
         a.push({ label: "Notificações", icon: "alert", right: String(notifList().length), a: "notif" });
+    if (hasCorePanel || hasAgentPanel || hasWebPanel)
+        a.push({ label: "Serviços", icon: "gear", a: "services" });
     return a;
 }
 
@@ -395,7 +427,7 @@ function scrWifi(c) {
             A.form.info("Estado", w.connected ? "Conectado" : "Desconectado",
                         w.connected ? T.ok : T.warn),
             A.form.info("IP", (w.connected && w.ip) ? w.ip : "--", T.accent),
-            A.form.info("Redes", w.savedNetworks ? "sim" : "nenhuma"),
+            A.form.info("Redes salvas", w.savedNetworks ? "sim" : "nenhuma"),
             A.form.action("Configurar Wi-Fi", function () {
                 System.openWifiSetup();     // abre o app Wi-Fi e sai do Ajustes
             }, { sub: "escaneia e conecta redes" })
@@ -701,15 +733,13 @@ function scrSecurity(c) {
     A.form.run("Segurança", function () {
         var st = System.pinState();   // 0 sem, 1 ativo, 2 corrompido
         var a = [];
-        if (typeof System.keyringList === "function" && typeof Net !== "undefined" &&
-                typeof Net.hasToken === "function") {
+        if (hasKeyring) {
             a.push(A.form.action("Chaveiro", scrKeyring, { sub: "Tokens de serviços e IA" }));
         }
         a.push(A.form.secao("PIN do Ajustes"));
         a.push(A.form.info("Estado", st === 1 ? "ativo" :
                            (st === 2 ? "corrompido" : "desativado"),
                            st === 1 ? T.ok : (st === 2 ? T.warn : T.textDim)));
-        a.push(A.form.info("Bloqueio", st === 1 ? "ativo" : "desativado"));
         if (st === 1) {
             a.push(A.form.action("Trocar PIN", function () {
                 if (askPin("PIN atual")) flowNewPin();
@@ -728,9 +758,11 @@ function scrSecurity(c) {
         var auth = webAuth();
         a.push(A.form.secao("Servidor web"));
         if (auth) {
-            a.push(A.form.info("Senha", auth.pass));
+            a.push(A.form.action("Mostrar senha web", function () {
+                UI.alert("Senha web", auth.pass);
+            }));
             a.push(A.form.action("Trocar senha web", function () {
-                var np = A.form.askText("Nova senha web (6+ chars)");
+                var np = A.form.askText("Nova senha web (6+ chars)", { mask: true });
                 if (np === null || np === "") return;
                 if (!System.webAuthSetPass(np)) {
                     A.error("Senha web", "Use de 6 a 31 caracteres");
@@ -1190,6 +1222,10 @@ function scrInput(c) {
             if (t !== null) UI.toast(t === "" ? "Confirmado vazio" : "Texto: " + t);
         }, { sub: "abre um campo de texto" }));
 
+        if (hasControlPanel) {
+            a.push(A.form.secao("Controle"));
+            a.push(panel("Controle Bluetooth", "celeros.controlebt", "Gamepad e ponteiro"));
+        }
         a.push(A.form.secao("Teclado físico"));
         if (!HAS_HID) {
             a.push(A.form.info("Rádio", "sem BT HID nesta placa", T.warn));
@@ -1562,6 +1598,7 @@ var liberado = pinSt0 === 1 ? gatePin() : (pinSt0 === 2 ? gateCorrupt() : true);
 if (liberado) A.run({
     menu: scrMenu,
     wifi: scrWifi,
+    services: scrServices,
     apps: scrApps,
     appdetail: scrAppDetail,
     time: scrTime,

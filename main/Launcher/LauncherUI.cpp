@@ -27,6 +27,7 @@
 CelerDisplay *LauncherUI::tftInstance = nullptr;
 std::vector<LauncherUI::AppEntry> LauncherUI::apps;
 int LauncherUI::appCount = 0;
+static int s_gridCount = 0;
 bool LauncherUI::needsRescan = true;
 bool LauncherUI::svcDirty = true;  // consumido no init do svchost e apos rescans
 
@@ -130,7 +131,7 @@ void LauncherUI::init(CelerDisplay *tft) {
 // Geometria do grid
 // ---------------------------------------------------------------------------
 int LauncherUI::totalEntries() {
-    return appCount;  // telas de sistema viraram apps JS ("system": true)
+    return s_gridCount;  // os paineis de Ajustes ficam no fim do catalogo
 }
 
 int LauncherUI::cols() {
@@ -234,7 +235,7 @@ void LauncherUI::idleHomeTick() {
 }
 
 void LauncherUI::scanLocalApps() {
-    appCount = 0;
+    appCount = s_gridCount = 0;
     apps.clear();
     svcDirty = true;  // svchost (API 42): quem declara "service" pode ter mudado
 #if CONFIG_CELEROS_UI
@@ -405,12 +406,28 @@ void LauncherUI::scanLocalApps() {
         }
     }
 
+    // Mantem paineis no catalogo (shell, launchApp, atalhos e svchost),
+    // mas fora da grade/lista. Sem Ajustes, preserva os acessos diretos.
+    s_gridCount = appCount;
+    const int settings = findEntry("celeros.settings");
+    if (settings >= 0 && apps[settings].isSystem && apps[settings].pkg == "celeros.settings" &&
+        !apps[settings].apiInvalid && apps[settings].api <= CELEROS_API_LEVEL) {
+        for (auto& e : apps) {
+            if (!e.isSystem) continue;
+            if (e.pkg == "celeros.wifi" || e.pkg == "celeros.webserver" || e.pkg == "celeros.controlebt" ||
+                e.pkg == "celeros.nucleo" || e.pkg == "celeros.agent") {
+                e.order = -1;  // reservado: o scan normaliza order <= 0 para 100
+                --s_gridCount;
+            }
+        }
+    }
+
     // Ordem do grid: apps de sistema primeiro pelo campo "order" do
     // app.json; apps comuns depois, na ordem de descobertura (ordenacao
     // estavel: empates mantem a ordem do scan). Insercao a mao em vez de
     // std::stable_sort: n ~ dezenas, e o merge sort custava ~1.6 KB de
     // flash e um buffer temporario no heap.
-    auto sortKey = [](const AppEntry& e) { return e.isSystem ? e.order : 1000; };
+    auto sortKey = [](const AppEntry& e) { return e.isSystem ? static_cast<unsigned>(e.order) : 1000u; };
     for (size_t i = 1; i < apps.size(); i++) {
         for (size_t j = i; j > 0 && sortKey(apps[j]) < sortKey(apps[j - 1]); j--) {
             std::swap(apps[j], apps[j - 1]);

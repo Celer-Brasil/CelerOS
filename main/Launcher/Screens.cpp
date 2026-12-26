@@ -810,7 +810,7 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     // A grade pode ter encolhido (rescan com o dedo na tela): o indice do
     // press deixa de existir e os appEntry*/openAppActions leriam fora da
     // lista (string de memoria alheia).
-    if (m_pressEntry >= LauncherUI::appEntryCount()) m_pressEntry = -1;
+    if (m_pressEntry >= LauncherUI::gridTotalEntries()) m_pressEntry = -1;
     if (m_pressEntry >= 0 && !m_longFired) {
         if (!ts.down || ts.moved || m_dragDx != 0) {
             if (!ts.down) m_pressEntry = -1;

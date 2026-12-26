@@ -4820,6 +4820,23 @@ function holdFrames(x, y, n) {
     check('estado do Wi-Fi no menu', j.indexOf('Desligado') >= 0);
 })();
 
+// Os paineis sem icone continuam acessiveis pelo Ajustes.
+(function() {
+    console.log('Ajustes (chaveiro e configuracao de rede):');
+    var r = runApp('data/apps/Settings/main.js', function(env) {
+        env.System.keyringEdit('openrouter', '');
+        var t = env.__harness.tap;
+        t(120, 174); t(120, 66);   // Seguranca > Chaveiro
+        t(20, 20); t(20, 20);
+        t(120, 66); t(120, 174);   // Wi-Fi > Configurar
+        t(20, 20); t(20, 20);
+    });
+    var j = joinLog(r.log);
+    check('cadastro aparece sem exibir a senha web', !r.err &&
+          j.indexOf('openrouter') >= 0 && j.indexOf('senha-web') < 0, r.err || j);
+    check('Wi-Fi abre o configurador', j.indexOf('[wifi] setup') >= 0);
+})();
+
 // Settings: gate de PIN bloqueante antes do A.run (entra com o PIN certo;
 // 3 erros -> "Acesso negado" e saida; cancelar tambem sai)
 (function() {

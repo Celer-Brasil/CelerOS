@@ -116,7 +116,7 @@ private:
     static std::vector<AppEntry> apps;
     static int appCount;
 
-    static int totalEntries();    // = appCount (sistema agora sao apps JS)
+    static int totalEntries();    // somente entradas visiveis no launcher
     static int cols();
     static int rows();
     static int cellsPerPage();

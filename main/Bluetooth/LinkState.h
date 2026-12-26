@@ -83,6 +83,40 @@ struct Signal {
     }
 };
 
+/** Cache da chave derivada do canal selado por sessao BLE ativa.
+ * Evita abrir o NVS e recalcular SHA-256 em cada sendSealed()/pushRx().
+ * O chamador protege o acesso e chama invalidate() ao desconectar ou
+ * alterar bonds (escrita volatil impede o compilador de elidir a limpeza).
+ */
+struct SealCache {
+    uint32_t session = 0;
+    bool valid = false;
+    uint8_t key[16]{};
+
+    static void zero(void* p, size_t n) {
+        volatile uint8_t* v = (volatile uint8_t*)p;
+        while (n--) *v++ = 0;
+    }
+
+    bool get(uint32_t current, uint8_t out[16]) const {
+        if (!valid || session != current) return false;
+        memcpy(out, key, sizeof(key));
+        return true;
+    }
+
+    void put(uint32_t current, const uint8_t in[16]) {
+        session = current;
+        memcpy(key, in, sizeof(key));
+        valid = true;
+    }
+
+    void invalidate() {
+        zero(key, sizeof(key));
+        valid = false;
+        session = 0;
+    }
+};
+
 /** Fila de mensagens do Link. O chamador protege cada operacao inteira.
  * Cheia, substitui a mais antiga. Copia so o payload, sem buffer de descarte.
  */

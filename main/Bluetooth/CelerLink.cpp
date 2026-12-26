@@ -158,12 +158,19 @@ struct RxQueues {
 };
 RxQueues* s_rx = nullptr;
 portMUX_TYPE s_rxMux = portMUX_INITIALIZER_UNLOCKED;
+linkstate::SealCache s_sealCache;
+std::atomic<uint32_t> s_bondGen{0};
 
 // Regiao curta: so os indices e a copia. Cifra e callbacks ficam fora.
 struct RxGuard {
     RxGuard() { portENTER_CRITICAL(&s_rxMux); }
     ~RxGuard() { portEXIT_CRITICAL(&s_rxMux); }
 };
+
+void invalidateSealCache() {
+    RxGuard guard;
+    s_sealCache.invalidate();
+}
 
 void resetRx(bool newApp) {
     if (!s_rx) return;
@@ -247,6 +254,7 @@ TickType_t deadlineIn(uint32_t ms) {
 }
 
 bool sealKey(const uint8_t mac[6], uint8_t out[16]);
+bool sealKeyForSession(uint32_t session, const uint8_t mac[6], uint8_t out[16]);
 bool sealAead(bool enc, const uint8_t key[16], const uint8_t* nonce, const uint8_t* in,
               size_t inLen, uint8_t* out, size_t outCap, size_t* outLen);
 void wipe(void* p, size_t n);  // definicao perto de ctEqual (rascunho de chave)
@@ -269,7 +277,8 @@ void pushRx(const struct os_mbuf* om) {
         const uint8_t* nonce = s_rxScratch + sizeof(K_SEAL_HDR);
         const uint8_t* ct = nonce + K_SEAL_NONCE;
         const size_t ctLen = len - sizeof(K_SEAL_HDR) - K_SEAL_NONCE;
-        const bool opened = sealKey(s_peerAddr, key) &&
+        const uint32_t session = s_session.load();
+        const bool opened = sealKeyForSession(session, s_peerAddr, key) &&
                             sealAead(false, key, nonce, ct, ctLen, s_sealScratch,
                                      sizeof(s_sealScratch), &plain);
         wipe(key, sizeof(key));  // a chave do bond nao fica no rascunho da task do host
@@ -303,6 +312,7 @@ void clearConnState() {
     s_pairFails = 0;
     s_pairCode[0] = '\0';
     s_peerHasChallenge = false;
+    invalidateSealCache();
 }
 
 // ---------------------------------------------------- pareamento / bonds ----
@@ -351,6 +361,8 @@ bool bondSave(const Bond* list, int n) {
     }
     if (ok) ok = nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    s_bondGen.fetch_add(1, std::memory_order_acq_rel);
+    invalidateSealCache();
     return ok;
 }
 
@@ -421,6 +433,23 @@ bool sealKey(const uint8_t mac[6], uint8_t out[16]) {
     wipe(bond, sizeof(bond));
     wipe(buf, sizeof(buf));
     wipe(h, sizeof(h));
+    return true;
+}
+
+// Reusa a chave derivada na sessao BLE ativa sem reler NVS nem recalcular SHA-256
+// em cada pacote de teleoperacao (12-20x/s). Invalidada ao desconectar ou unpair.
+bool sealKeyForSession(uint32_t session, const uint8_t mac[6], uint8_t out[16]) {
+    {
+        RxGuard guard;
+        if (s_sealCache.get(session, out)) return true;
+    }
+    const uint32_t gen = s_bondGen.load(std::memory_order_acquire);
+    if (!sealKey(mac, out)) return false;
+    RxGuard guard;
+    if (s_connActive && s_session.load() == session &&
+        s_bondGen.load(std::memory_order_acquire) == gen) {
+        s_sealCache.put(session, out);
+    }
     return true;
 }
 
@@ -851,8 +880,20 @@ int onGapEvent(ble_gap_event* event, void* arg) {
             if (s_mtu == 0) s_mtu = K_MTU_DEFAULT;
             s_peerSubscribed = false;
             struct ble_gap_conn_desc desc;
-            if (ble_gap_conn_find(s_conn, &desc) == 0) memcpy(s_peerAddr, desc.peer_ota_addr.val, 6);
+            const bool haveDesc = ble_gap_conn_find(s_conn, &desc) == 0;
+            if (haveDesc) memcpy(s_peerAddr, desc.peer_ota_addr.val, 6);
             stopLinkAdv();
+            // Robo no papel periferico: se o central (ex.: celular/PC) abriu
+            // com intervalo lento (>30 ms) ou latency > 0, pede 15..30 ms para
+            // teleoperacao responsiva. Se ja veio rapido (CelerOS central), pula.
+            if (!s_isCentral && haveDesc && (desc.conn_itvl > K_ITVL_MAX || desc.conn_latency > 0)) {
+                struct ble_gap_upd_params up = {};
+                up.itvl_min = K_ITVL_MIN;
+                up.itvl_max = K_ITVL_MAX;
+                up.latency = 0;
+                up.supervision_timeout = K_SUPERVISION;
+                ble_gap_update_params(s_conn, &up);
+            }
             // Sessao nova: nada da conexao anterior vaza para esta.
             resetRx(false);
             s_pairFails = 0;
@@ -1533,6 +1574,7 @@ static bool sendForSession(uint32_t session, const void* data, size_t len) {
             }
             return false;
         }
+        esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
@@ -1546,7 +1588,7 @@ bool CelerLink::sendSealed(const void* data, size_t len) {
     const uint32_t session = s_session.load();
     if (!s_host.ready() || !connected()) return false;
     uint8_t key[16];
-    if (!sealKey(s_peerAddr, key)) {
+    if (!sealKeyForSession(session, s_peerAddr, key)) {
         ESP_LOGW(TAG, "sendSealed: sem bond com o peer (pareie por codigo)");
         return false;
     }

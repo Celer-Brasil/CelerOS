@@ -23,6 +23,7 @@
 #include "../../main/Display/DirtyRects.h"
 #include "../../main/Utils/JsonMap.h"
 #include "../../main/Bluetooth/LinkState.h"
+#include "../../main/Bluetooth/LinkWrite.h"
 #include "../../main/Bluetooth/CelerLink.h"
 #include "../../main/Bluetooth/NetFrame.h"
 #include "../../main/Bluetooth/NetTx.h"
@@ -1031,6 +1032,40 @@ static void testCelerLink() {
     CHECK(sealed.pop(out, 2, &n) && n == 2 && sealed.slots[1].data[8] == 0);
     sealed.reset();
     CHECK(!sealed.count && sealed.slots[0].data[0] == 0);
+}
+
+static void testLinkWrite() {
+    using namespace linkwifi;
+    const uint8_t frame[] = {4, 1, 0, 3, 4};
+    uint32_t ms = UINT32_MAX - 2;
+    auto clock = [&] { return ms; };
+    auto wait = [&] { ++ms; };
+    size_t accepted = 0, step = 0;
+    const int results[] = {kWait, 2, kWait, kWait, 1, 2};
+    auto send = [&](const uint8_t* p, size_t n) {
+        CHECK(p == frame + accepted && n == sizeof(frame) - accepted);
+        if (step >= sizeof(results) / sizeof(*results)) return 0;
+        const int r = results[step++];
+        if (r > 0) accepted += r;
+        return r;
+    };
+    CHECK(writeFrame(frame, sizeof(frame), send, clock, wait));
+    CHECK(accepted == sizeof(frame) && ms == 0 && step == 6);
+
+    // Um unico prazo, inclusive com progresso parcial e volta do relogio.
+    ms = UINT32_MAX - 2;
+    unsigned calls = 0;
+    auto blocked = [&](const uint8_t*, size_t) {
+        ++calls;
+        return calls == 4 ? 1 : kWait;
+    };
+    CHECK(!writeFrame(frame, sizeof(frame), blocked, clock, wait));
+    CHECK(calls == kWriteBudgetMs + 1);
+    for (int status : {0, -2, 6}) {
+        calls = 0;
+        auto failed = [&](const uint8_t*, size_t) { ++calls; return status; };
+        CHECK(!writeFrame(frame, sizeof(frame), failed, clock, wait) && calls == 1);
+    }
 }
 
 // CelerNet v3 (NetFrame.h): quadro seguro — round-trip cifrado, ofuscacao,
@@ -4206,9 +4241,39 @@ static void testI2cRecover() {
     CHECK(h.resets == 1);
 }
 
+static void testSealCache() {
+    linkstate::SealCache sc;
+    uint8_t out[16];
+    memset(out, 0xAA, sizeof(out));
+    CHECK(!sc.get(1, out));
+    CHECK(!sc.get(0, out));  // invalido mesmo para sessao 0
+
+    uint8_t keyA[16], keyB[16];
+    for (int i = 0; i < 16; i++) {
+        keyA[i] = (uint8_t)(0x10 + i);
+        keyB[i] = (uint8_t)(0x80 + i);
+    }
+    sc.put(7, keyA);
+    CHECK(sc.get(7, out) && memcmp(out, keyA, 16) == 0);
+    CHECK(!sc.get(8, out));  // outra sessao nao reaproveita chave
+
+    // Troca de sessao substitui o cache.
+    sc.put(8, keyB);
+    CHECK(!sc.get(7, out));
+    CHECK(sc.get(8, out) && memcmp(out, keyB, 16) == 0);
+
+    // invalidate() apaga os 16 bytes da chave e zera estado.
+    sc.invalidate();
+    CHECK(!sc.valid && sc.session == 0);
+    CHECK(!sc.get(8, out));
+    CHECK(!sc.get(0, out));
+    for (int i = 0; i < 16; i++) CHECK(sc.key[i] == 0);
+}
+
 int main() {
     testServoAlloc();
     testI2cRecover();
+    testSealCache();
     testVolumeBar();
     testBtPcm();
     testSemVer();
@@ -4231,6 +4296,7 @@ int main() {
     testDirtyRectsScattered();
     testJsonMap();
     testCelerLink();
+    testLinkWrite();
     testNetFrame();
     testNetTx();
     testPackDirect();

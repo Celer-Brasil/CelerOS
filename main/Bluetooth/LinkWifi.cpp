@@ -1,7 +1,11 @@
 #include "LinkWifi.h"
 #if CONFIG_ESP_TLS_PSK_VERIFICATION
+#include "LinkState.h"
+#include "LinkWrite.h"
+#include "../WebManager/WebManager.h"
 #include "esp_tls.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 #include "esp_wifi.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -16,46 +20,75 @@ esp_tls_t* s_tls;
 char s_peer[18];
 uint8_t s_rx[CelerLink::MAX_SEALED+1];
 size_t s_used;
+uint32_t s_session;
+linkstate::Signal s_rssi{};
+uint8_t s_lastMac[6];
+char s_lastIp[16];
+bool s_hasLast;
 constexpr int suites[] = {0xA8, 0}; // TLS_PSK_WITH_AES_128_GCM_SHA256
 int64_t now() { return esp_timer_get_time()/1000; }
+
+bool probeAddr(int fd, in_addr_t addr, const uint8_t q[11], const uint8_t mac[6],
+               char ip[16], int waitMs) {
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(7381);
+    dst.sin_addr.s_addr = addr;
+    timeval tv{waitMs / 1000, (waitMs % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (sendto(fd, q, 11, 0, (sockaddr*)&dst, sizeof(dst)) < 0) return false;
+    uint8_t answer[12];
+    sockaddr_in src{};
+    socklen_t n = sizeof(src);
+    if (recvfrom(fd, answer, sizeof(answer), 0, (sockaddr*)&src, &n) == 11 &&
+        src.sin_port == dst.sin_port && !memcmp(answer, "CLK1!", 5) && !memcmp(answer + 5, mac, 6)) {
+        return inet_ntop(AF_INET, &src.sin_addr, ip, 16) != nullptr;
+    }
+    return false;
+}
 
 // O anuncio so localiza o servidor. So o handshake TLS autentica o par.
 bool discover(const uint8_t mac[6], char ip[16], int64_t until) {
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) return false;
-    sockaddr_in dst{};
-    dst.sin_family = AF_INET;
-    dst.sin_port = htons(7381);
-    dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-    timeval tv{0, 250000};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    uint8_t q[11] = {'C','L','K','1','?'}, answer[12];
+    uint8_t q[11] = {'C','L','K','1','?'};
     memcpy(q+5, mac, 6);
     bool found = false;
-    for (int i=0; i<4 && now()<until; ++i) {
-        if (sendto(fd,q,sizeof(q),0,(sockaddr*)&dst,sizeof(dst))<0) break;
-        sockaddr_in src{};
-        socklen_t n = sizeof(src);
-        if (recvfrom(fd,answer,sizeof(answer),0,(sockaddr*)&src,&n)==sizeof(q) &&
-            src.sin_port==dst.sin_port && !memcmp(answer,"CLK1!",5) && !memcmp(answer+5,mac,6)) {
-            found = inet_ntop(AF_INET,&src.sin_addr,ip,16)!=nullptr;
-            break;
+    // Reconexao rapida: tenta unicast direto no ultimo IP do mesmo peer
+    // (evita atraso/perda de UDP broadcast em alguns roteadores).
+    if (s_hasLast && !memcmp(s_lastMac, mac, 6) && now() < until) {
+        in_addr cached{};
+        if (inet_pton(AF_INET, s_lastIp, &cached) == 1) {
+            esp_task_wdt_reset();
+            found = probeAddr(fd, cached.s_addr, q, mac, ip, 120);
         }
     }
+    for (int i=0; !found && i<4 && now()<until; ++i) {
+        esp_task_wdt_reset();
+        found = probeAddr(fd, htonl(INADDR_BROADCAST), q, mac, ip, 250);
+    }
     ::close(fd);
+    if (found) {
+        memcpy(s_lastMac, mac, 6);
+        memcpy(s_lastIp, ip, sizeof(s_lastIp));
+        s_hasLast = true;
+    }
     return found;
 }
 }
 
 bool active() { return s_tls!=nullptr; }
 void close() {
+    const bool wasActive = s_tls != nullptr;
     if (s_tls) esp_tls_conn_destroy(s_tls);
     s_tls=nullptr;
     s_peer[0]=0;
     s_used=0;
+    s_rssi={};
     mbedtls_platform_zeroize(s_rx,sizeof(s_rx));
+    if (wasActive) WebManager::syncLowLatency();
 }
 
 bool open(const char* id, uint32_t ms) {
@@ -79,6 +112,7 @@ bool open(const char* id, uint32_t ms) {
     cfg.timeout_ms=400;
     int rc=0, fd=-1, yes=1;
     while (!rc && now()<until) {
+        esp_task_wdt_reset();
         rc=esp_tls_conn_new_async(ip,strlen(ip),7382,&cfg,s_tls);
         if (!rc) vTaskDelay(1);
     }
@@ -88,7 +122,18 @@ bool open(const char* id, uint32_t ms) {
         close();
         return false;
     }
+    // Keepalive curto (best-effort): detecta perda silenciosa de energia do robo.
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof(yes));
+#ifdef TCP_KEEPIDLE
+    int idle = 2, intvl = 1, cnt = 2;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+#endif
     memcpy(s_peer,id,sizeof(s_peer));
+    ++s_session;
+    s_rssi={};
+    WebManager::syncLowLatency();
     ESP_LOGI("celer.link","Wi-Fi autenticado");
     return true;
 }
@@ -98,8 +143,13 @@ bool send(const void* data,size_t size) {
     uint8_t frame[1+CelerLink::MAX_SEALED];
     frame[0]=(uint8_t)size;
     memcpy(frame+1,data,size);
-    // Sem fila de retransmissao do app. Falha ou escrita parcial encerra a sessao.
-    bool ok=esp_tls_conn_write(s_tls,frame,size+1)==(ssize_t)(size+1);
+    // Nao reenvia o prefixo ja aceito. Ao esgotar o prazo, fecha para
+    // nunca misturar um quadro incompleto com a proxima mensagem.
+    bool ok = writeFrame(frame, size + 1, [](const uint8_t* p, size_t left) {
+        const int n = esp_tls_conn_write(s_tls, p, left);
+        if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) return kWait;
+        return n > 0 ? n : 0;
+    }, [] { return (uint32_t)now(); }, [] { vTaskDelay(1); });
     mbedtls_platform_zeroize(frame,sizeof(frame));
     if (!ok) close();
     return ok;
@@ -130,8 +180,15 @@ void info(CelerLink::Info& st) {
     st={};
     st.central=st.verified=st.connected=active();
     memcpy(st.peer,s_peer,sizeof(s_peer));
-    wifi_ap_record_t ap{};
-    if (esp_wifi_sta_get_ap_info(&ap)==ESP_OK) st.rssi=ap.rssi;
+    // Limita o IPC sincrono com a task Wi-Fi a 1 leitura por 250 ms (igual ao BLE):
+    // apps de controle chamam status() a ~100 Hz no laco principal.
+    if (st.connected) {
+        if (s_rssi.request(s_session, (uint32_t)now())) {
+            wifi_ap_record_t ap{};
+            s_rssi.value = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? ap.rssi : 0;
+        }
+        st.rssi = s_rssi.value;
+    }
 }
 }
 #endif

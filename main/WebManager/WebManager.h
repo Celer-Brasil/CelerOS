@@ -54,6 +54,8 @@ public:
     // Deve ser chamado no loop principal: consumir o reboot diferido do
     // upload web de firmware
     static void tick();
+    // Atualiza WIFI_PS_NONE conforme sessoes interativas ativas (DebugBridge ou CelerLink Wi-Fi).
+    static void syncLowLatency();
 
     // Conectividade IP e estado individual das interfaces.
     static bool isActive();

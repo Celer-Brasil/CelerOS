@@ -31,6 +31,9 @@
 #include "../UI/Kui.h"
 #include "../Boards/Board.h"
 #include "../USBDevice/DebugBridge.h"
+#if CONFIG_CELEROS_BLUETOOTH
+#include "../Bluetooth/LinkWifi.h"
+#endif
 #include "WebAuth.h"
 
 static const char* WM_TAG = "celer.web";
@@ -298,6 +301,20 @@ bool WebManager::isServerRunning() {
     return s_server != nullptr;
 }
 
+void WebManager::syncLowLatency() {
+    // Shell/OTA por TCP e teleoperacao de robos via CelerLink Wi-Fi engasgam
+    // com o modem dormindo entre beacons (DTIM do AP): enquanto ha cliente
+    // bridge ou CelerLink Wi-Fi ativo, mantem o radio acordado (WIFI_PS_NONE).
+    bool want = false;
+#if CONFIG_CELEROS_DEBUG_BRIDGE
+    want = want || DebugBridge::sessionActive();
+#endif
+#if CONFIG_CELEROS_BLUETOOTH
+    want = want || linkwifi::active();
+#endif
+    nm().setLowLatency(want);
+}
+
 void WebManager::tick() {
     // (Re)conexao e responsabilidade da background task do NetworkManager;
     // aqui: start diferido do servidor, reboot diferido do upload web de
@@ -330,12 +347,7 @@ void WebManager::tick() {
         }
     }
 
-    // Shell/OTA por TCP engasga com o modem dormindo entre beacons (DTIM do
-    // AP): enquanto ha cliente bridge autenticado, radio acordado (custo de
-    // corrente so durante a sessao; ve NetworkManager::setLowLatency).
-#if CONFIG_CELEROS_DEBUG_BRIDGE
-    nm().setLowLatency(DebugBridge::sessionActive());
-#endif
+    syncLowLatency();
 
     if (s_rebootPending.exchange(false)) {
         celer_log_println("Rebooting after web OTA...");

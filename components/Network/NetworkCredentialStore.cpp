@@ -87,6 +87,10 @@ ErrorCode NetworkCredentialStore::saveNetwork(const KnownNetwork& network) {
         return CommonErrorCodes::Timeout;
     }
 
+    // Gravacao explicita: a senha nova (ou nenhuma) substitui a selada
+    // (o registro antigo fica, mas sealedFor devolve o mais novo: vazio)
+    if (!_sealed.empty()) _sealed.insert(0, std::string(network.ssid).append(2, '\0'));
+
     // Check if network already exists
     int existingIndex = findNetworkIndex(network.ssid);
 
@@ -165,6 +169,7 @@ ErrorCode NetworkCredentialStore::clearAllNetworks() {
     }
 
     _networks.clear();
+    _sealed.clear();
     xSemaphoreGive(_mutex);
 
     // Apaga apenas as chaves deste namespace. NAO usar NVS::eraseData():
@@ -378,6 +383,7 @@ ErrorCode NetworkCredentialStore::loadFromNvs() {
         return CommonErrorCodes::Timeout;
     }
     _networks.clear();
+    _sealed.clear();
 
     // Read the network count
     uint8_t count = 0;
@@ -504,20 +510,43 @@ ErrorCode NetworkCredentialStore::saveToNvs() {
     return CommonErrorCodes::None;
 }
 
+std::string NetworkCredentialStore::sealedFor(const char* ssid) const {
+    const char* p = _sealed.c_str();
+    const char* end = p + _sealed.size();
+    while (p < end) {
+        const char* hex = p + strlen(p) + 1;
+        if (strcmp(p, ssid) == 0) return hex;
+        p = hex + strlen(hex) + 1;
+    }
+    return {};
+}
+
 ErrorCode NetworkCredentialStore::saveNetworkToNvs(size_t index, const KnownNetwork& network) {
     const std::string ns = NetworkStoreConstants::NVS_NAMESPACE;
-    ErrorCode err = NVS::storeValue<std::string>(ns, fieldKey(index, F_SSID), network.ssid, true);
-    if (err != CommonErrorCodes::None) return err;
-
-    // Senha cifrada em "cw"; a chave "w" em claro e apagada (migracao). Rede
-    // aberta (sem senha): nenhum dos dois campos existe.
+    // Cifra antes de gravar qualquer campo: se ela falhar, o registro que ja
+    // estava neste indice continua inteiro.
+    std::string sealed;
     if (network.password[0] != '\0') {
         char hex[192];
         if (!CredCipher::encrypt(network.password, hex, sizeof(hex))) {
             ESP_LOGE(TAG, "Falhou ao cifrar a senha de %s", network.ssid);
             return CommonErrorCodes::OperationFailed;
         }
-        err = NVS::storeValue<std::string>(ns, fieldKey(index, F_CPASS), hex, true);
+        sealed = hex;
+    } else {
+        // Senha que nao decifrou na carga: devolve o texto cifrado original.
+        // Tratar como rede aberta apagava a senha de vez (1.21.0 no CYD).
+        if (xSemaphoreTake(_mutex, kStoreLockTimeout) != pdTRUE) return CommonErrorCodes::Timeout;
+        sealed = sealedFor(network.ssid);
+        xSemaphoreGive(_mutex);
+    }
+    ErrorCode err = NVS::storeValue<std::string>(ns, fieldKey(index, F_SSID), network.ssid, true);
+    if (err != CommonErrorCodes::None) return err;
+
+    // Senha cifrada em "cw"; a chave "w" em claro e apagada (migracao). Rede
+    // aberta (sem senha): nenhum dos dois campos existe.
+    if (!sealed.empty()) {
+        err = NVS::storeValue<std::string>(ns, fieldKey(index, F_CPASS), sealed, true);
         if (err != CommonErrorCodes::None) return err;
         NVS::eraseKey(ns, fieldKey(index, F_PASS));
     } else {
@@ -564,9 +593,10 @@ ErrorCode NetworkCredentialStore::loadNetworkFromNvs(size_t index, KnownNetwork&
             CommonErrorCodes::None) {
             if (!CredCipher::decrypt(cpass.c_str(), network.password,
                                      sizeof(network.password))) {
-                // chave perdida/trocada: rede continua listada, mas a senha
-                // nao e recuperavel — o usuario redigita na proxima conexao
-                ESP_LOGW(TAG, "Senha indecifrável no indice %zu (chave perdida?)", index);
+                // chave perdida/trocada ou cifra indisponivel: rede continua
+                // listada e o texto cifrado fica guardado para as regravacoes
+                _sealed.append(network.ssid).append(1, '\0').append(cpass).append(1, '\0');
+                ESP_LOGE(TAG, "Senha indecifrável no indice %zu (chave perdida?)", index);
                 network.password[0] = '\0';
             }
         } else {

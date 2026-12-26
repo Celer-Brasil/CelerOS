@@ -59,6 +59,10 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -DCELER_HOST_TEST -o celeros_tests test/cpp/run_tests.cpp main/Utils/AppZip.cpp main/Utils/AppPackage.cpp main/USBHost/UsbDesc.cpp
           ./celeros_tests
+      - name: Cofre de redes WiFi (senha nao some quando a cifra falha)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Itest/netstore/stubs -Icomponents/Network -Icomponents/ErrorCodes -o netstore_test test/netstore/netstore_test.cpp components/Network/NetworkCredentialStore.cpp components/ErrorCodes/ErrorCode.cpp
+          ./netstore_test
       - name: Core de lógica do Detona (regras no host, sem aparelho)
         run: |
           g++ -std=c++17 -Wall -Wextra -Itools/native -o detona_core_test test/cpp/test_detona_core.cpp studio_games/Detona/native/detona_core.cpp

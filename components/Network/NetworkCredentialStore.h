@@ -226,6 +226,10 @@ private:
      */
     static std::string getNetworkKey(size_t index);
 
+    // Senhas que nao decifraram na carga, sob _mutex: sem elas, regravar a
+    // lista trocaria o texto cifrado por "rede aberta". Pares ssid\0hex\0.
+    std::string _sealed;
+    std::string sealedFor(const char* ssid) const;
     std::vector<KnownNetwork> _networks;    /**< In-memory cache of networks (guardado por _mutex) */
     SemaphoreHandle_t _mutex;               /**< Guarda de _networks: criado no init() */
     bool _initialized;                       /**< Initialization flag */

@@ -98,6 +98,15 @@ class ManifestTest(unittest.TestCase):
     def test_arvore_real_consistente(self):
         self.assertEqual(G.validate(ROOT), [])
 
+    def test_aes_ccm_tem_caminho_por_software(self):
+        # Sem esta opcao o wrapper do PSA devolve NOT_SUPPORTED tambem para o
+        # AES-CCM, que cifra as senhas do WiFi: a 1.21.0 deixou a CYD sem rede.
+        root = Path(__file__).resolve().parents[1]
+        for f in [root / "sdkconfig.defaults", *root.glob("boards/*/sdkconfig*")]:
+            text = f.read_text(encoding="utf-8")
+            self.assertNotIn("CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER=n", text, f)
+            self.assertNotIn("# CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER is not set", text, f)
+
     def test_release_matrix_e_subconjunto_do_manifest(self):
         # O zip de fabrica publica so uma parte das placas (headless ficam
         # fora), mas o que publica tem que existir no manifest e bater o

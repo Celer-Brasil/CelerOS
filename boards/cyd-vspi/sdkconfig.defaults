@@ -100,5 +100,3 @@ CONFIG_CELEROS_APP_SERVICES=y
 # mais apertado e sem PSRAM o redesenho parcial nao paga. O kit JS cai no
 # caminho base com a mesma API (UI.extras=false).
 # CONFIG_CELEROS_UI_EXTRAS is not set
-# TLS: o GCM so roda com AES, unica cifra habilitada.
-CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER=n

@@ -48,7 +48,6 @@ struct Snes {
   Input* input1;
   Input* input2;
   // ram
-  uint8_t ram[0x20000];
   uint32_t ramAdr;
   // frame timing
   uint16_t hPos;
@@ -86,6 +85,7 @@ struct Snes {
   uint32_t nextEv;         // runCycles pode so somar se hPos + n <= nextEv (0 = recalcula)
   uint64_t apuCredited;    // ate que snes->cycles a APU ja foi creditada
   uint64_t autoJoyEnd;     // auto-joypad ocupado enquanto cycles < autoJoyEnd
+  uint8_t ram[0x20000]; // registradores juntos no inicio da struct
 };
 
 // UMA instancia por vez (CelerOS): o mapa de paginas da CPU e as linhas de

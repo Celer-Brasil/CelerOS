@@ -21,6 +21,25 @@
 #include <string>
 
 #include "emu_compat.h"
+#include "emu_screen.h"
+// Adia o trabalho ate o join. Assim o teste detecta alteracoes na
+// memoria compartilhada entre o envio da tarefa e a sincronizacao.
+static void* s_videoCopy;
+static uint32_t s_overlap;
+static void (*pending)(void*);
+static void* context;
+static bool testFork(void (*fn)(void*), void* arg) {
+    if (!s_videoCopy || pending) return false;
+    pending = fn;
+    context = arg;
+    return true;
+}
+static void testJoin() {
+    pending(context);
+    pending = nullptr;
+}
+#define SNES_FORK(fn, arg) testFork(fn, arg)
+#define SNES_JOIN() testJoin()
 #include "SnesCore.cpp"
 
 static int g_fails = 0, g_checks = 0;
@@ -205,12 +224,21 @@ static void testRom()
     uint32_t a[20];
     for (int i = 0; i < 20; i++) { snes_runFrame(s); a[i] = crc(g_fb, 256 * 224 * 2) ^ crc(s->ram, 0x20000); }
     CHECK(snes_loadState(s, st.data(), n), "load state aceita o proprio save");
+    static Ppu mirror;
+    s_videoCopy = &mirror;
     bool same = true;
     for (int i = 0; i < 20; i++) {
         snes_runFrame(s);
         if ((crc(g_fb, 256 * 224 * 2) ^ crc(s->ram, 0x20000)) != a[i]) same = false;
     }
     CHECK(same, "20 quadros apos o load = mesmos quadros apos o save");
+    CHECK(s_overlap == 3 && !pending, "prefixo e vblank sincronizados no fim do quadro");
+    Ppu* p = s->ppu;
+    for (int i = 1; i <= 64; i++) ppu_runLine(p, i);
+    CHECK(pending != nullptr, "desenho em andamento");
+    ppu_write(p, 0x18, 0xCC);
+    CHECK(!pending && !p->snapCount && !p->snapStart, "VRAM espera o desenho anterior");
+    s_videoCopy = nullptr;
     st[20] ^= 0xFF;
     CHECK(!snes_loadState(s, st.data(), n - 7), "state truncado e recusado");
 
@@ -221,6 +249,7 @@ static void testRom()
     static uint16_t fb2[256 * 239];
     static uint8_t ramA[0x20000];
     uint64_t cycA;
+    uint32_t apuA, audioA;
     {
         Snes* t = snes_init();
         snes_loadRom(t, rom.data(), (int)rom.size());
@@ -228,18 +257,26 @@ static void testRom()
         for (int i = 0; i < 60; i++) snes_runFrame(t);
         memcpy(ramA, t->ram, sizeof(ramA));
         cycA = t->cycles;
+        apuA = t->apu->cycles;
+        audioA = crc(t->apu->dsp->sampleBuffer, sizeof(t->apu->dsp->sampleBuffer));
         snes_free(t);
     }
     {
         Snes* u = snes_init();
         snes_loadRom(u, rom.data(), (int)rom.size());
         snes_setFrameBuffer(u, nullptr);
+        s_overlap = 0;
+        s_videoCopy = &mirror;
         for (int i = 0; i < 60; i++) {
             u->ppu->renderOn = (i % 2) == 0;
             snes_runFrame(u);
         }
         CHECK(memcmp(ramA, u->ram, sizeof(ramA)) == 0 && cycA == u->cycles,
               "frameskip nao muda a emulacao (WRAM e ciclos iguais)");
+        CHECK(s_overlap == 4 && !pending && apuA == u->apu->cycles &&
+              audioA == crc(u->apu->dsp->sampleBuffer, sizeof(u->apu->dsp->sampleBuffer)),
+              "lotes de audio no frameskip conservam ciclos e amostras");
+        s_videoCopy = nullptr;
         snes_free(u);
     }
 }
@@ -267,10 +304,11 @@ static void testMirror()
 static void testIdle()
 {
     // Mesmo laco com acesso lento e FastROM. O passo do depurador serve
-    // de referencia: o lote para antes de cruzar o proximo evento.
+    // de referencia, com e sem H-IRQ antes do pedido de HDMA.
     auto rom = buildTestRom();
     uint8_t loop[] = {0xad, 0x34, 0x01, 0xf0, 0xfb}; // LDA $0134, BEQ -5
     memcpy(rom.data(), loop, sizeof(loop));
+    for (int scenario = 0; scenario < 4; scenario++)
     for (int fast = 0; fast < 2; fast++) {
         Snes* s = snes_init();
         snes_loadRom(s, rom.data(), (int)rom.size());
@@ -282,21 +320,33 @@ static void testIdle()
         cpu->k = 0x80;
         cpu->pc = 0x8000;
         s->vPos = 10;
-        s->hPos = 30;
-        s->nextEv = 512;
+        bool late = scenario >= 2;
+        s->hIrqEnabled = scenario == 1;
+        s->vIrqEnabled = scenario == 3;
+        s->vTimer = 11;
+        s->hTimer = 128;
+        s->hPos = late ? 1140 : 30;
+        s->nextEv = late ? 1362 : 512;
         s->ram[0x134] = 0;
         snes_frameStep(s);
         uint64_t start = s->cycles;
         snes_frameStep(s);
         uint64_t end = s->cycles;
         uint16_t h = s->hPos;
-        CHECK(end > start + 100 && h <= 512 && cpu->pc == 0x8000, "espera em WRAM bate no limite");
-        s->hPos = 30;
+        uint16_t v = s->vPos;
+        bool limit = scenario == 1 ? h <= 512 : scenario == 3 ? h > 1140 && h <= 1362 : h > 536 && h <= 1104;
+        CHECK(end > start + 100 && limit && v == (scenario == 2 ? 11 : 10) && cpu->pc == 0x8000,
+              "espera em WRAM respeita H-IRQ, V-IRQ e HDMA");
+        s->vPos = 10;
+        s->hPos = late ? 1140 : 30;
+        s->nextEv = late ? 1362 : 512;
         s->cycles = 0;
-        while (s->hPos < h) cpu_runOpcode(cpu);
-        CHECK(s->cycles == end && s->hPos == h && cpu->pc == 0x8000 && cpu->z && s->openBus == 0xfb,
+        while (s->cycles < end) cpu_runOpcode(cpu);
+        CHECK(s->cycles == end && s->vPos == v && s->hPos == h && cpu->pc == 0x8000 && cpu->z && s->openBus == 0xfb,
               "lote de LDA/BEQ conserva ciclos, flags e barramento");
+        s->vPos = 10;
         s->hPos = 30;
+        s->nextEv = 512;
         s->ram[0x134] = 1;
         snes_batchPoll(s);
         CHECK(s->hPos == 30, "mudanca da WRAM impede lote");
@@ -315,6 +365,115 @@ static void testIdle()
     }
 }
 
+static void testSplitMode1()
+{
+    Snes* s = snes_init();
+    snes_reset(s, true);
+    Ppu* p = s->ppu;
+    p->mode = 1;
+    p->bg3priority = p->addSubscreen = p->mathEnabled[5] = true;
+    p->layer[0].mainScreenEnabled = p->layer[4].mainScreenEnabled = true;
+    p->layer[1].subScreenEnabled = p->layer[2].subScreenEnabled = true;
+    p->forcedBlank = false;
+    uint32_t seed = 42;
+    auto word = [&]() { seed = seed * 1664525u + 1013904223u; return seed >> 16; };
+    for (auto& w : p->vramData) w = word();
+    for (auto& w : p->cgram) w = word();
+    for (auto& w : p->oam) w = word();
+    bool same = true;
+    for (int y = 1; y <= 239; y++) {
+        p->brightness = (y / 11) & 15;
+        p->halfColor = y & 4;
+        p->subtractColor = y & 8;
+        p->fixedColorG = y & 31;
+        p->addSubscreen = y & 16;
+        p->layer[1].mainScreenEnabled = p->layer[2].mainScreenEnabled = !p->addSubscreen;
+        for (auto& bg : p->bgLayer) {
+            bg.tilemapAdr = word() & 0x7c00;
+            bg.tilemapWider = y & 1;
+            bg.tilemapHigher = y & 2;
+            bg.hScroll = word() & 1023;
+            bg.vScroll = word() & 1023;
+        }
+        // Janelas desligadas. Habilitar a mascara seleciona a composicao
+        // geral sem cortar pixels. Muda a paleta entre duas linhas.
+        ppu_write(p, 0x21, y % 3);
+        ppu_write(p, 0x22, y);
+        ppu_write(p, 0x22, y >> 1);
+        p->layer[0].mainScreenWindowed = true;
+        ppu_runLineImpl(p, y);
+        uint16_t ref[256];
+        memcpy(ref, s_line, sizeof(ref));
+        p->layer[0].mainScreenWindowed = false;
+        ppu_runLineImpl(p, y);
+        if (memcmp(ref, s_line, sizeof(ref))) same = false;
+    }
+    CHECK(same, "modo 1 com BG3 prioritario equivale a composicao geral");
+    // BG1 transparente. Testa os quatro casos de BG2 e BG3, incluindo
+    // o fundo de cor fixa e o recorte fino nas bordas dos tiles.
+    memset(p->vram, 0, sizeof(p->vramData));
+    p->brightness = 15;
+    p->palDirty = true;
+    p->addSubscreen = true;
+    p->layer[1].mainScreenEnabled = p->layer[2].mainScreenEnabled = false;
+    for (int i = 0; i < 3; ++i) {
+        p->bgLayer[i] = {};
+        p->bgLayer[i].tileAdr = (i + 1) * 0x1000;
+        p->bgLayer[i].hScroll = i + 1;
+    }
+    for (int mask = 0; mask < 4; ++mask) {
+        p->vram[0x2000] = mask & 1 ? 0x007f : 0;
+        p->vram[0x3000] = mask & 2 ? 0xaa55 : 0;
+        p->layer[0].mainScreenWindowed = true;
+        ppu_runLineImpl(p, 8);
+        uint16_t ref[256];
+        memcpy(ref, s_line, sizeof(ref));
+        p->layer[0].mainScreenWindowed = false;
+        ppu_runLineImpl(p, 8);
+        CHECK(!memcmp(ref, s_line, sizeof(ref)), "camadas transparentes preservam o resultado do modo 1");
+    }
+    snes_free(s);
+}
+
+static void testScreenBlocks()
+{
+    emu::ScreenComposer a, b;
+    alignas(4) uint16_t src[3][256] = {}, panel[2][9][1024] = {};
+    alignas(4) uint16_t base[2][1024], mix[2][1024], col[2][257];
+    alignas(4) uint8_t scratch[2][512] = {};
+    uint32_t hashes[3 * 8] = {};
+    for (int i = 0; i < 2; ++i) {
+        auto& comp = i ? b : a;
+        comp.init(scratch[i], 0, 64, 128, 384, base[i], mix[i], col[i]);
+        CHECK(comp.stampMake(0, 8, 2), "carimbo de teste");
+    }
+    bool same = true;
+    for (int width : {686, 512, 768, 1024, 257}) {
+        a.setScale(256, 3, width, 9);
+        b.setScale(256, 3, width, 9);
+        for (int f = 0; f < 40; ++f) {
+            if (f < 2) src[1][3] = src[1][27] = f ? 0xc320 : 0xe320;
+            else if (f < 34) src[f % 3][(f * 31) % 256] ^= 0xffff;
+            if (f == 8 || f == 35) {
+                int arg = f == 8 ? ((256 + 500) << 10) | ((256 + 2) << 20) : (63 << 4);
+                a.stampPlace(arg);
+                b.stampPlace(arg);
+            }
+            CelerScreen target{panel[0][0], 1024, 1024, 9, 0, 1, nullptr, nullptr};
+            a.begin(&target);
+            for (int y = 0; y < 3; y++) a.row256(y, src[y], hashes);
+            a.end();
+            target.px = panel[1][0];
+            b.invalidate();
+            b.begin(&target);
+            for (int y = 0; y < 3; y++) b.row(y, src[y]);
+            b.end();
+            if (memcmp(panel[0], panel[1], sizeof(panel[0]))) same = false;
+        }
+    }
+    CHECK(same, "blocos de 32 pixels equivalem ao redesenho integral com escala e carimbos");
+}
+
 static void testSpriteBands()
 {
     Snes* s = snes_init();
@@ -322,7 +481,7 @@ static void testSpriteBands()
     Ppu* p = s->ppu;
     for (int i = 0; i < 256; i++) p->oam[i] = (uint16_t)(i * 1447);
     memset(p->highOam, 0x99, sizeof(p->highOam));
-    memset(p->vram, 0x35, sizeof(p->vram));
+    memset(p->vram, 0x35, sizeof(p->vramData));
     bool same = true;
     for (int mode = 0; mode < 16; mode++) {
         p->objSize = mode & 7;
@@ -355,6 +514,8 @@ int main()
     testRom();
     testMirror();
     testIdle();
+    testSplitMode1();
+    testScreenBlocks();
     testSpriteBands();
     printf("snes_test: %d checks, %d falhas\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

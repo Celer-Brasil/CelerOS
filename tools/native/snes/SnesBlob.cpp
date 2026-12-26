@@ -36,7 +36,8 @@
 //   21 SRAM_SIZE   bytes da SRAM (bateria); o app salva/carrega o arquivo .srm
 //   22 INFO        bit0 PAL, bits 8-15 tipo (1 LoROM, 2 HiROM, 3 ExHiROM)
 //   23 PERF_PART   ciclos do ultimo quadro: 0 PPU, 1 APU, 2 sprites, 3 ciclos
-//                  de SPC, 4 composicao da linha (bancada)
+//                  de SPC, 4 composicao da linha, 5 mascara de trabalho paralelo
+//                  (1 linhas iniciais, 2 vblank, 4 audio no quadro pulado)
 //   24 STAMP_USED  bytes ja usados da area de carimbos
 //   25 SRAM_SUM    checksum FNV da SRAM (a casca regrava o .srm quando muda)
 
@@ -47,6 +48,7 @@
 #include "../runtime_new.hpp"
 
 #include "../common/emu_core.h"
+#define EMU_VECTOR_COPY 1
 #include "../common/emu_screen.h"
 #include "../common/emu_state.h"
 #include "../common/emu_video.h"
@@ -55,6 +57,17 @@
 #if defined(__XTENSA__) || defined(__riscv)
 #define SNES_PROF_NOW() ccount()
 uint32_t snes_prof[4] CLRN_FAST;
+#endif
+#if defined(__riscv)
+#include "../common/celer_io.h"
+static CelerIO s_io;
+static uint32_t s_overlap;
+static void* s_videoCopy;
+static bool snes_forkFrame(void (*fn)(void*), void* arg) {
+    return s_videoCopy && s_io.forkFrame(s_io.ctx, fn, arg);
+}
+#define SNES_FORK(fn, arg) snes_forkFrame(fn, arg)
+#define SNES_JOIN() s_io.joinFrame(s_io.ctx)
 #endif
 #include "SnesCore.cpp"
 
@@ -153,7 +166,15 @@ static uint32_t romCrc32(const uint8_t* p, uint32_t n)
 static void screenSink(void*, int y, const uint16_t* line)
 {
     const uint32_t c0 = ccount();
-    if (y < kSrcH) s_screen.row(y, line);
+    if (y < kSrcH) {
+#if defined(__riscv)
+        // 7 KiB na PSRAM. O framebuffer e reutilizado para saves e carimbos.
+        static uint32_t hashes[kSrcH * 8];
+        s_screen.row256(y, line, hashes);
+#else
+        s_screen.row(y, line);
+#endif
+    }
     s_sinkCycles += ccount() - c0;
 }
 
@@ -205,6 +226,9 @@ static uint32_t s_prof[4];
 static uint32_t runFrame(int32_t arg, bool render)
 {
     setButtons(arg);
+#if defined(__riscv)
+    s_overlap = 0;
+#endif
 #if defined(__XTENSA__) || defined(__riscv)
     snes_prof[0] = snes_prof[1] = snes_prof[2] = snes_prof[3] = 0;
 #endif
@@ -227,6 +251,13 @@ static uint32_t runFrame(int32_t arg, bool render)
 // mais na pilha da task main derrubava o aparelho com a casca aberta.
 static uint32_t frameScreenRendered(const emu::NativeScreen* scr)
 {
+#if defined(__riscv)
+    emu::NativeScreen direct = *scr;
+    // O trabalhador nao pode chamar o SO. Escreve no framebuffer
+    // e o firmware sincroniza o painel ao sair do nativeScreen.
+    if (s_videoCopy) direct.put = nullptr;
+    scr = &direct;
+#endif
     if (!s_screen.begin(scr)) return emu::kNoTarget;
     s_sinkCycles = 0;
     s_snes->ppu->outFb = nullptr;
@@ -251,6 +282,14 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         if (sc == nullptr) return 0;
         const uint32_t total = (uint32_t)(arg > 0 ? arg : 0) * 1024u;
         if (total <= kRomOff + 0x8000u) return 0;
+#if defined(__riscv)
+        // O PCM ocupa o inicio da scratch depois do INIT. Guarde a tabela
+        // uma vez, inclusive se a casca reinicializar o mesmo modulo.
+        if (!s_scratch) {
+            const CelerIO* io = (const CelerIO*)sc;
+            if (io->magic == CELER_IO_V1 && io->size >= sizeof(CelerIO)) s_io = *io;
+        }
+#endif
         s_scratch = sc;
         s_romCap = total - kRomOff;
         if (s_romCap > kRomMax) s_romCap = kRomMax;
@@ -367,13 +406,26 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         const emu::NativeScreen* scr = (const emu::NativeScreen*)(uintptr_t)(uint32_t)arg;
         if (!s_loaded || scr == nullptr) return emu::kNoTarget;
         const bool render = emu::emuFrameRender(scr->arg);
-        if (!render) {
+#if defined(__riscv)
+        // Esta area fica livre durante FRAME_SCREEN. O ponteiro tambem
+        // habilita fork somente durante a chamada com dono no firmware.
+        static_assert(sizeof(Ppu) <= kScaledCap, "PPU nao cabe na area de escala");
+        s_videoCopy = s_io.forkFrame && s_io.joinFrame ? s_scratch + kScaledOff : nullptr;
+#endif
+        uint32_t result = 1;
+        if (render) {
+            result = frameScreenRendered(scr);
+        } else {
+            if (scr->flags & 2) s_screen.invalidate();
+            celer_video_rows(scr, 0, 0);
             s_snes->ppu->lineSink = nullptr;
             s_perfEmu = runFrame(scr->arg, false);
             s_perfScale = 0;
-            return 1;
         }
-        return frameScreenRendered(scr);
+#if defined(__riscv)
+        s_videoCopy = nullptr;
+#endif
+        return result;
     }
     case emu::kCtlGrabOff:
         return s_screen.grabOff(arg);
@@ -455,6 +507,9 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
 #if defined(__XTENSA__) || defined(__riscv)
         if (arg >= 0 && arg < 3) return s_prof[arg];
         if (arg == 4) return s_prof[3];
+#if defined(__riscv)
+        if (arg == 5) return s_overlap;
+#endif
 #endif
         return arg == 3 ? s_perfApu : 0;
     default:

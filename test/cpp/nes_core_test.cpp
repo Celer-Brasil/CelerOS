@@ -17,6 +17,7 @@
 //     -o nes_core_test test/cpp/nes_core_test.cpp tools/native/nes/NesCore.cpp
 //     tools/native/nes/Nes.cpp && ./nes_core_test
 #include "Nes.h"
+#include "../../main/Runtime/NativeVideo.h"
 #include "../../tools/native/common/emu_screen.h"
 
 #include <cstdio>
@@ -332,7 +333,7 @@ static void testDirectVideo()
     direct.init(scratch, 0, 512, 1024, 3072, base[0], mix[0], col[0]);
     ref.init(scratch, 0, 512, 1024, 3072, base[1], mix[1], col[1]);
     CHECK(direct.stampMake(0, 16, 16) && ref.stampMake(0, 16, 16), "overlay translucido");
-    for (int width : {240, 256, 384, 410, 480, 512, 640, 800, 1024}) {
+    for (int width : {240, 256, 384, 410, 480, 512, 640, 686, 768, 800, 1024}) {
         const int w = width >= 512 || width == 384 ? 1024 : width, stride = w + 2;
         std::vector<uint16_t> a(stride * 20, 0xABCD), b = a;
         emu::NativeScreen target{a.data(), stride, w, 20, 0, 1, nullptr, nullptr};
@@ -409,8 +410,61 @@ static void testDmc()
     }
 }
 
+static void testNativeVideo()
+{
+    using namespace NativeVideo;
+    CelerVideoOp op{CELER_VIDEO_COPY, 8, 16, 128, 64, 64, 160, 128, 64, 0};
+    const size_t bytes = 64 + 2 * 160 * 64;
+    CHECK(valid(op, 136, 80, bytes) && !valid(op, 135, 80, bytes) &&
+          !valid(op, 136, 79, bytes) && !valid(op, 136, 80, bytes - 1),
+          "DMA2D respeita retangulo e padding da ultima linha");
+    op.srcOffset = 0xffffffc0u;
+    CHECK(!valid(op, 136, 80, bytes), "offset da origem nao da a volta");
+    op.srcOffset = 63;
+    CHECK(!valid(op, 136, 80, bytes), "origem desalinhada recusada");
+    op.srcOffset = 64;
+    op.w = 256;
+    CHECK(!valid(op, 300, 80, bytes), "copia nao redimensiona");
+    op.w = 128;
+    op.op = CELER_VIDEO_FILL | CELER_VIDEO_COPY;
+    CHECK(!valid(op, 300, 80, bytes), "recusa operacoes combinadas");
+    op.op = CELER_VIDEO_COPY;
+    op.srcStride = 127;
+    CHECK(!valid(op, 300, 80, bytes), "stride menor que a largura");
+    op.op = CELER_VIDEO_FILL;
+    CHECK(valid(op, 300, 80, 0), "fill dispensa origem");
+    CHECK(!rowsValid(1, UINT32_MAX, 600) && !rowsValid(UINT32_MAX, 1, 600) &&
+          rowsValid(0, 0, 600) && rowsValid(599, 1, 600), "faixa de writeback limitada");
+
+    alignas(4) uint16_t fb[8][8] = {}, base[8], mix[8], col[9], pix[4][4] = {};
+    CelerVideo video{sizeof(CelerVideo), 0, nullptr, nullptr, 0, 8};
+    CelerScreen screen{fb[0], 8, 8, 8, 0, 1, nullptr, &video};
+    celer_video_rows(&screen, 0, 0);
+    CHECK(!celer_video(&screen) && video.rowCount == 8, "ABI antiga ignora putCtx");
+    screen.flags |= CELER_SCREEN_VIDEO;
+    emu::ScreenComposer sc;
+    sc.init(nullptr, 0, 0, 0, 0, base, mix, col);
+    sc.setScale(4, 4, 8, 8);
+    auto frame = [&] {
+        sc.begin(&screen);
+        for (int i = 0; i < 4; ++i) sc.row(i, pix[i]);
+        sc.end();
+    };
+    frame();
+    CHECK(!video.firstRow && video.rowCount == 8, "primeira pintura completa");
+    frame();
+    CHECK(!video.rowCount, "quadro estatico dispensa writeback");
+    pix[2][0] = 0xcdef;
+    frame();
+    CHECK(video.firstRow == 4 && video.rowCount == 2 && fb[5][1] == 0xcdef, "so as linhas escaladas mudaram");
+    screen.flags |= 2;
+    frame();
+    CHECK(!video.firstRow && video.rowCount == 8, "repintura apos o sistema tocar o painel");
+}
+
 int main()
 {
+    testNativeVideo();
     testFrameAudioClock();
     testDirectVideo();
     testDmc();

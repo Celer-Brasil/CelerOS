@@ -371,7 +371,7 @@ def build():
             # logo depois da imagem
             bss_off, bss_size, HEADER_SIZE + len(image), len(sites),
             1, fast_size,  # r4=1: relocs com KIND; r5 = regiao fast
-            digest, b"CIO1" if args.io else b"")
+            digest, (b"CIO1" if args.io else bytes(4)) + (b"VID1" if args.video else b""))
         assert len(header) == HEADER_SIZE, "cabecalho != 128 bytes"
         out = os.path.abspath(args.out)
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -402,6 +402,7 @@ if __name__ == "__main__":
     p.add_argument("--src", action="append",
                    help="fonte C ou C++ (repetivel em ordem de link; padrao: hello de teste)")
     p.add_argument("--compact", metavar="core_nome", help="otimiza tamanho e mantem apenas esta entrada e seu fecho")
+    p.add_argument("--video", action="store_true", help="solicita video direto VID1 em nativeScreen")
     p.add_argument("--io", action="store_true", help="solicita CelerIO v1 na scratch")
     p.add_argument("--out")
     p.add_argument("--include", action="append",

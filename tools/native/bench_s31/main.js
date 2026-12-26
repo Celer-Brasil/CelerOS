@@ -7,6 +7,25 @@ function log(s) {
 S.setNativeCanvas(true);
 var W = S.screenWidth(), H = S.screenHeight();
 
+function checkVideo() {
+    var h = S.nativeLoad(dir + "video.bin", 128);
+    if (h < 1) throw Error("load video");
+    function test(op) { return S.nativeScreen(h, 0, op, 0, 0, 0, W, H); }
+    try {
+        var caps = test(0);
+        if (!caps || caps === 4294967295) { log("VID1 indisponivel"); return; }
+        log("VID1 caps " + caps);
+        for (var op = 1; op <= 2; op *= 2) {
+            if (!(caps & op)) continue;
+            var cycles = test(op);
+            log("VID1 op " + op + " ciclos " + cycles);
+            if (cycles <= 3) throw Error("video " + op + " codigo " + cycles);
+        }
+    } finally {
+        S.nativeFree(h);
+    }
+}
+
 function bench(core, rom, width, kb, mode) {
     var label = core + mode, n = 180;
     var h = S.nativeLoad(dir + label + ".bin", kb);
@@ -59,6 +78,7 @@ try {
     if (W !== 1024 || H !== 600) throw Error("esperado 1024x600");
     if (!S.getInfo().hasNative || typeof S.nativeLoad !== "function") throw Error("CLRN indisponivel");
     log("CLRN " + dir + " " + (compareCore || "otimizados"));
+    checkVideo();
     compare("a2600", "joystick.bin", 800, 1500);
     compare("nes", "nrom.bin", 640, 1700);
     compare("snes", "lorom.bin", 686, 3600);

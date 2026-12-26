@@ -57,6 +57,8 @@
 //  20 MAX_HEIGHT   limita a altura do jogo no video direto (0 = sem limite).
 //                  Mantem a proporcao, a area de toque e a escala do fallback.
 //
+//  21 BATCHES      lotes de video concluidos no outro nucleo (paineis).
+//
 // A APU roda INLINE no frame (o blob nao tem task), em lote (Apu2A03::clockN):
 // o sink grava no buffer de PCM da scratch e o app drena por nativeAudio.
 
@@ -72,6 +74,9 @@
 
 #include "../common/emu_core.h"
 #include "../common/emu_screen.h"
+#ifdef NES_DIRECT_PANELS
+#include "IndexedVideo.h"
+#endif
 #include "NesCore.cpp"
 #include "Nes.cpp"
 
@@ -102,7 +107,18 @@ constexpr uint32_t kPcmCap = 8 * 1024;               // ~5 quadros de PCM
 constexpr uint32_t kFbOff = kPcmOff + kPcmCap;
 constexpr uint32_t kFbCap = nes::SCREEN_W * nes::SCREEN_H * 2;
 constexpr uint32_t kScaledOff = kFbOff + kFbCap;
+#ifdef NES_DIRECT_PANELS
+// Sem carimbos nem framebuffer ampliado. O FRAME simples ainda gera RGB565.
+constexpr uint32_t kScaledCap = 0;
+constexpr uint32_t kStampCap = 0;
+static_assert(nes::IndexedVideo::bytes <= kFbCap, "lotes excedem o framebuffer");
+CelerIO s_io;
+nes::IndexedVideo s_video;
+uint32_t s_batches;
+#else
+constexpr uint32_t kStampCap = 640 * 1024;
 constexpr uint32_t kScaledCap = 480 * 480 * 2;       // maior vidro: 4848 480x480
+#endif
 constexpr uint32_t kStateOff = kScaledOff + kScaledCap;
 constexpr uint32_t kStateCap = 40 * 1024;            // savestate ~6-20KB
 constexpr uint32_t kArenaOff = kStateOff + kStateCap;
@@ -111,9 +127,11 @@ constexpr uint32_t kArenaCap = 64 * 1024;            // cart+mappers (carga)
 // grabs preto/branco usam a area do ESCALADO (so o caminho antigo a usa e
 // a captura acontece antes do jogo rodar).
 constexpr uint32_t kStampOff = kArenaOff + kArenaCap;
-constexpr uint32_t kStampCap = 640 * 1024;           // ~15 carimbos do Anemoia: ~470 KB
 constexpr uint32_t kGrabCap = kScaledCap / 2;        // 240x240 por grab
-constexpr uint32_t kRomOff = kStampOff + kStampCap;  // ~1,3 MB fixos antes da ROM
+constexpr uint32_t kRomOff = kStampOff + kStampCap;
+#ifdef NES_DIRECT_PANELS
+static_assert(kRomOff == 232 * 1024, "atualize fixedKB em bench/main.js");
+#endif
 uint32_t s_romCap = 0;                               // definido no INIT
 
 uint16_t* s_fb;
@@ -178,7 +196,11 @@ bool setDirectScale()
 void screenSink(int y, const uint8_t* src, const uint16_t* pal, int emphasis)
 {
     const uint32_t c0 = ccount();
+#ifdef NES_DIRECT_PANELS
+    s_video.row(y, src, pal, emphasis);
+#else
     s_screen.rowIndexed(y, src, pal, emphasis);
+#endif
     s_sinkCycles += ccount() - c0;
 }
 
@@ -239,6 +261,13 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         if (sc == nullptr) return 0;
         const uint32_t total = (uint32_t)(arg > 0 ? arg : 0) * 1024u;
         if (total <= kRomOff) return 0;
+#ifdef NES_DIRECT_PANELS
+        // O PCM sobrescreve CIO1 apos a primeira inicializacao.
+        if (!s_pcm) {
+            const CelerIO* io = (const CelerIO*)sc;
+            if (io->magic == CELER_IO_V1 && io->size >= sizeof(CelerIO)) s_io = *io;
+        }
+#endif
         s_romCap = total - kRomOff;
         if (s_romCap > nes::MAX_ROM_SIZE) s_romCap = nes::MAX_ROM_SIZE;
         s_rom = sc + kRomOff;
@@ -353,17 +382,28 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         if (render && !s_screen.begin(scr)) return emu::kNoTarget;
         s_pcm_len = 0;
         s_sinkCycles = 0;
+#ifdef NES_DIRECT_PANELS
+        s_batches = 0;
+        if (render) s_video.begin(s_screen, scr->put ? nullptr : &s_io, s_fb);
+#endif
         s_nes->setIndexedSink(&screenSink);
         const uint32_t c0 = ccount();
         s_nes->frame(buttons, render);
         const uint32_t c1 = ccount();
+#ifdef NES_DIRECT_PANELS
+        if (render) s_batches = s_video.finish();
+#endif
         if (render) s_screen.end();
+        else celer_video_rows(scr, 0, 0);
         s_perfEmu = c1 - c0 - s_sinkCycles;
         s_perfScale = s_sinkCycles + (ccount() - c1);
         return 1;
     }
+#ifdef NES_DIRECT_PANELS
+    case 21: return s_batches;
+#endif
     case CORE_GRAB_OFF:
-        return s_screen.grabOff(arg);
+        return kGrabCap ? s_screen.grabOff(arg) : 0;
     case CORE_STAMP_MAKE:
         return s_screen.stampMake(arg & 31, (arg >> 5) & 1023, (arg >> 15) & 1023) ? 1u : 0u;
     case CORE_STAMP_PLACE:

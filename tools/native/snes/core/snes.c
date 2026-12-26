@@ -193,6 +193,25 @@ static void snes_batchPoll(Snes* snes) {
   uint8_t value = ram[addr & 0x1fff];
   if(value != (uint8_t)cpu->a || cpu->z != (value == 0) || cpu->n != (value >= 128)) return;
   uint32_t cost = 5u * s_accTime[page] + s_accTime[dataPage] + 6u;
+  // Sem H-IRQ, a foto em 512 e o refresh em 536 nao alteram WRAM,
+  // flags ou barramento. Deixe o escalonador executa-los e pare antes
+  // do pedido de HDMA (1104). V-IRQ e testado no inicio da linha.
+  // Depois da HDMA, uma linha visivel comum tem 1364 ciclos.
+  // Separe a virada para o escalonador cobrar o refresh da proxima
+  // linha. Nao cruze V-IRQ, fim da area visivel nem uma nova HDMA.
+  if(!snes->hIrqEnabled && snes->hPos > 1104 && snes->vPos < 224 &&
+     !(snes->vIrqEnabled && (snes->vPos == snes->vTimer || snes->vPos + 1 == snes->vTimer))) {
+    int first = 1364 - snes->hPos + 32;
+    uint32_t total = (first + 1104 - 40 - 32) / cost * cost;
+    snes_runCycles(snes, first);
+    snes_runCycles(snes, total - first);
+    return;
+  }
+  if(!snes->hIrqEnabled && snes->nextEv == 512 && snes->hPos > 16 &&
+     !(snes->vIrqEnabled && snes->vPos == snes->vTimer)) {
+    snes_runCycles(snes, (int)((1104 - 40 - snes->hPos) / cost * cost));
+    return;
+  }
   uint32_t n = (snes->nextEv - snes->hPos) / cost * cost;
   snes->hPos += n;
   snes->cycles += n;
@@ -256,17 +275,21 @@ static int snes_stepsToEvent(Snes* snes) {
   return (ev - h) >> 1;
 }
 
-static void snes_runCyclesSlow(Snes* snes, int cycles);
+static __attribute__((noinline)) void snes_runCyclesSlow(Snes* snes, int cycles);
 
-void snes_runCycles(Snes* snes, int cycles) {
+static inline __attribute__((always_inline)) bool snes_tryCycles(Snes* snes, int cycles) {
   // atalho: nenhum passo completo no caminho (ver nextEv)
   uint32_t h = snes->hPos + (uint32_t) cycles;
   if(h <= snes->nextEv) {
     snes->hPos = (uint16_t) h;
     snes->cycles += (uint32_t) cycles;
-    return;
+    return true;
   }
-  snes_runCyclesSlow(snes, cycles);
+  return false;
+}
+
+void snes_runCycles(Snes* snes, int cycles) {
+  if(!snes_tryCycles(snes, cycles)) snes_runCyclesSlow(snes, cycles);
 }
 
 static void snes_runCyclesSlow(Snes* snes, int cycles) {
@@ -305,6 +328,30 @@ void snes_syncCycles(Snes* snes, bool start, int syncCycles) {
   }
 }
 
+#ifdef SNES_FORK
+// Em quadro sem desenho, divida o SPC em lotes de ciclos JA vencidos.
+// So o trabalhador toca na APU e em apuOwed ate o join. O 65816
+// sincroniza antes de cada acesso as portas e antes de creditar de novo.
+static bool s_audioPending;
+static void snes_audioWorker(void* ctx) {
+  Snes* snes = (Snes*)ctx;
+  SNES_PROF_BEGIN();
+  snes->apuOwed -= apu_runCycles(snes->apu, snes->apuOwed);
+  SNES_PROF_END(1);
+}
+static void snes_joinAudio(void) {
+  if(s_audioPending) {
+    SNES_JOIN();
+    s_audioPending = false;
+    s_overlap |= 4;
+  }
+}
+static void ppu_joinPrefix(Ppu* ppu);
+static void snes_videoWorker(void* ctx) {
+  ppu_handleVblank((Ppu*)ctx);
+}
+#endif
+
 static void snes_runCycle(Snes* snes) {
   snes->cycles += 2;
   // check for h/v timer irq's
@@ -336,7 +383,21 @@ static void snes_runCycle(Snes* snes) {
     }
     if(startingVblank) {
       // if we are starting vblank
-      ppu_handleVblank(snes->ppu);
+#ifdef SNES_FORK
+      // Neste intervalo o relogio mestre e as portas da APU ficam
+      // imoveis. A PPU so toca no video. O saldo da ultima instrucao
+      // do SPC volta ao chamador antes de qualquer novo acesso ao bus.
+      snes_joinAudio();
+      ppu_joinPrefix(snes->ppu);
+      if(snes->ppu->snapCount - snes->ppu->snapStart >= 32 && SNES_FORK(snes_videoWorker, snes->ppu)) {
+        snes_catchupApu(snes);
+        SNES_JOIN();
+        s_overlap |= 2;
+      } else
+#endif
+      {
+        ppu_handleVblank(snes->ppu);
+      }
       snes->inVblank = true;
       snes->inNmi = true;
       if(snes->autoJoyRead) {
@@ -353,6 +414,13 @@ static void snes_runCycle(Snes* snes) {
     if(snes->vPos == 0) snes->dma->hdmaInitRequested = true;
   } else if(snes->hPos == 512) {
     // render the line halfway of the screen for better compatibility
+#ifdef SNES_FORK
+    if(!snes->ppu->renderOn && s_videoCopy && !snes->inVblank && snes->vPos % 40 == 0) {
+      snes_joinAudio();
+      snes_apuCredit(snes);
+      if(snes->apuOwed >= 512) s_audioPending = SNES_FORK(snes_audioWorker, snes);
+    }
+#endif
     if(!snes->inVblank && snes->vPos > 0) ppu_runLine(snes->ppu, snes->vPos);
   } else if(snes->hPos == 1104) {
     if(!snes->inVblank) snes->dma->hdmaRunRequested = true;
@@ -397,6 +465,9 @@ static void snes_apuCredit(Snes* snes) {
 }
 
 static void snes_catchupApu(Snes* snes) {
+#ifdef SNES_FORK
+  snes_joinAudio();
+#endif
   SNES_PROF_BEGIN();
   snes_apuCredit(snes);
   int ranCycles = apu_runCycles(snes->apu, snes->apuOwed);
@@ -727,7 +798,7 @@ void snes_cpuIdle(void* mem, bool waiting) {
   snes_runCycles(snes, 6);
 }
 
-uint8_t snes_cpuRead(void* mem, uint32_t adr) {
+static __attribute__((noinline)) uint8_t snes_cpuReadSlow(void* mem, uint32_t adr) {
   Snes* snes = (Snes*) mem;
   uint32_t page = (adr >> 13) & 0x7ff;
   int cycles = s_accTime[page];
@@ -738,6 +809,20 @@ uint8_t snes_cpuRead(void* mem, uint32_t adr) {
   uint8_t val = p != NULL ? p[adr & 0x1fff] : snes_rread(snes, adr);
   snes->openBus = val;
   return val;
+}
+
+// Caminho folha: instrucao em ROM ou leitura da WRAM sem evento no bus.
+// Qualquer pendencia volta ao caminho completo ANTES de avancar o tempo.
+uint8_t snes_cpuRead(void* mem, uint32_t adr) {
+  Snes* s = (Snes*)mem;
+  uint32_t page = (adr >> 13) & 0x7ff;
+  const uint8_t* p = s_rdMap[page];
+  const Dma* d = s->dma;
+  if(p && !d->hdmaInitRequested && !d->hdmaRunRequested && !d->dmaState &&
+     snes_tryCycles(s, s_accTime[page])) {
+    return s->openBus = p[adr & 0x1fff];
+  }
+  return snes_cpuReadSlow(mem, adr);
 }
 
 void snes_cpuWrite(void* mem, uint32_t adr, uint8_t val) {

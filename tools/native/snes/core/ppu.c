@@ -11,6 +11,8 @@
 
 #include <stddef.h>
 // bloco de desenho da Ppu (ver ppu.h): copiado por linha na renderizacao adiada
+// O cabecalho de quatro bytes mantem a copia dos registradores alinhada.
+#define PPU_SNAP_HEADER 4
 #define PPU_SNAP_OFF offsetof(Ppu, objPriority)
 #define PPU_SNAP_BYTES (offsetof(Ppu, hCount) - offsetof(Ppu, objPriority))
 
@@ -79,10 +81,14 @@ static uint16_t ppu_getVramRemap(Ppu* ppu);
 Ppu* ppu_init(Snes* snes) {
   Ppu* ppu = (Ppu*) malloc(sizeof(Ppu));
   ppu->snes = snes;
+  ppu->vram = ppu->vramData;
   ppu->renderOn = true;
   ppu->palDirty = true;
   ppu->deferOn = true;
   ppu->snapCount = 0;
+#ifdef SNES_FORK
+  ppu->snapStart = 0;
+#endif
   ppu->snapBuf = NULL;  // ppu_setSnapBuffer (o blob aponta para a scratch)
   ppu->deferOn = false;
   ppu->outFb = NULL;
@@ -99,7 +105,7 @@ void ppu_free(Ppu* ppu) {
 // fila da renderizacao adiada num buffer do chamador (NULL = desenha na
 // hora); precisa de PPU_SNAP_QUEUE_BYTES
 int ppu_snapQueueBytes(void) {
-  return 240 * (2 + (int) PPU_SNAP_BYTES);
+  return 240 * (PPU_SNAP_HEADER + (int) PPU_SNAP_BYTES);
 }
 
 void ppu_setSnapBuffer(Ppu* ppu, uint8_t* buf) {
@@ -110,7 +116,7 @@ void ppu_setSnapBuffer(Ppu* ppu, uint8_t* buf) {
 }
 
 void ppu_reset(Ppu* ppu) {
-  memset(ppu->vram, 0, sizeof(ppu->vram));
+  memset(ppu->vram, 0, sizeof(ppu->vramData));
   ppu->vramPointer = 0;
   ppu->vramIncrementOnHigh = false;
   ppu->vramIncrement = 1;

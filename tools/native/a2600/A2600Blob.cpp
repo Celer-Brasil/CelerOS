@@ -217,6 +217,7 @@ extern "C" uint32_t core_ctl(void* scratch, int32_t cmd, int32_t arg)
         const uint32_t c1 = ccount();
         s_emu->setVideoOut(s_fb, nullptr, nullptr);
         if (render) s_screen.end();
+        else celer_video_rows(scr, 0, 0);
         s_perfEmu = c1 - c0 - s_sinkCycles;
         s_perfScale = s_sinkCycles + (ccount() - c1);
         s_pcmLen = s_emu->pcmLen();

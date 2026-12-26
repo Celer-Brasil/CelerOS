@@ -24,7 +24,6 @@ struct Apu {
   Snes* snes;
   Spc* spc;
   Dsp* dsp;
-  uint8_t ram[0x10000];
   bool romReadable;
   uint8_t dspAdr;
   uint32_t cycles;
@@ -32,6 +31,7 @@ struct Apu {
   uint8_t outPorts[4];
   Timer timer[3];
   uint32_t timerSync;  // CelerOS: cycles ate onde os timers foram andados (preguicoso)
+  uint8_t ram[0x10000];
 };
 
 Apu* apu_init(Snes* snes);

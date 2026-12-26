@@ -75,6 +75,7 @@ static uint8_t s_win[6][256] SNES_FAST;     // mascara de janela por camada (5 =
 static uint8_t s_lutRB[32] SNES_FAST;       // canal 5 bits -> 5 bits com brilho
 static uint8_t s_lutG[32] SNES_FAST;        // canal 5 bits -> 6 bits com brilho
 static uint8_t s_lutBright = 0xFF;
+static bool s_backValid;
 static uint8_t s_palBright = 0xFF;
 // planar -> chunky: byte de plano -> 8 pixels em nibbles (pixel 0 = esquerda
 // no nibble 0); [1] = espelhado (hflip)
@@ -134,6 +135,7 @@ static void ppu_palEntry(Ppu* ppu, uint8_t idx) {
     return;
   }
   uint16_t c = ppu->cgram[idx];
+  s_backValid = false;
   s_cg15[idx] = c;
   s_sp[idx] = ppu_spread(c);
   s_pal[idx] = ppu_out565(c & 0x1f, (c >> 5) & 0x1f, (c >> 10) & 0x1f);
@@ -414,6 +416,157 @@ static inline void ppu_color(Ppu* ppu, int am, int layer, uint16_t pix, int* r, 
   }
 }
 
+static inline uint16_t ppu_mix565(uint32_t a, uint32_t o, bool sub, bool doHalf) {
+  uint32_t r;
+  if(!sub) {
+    r = a + o;
+    if(doHalf) {
+      r = (r >> 1) & PPU_SP_FIELDS;
+    } else {
+      uint32_t ov = r & PPU_SP_GUARD;
+      r = (r | (ov - (ov >> 5))) & PPU_SP_FIELDS;
+    }
+  } else {
+    r = (a | PPU_SP_GUARD) - o;
+    uint32_t keep = r & PPU_SP_GUARD;
+    r &= (keep - (keep >> 5)) & PPU_SP_FIELDS;
+    if(doHalf) r = (r >> 1) & PPU_SP_FIELDS;
+  }
+  return ppu_out565(r & 0x1f, (r >> 10) & 0x1f, (r >> 20) & 0x1f);
+}
+
+// Modo 1 com BG3 prioritario: BG1 e OBJ na tela principal; BG2 e BG3
+// na secundaria, visivel so onde o fundo participa da soma/subtracao.
+// O indice de cor cabe em 7 bits e o bit 7 guarda a prioridade do tile.
+// Expande quatro nibbles em quatro bytes; o indice zero segue transparente.
+static inline uint32_t ppu_fourPixels(uint32_t n, uint32_t base) {
+  uint32_t v = (n | (n << 8)) & 0x00ff00ffu;
+  v = (v | (v << 4)) & 0x0f0f0f0fu;
+  uint32_t opaque = ((v + 0x7f7f7f7fu) >> 7) & 0x01010101u;
+  return v | (opaque * base);
+}
+
+static const uint8_t* ppu_splitLayer(Ppu* ppu, int layer, int line, uint32_t* dest, bool* visible) {
+  const BgLayer* bg = &ppu->bgLayer[layer];
+  int y = line + bg->vScroll;
+  int col = bg->hScroll >> 3;
+  int map = bg->tilemapAdr + ((y & 248) << 2);
+  if((y & 256) && bg->tilemapHigher) map += bg->tilemapWider ? 2048 : 1024;
+  const bool two = layer == 2;
+  unsigned last = 65536;
+  bool any = false;
+  for(int i = 0; i < 33; i++, col++, dest += 2) {
+    int page = (bg->tilemapWider && (col & 32)) ? 1024 : 0;
+    unsigned tile = ppu->vram[(map + page + (col & 31)) & 0x7fff];
+    if(tile == last) {
+      dest[0] = dest[-2];
+      dest[1] = dest[-1];
+      continue;
+    }
+    last = tile;
+    unsigned row = (y & 7) ^ ((tile & 0x8000) ? 7 : 0);
+    unsigned addr = bg->tileAdr + ((tile & 1023) << (two ? 3 : 4)) + row;
+    unsigned a = ppu->vram[addr & 0x7fff];
+    unsigned b = two ? 0 : ppu->vram[(addr + 8) & 0x7fff];
+    if(!(a | b)) {
+      dest[0] = dest[1] = 0;
+      continue;
+    }
+    any = true;
+    const uint32_t* lut = s_planeLut[(tile >> 14) & 1];
+    uint32_t n = lut[a & 255] | (lut[a >> 8] << 1) | (lut[b & 255] << 2) | (lut[b >> 8] << 3);
+    // Secundaria em ordem de prioridade: BG3 baixo 1..31, BG2
+    // 33..159, BG3 alto 161..191. max() resolve ate a transparencia.
+    unsigned base = (tile & 0x1c00) >> (two ? 8 : 6);
+    if(two) base += (tile & 0x2000) ? 160 : 0;
+    else base += layer && ppu->addSubscreen ? 32 : ((tile & 0x2000) >> 6);
+    dest[0] = ppu_fourPixels(n & 65535, base);
+    dest[1] = ppu_fourPixels(n >> 16, base);
+  }
+  *visible = any;
+  return (const uint8_t*)(dest - 66) + (bg->hScroll & 7);
+}
+
+static bool ppu_splitMode1(Ppu* ppu, int line, bool sprites) {
+  if(ppu->pseudoHires || ppu->clipMode || ppu->preventMathMode ||
+     !ppu->mathEnabled[5]) return false;
+  for(int i = 0; i < 5; i++) {
+    const Layer* l = &ppu->layer[i];
+    bool main = i == 0 || i == 4 || (!ppu->addSubscreen && (i == 1 || i == 2));
+    if(ppu->mathEnabled[i] || l->mainScreenEnabled != main ||
+       l->subScreenEnabled != (i == 1 || i == 2) || l->mainScreenWindowed || l->subScreenWindowed)
+      return false;
+    if(i < 3 && (ppu->bgLayer[i].bigTiles || (ppu->bgLayer[i].mosaicEnabled && ppu->mosaicSize > 1)))
+      return false;
+  }
+  static uint16_t back[192];
+  static bool half, sub;
+  if(!s_backValid || half != ppu->halfColor || sub != ppu->subtractColor) {
+    half = ppu->halfColor;
+    sub = ppu->subtractColor;
+    for(int i = 1; i < 128; i++) back[32 + i] = ppu_mix565(s_sp[0], s_sp[i], sub, half);
+    for(int i = 1; i < 32; i++) back[i] = back[160 + i] = back[32 + i];
+    s_backValid = true;
+  }
+  uint32_t fixed = ppu->fixedColorR | (ppu->fixedColorG << 10) | (ppu->fixedColorB << 20);
+  back[0] = ppu_mix565(s_sp[0], fixed, sub, false);
+  static uint32_t rows[3][66];
+  bool visible[3];
+  const uint8_t* fg = ppu_splitLayer(ppu, 0, line, rows[0], &visible[0]);
+  const uint8_t* bg = ppu_splitLayer(ppu, 1, line, rows[1], &visible[1]);
+  const uint8_t* top = ppu_splitLayer(ppu, 2, line, rows[2], &visible[2]);
+  SNES_PROF_BEGIN();
+  uint16_t* out = s_line;
+  const uint16_t* pal = s_pal;
+  if(!ppu->addSubscreen) {
+    // BG1, BG2, BG3 e OBJ juntos. BG3 alto ganha de tudo, BG3
+    // baixo perde de tudo. Entre BG1 e BG2 o empate vai para BG1.
+    uint16_t backdrop = ppu_mix565(s_sp[0], fixed, sub, half);
+    for(int x = 0; x < 256; x++) {
+      unsigned t = top[x], f = fg[x], b = bg[x];
+      unsigned tile = (!f || (b >> 7) > (f >> 7)) ? b : f;
+      if(t & 128) out[x] = pal[t & 31];
+      else if(sprites && ppu->objPixelBuffer[x] &&
+              (!tile || ppu->objPriorityBuffer[x] >= 2 + (tile >> 7)))
+        out[x] = pal[ppu->objPixelBuffer[x]];
+      else if(tile) out[x] = pal[tile & 127];
+      else out[x] = t ? pal[t] : backdrop;
+    }
+    SNES_PROF_END(3);
+    return true;
+  }
+  // Um plano transparente nunca vence a prioridade. Verificar uma vez
+  // por linha evita ate tres leituras e o desvio por pixel. Se os dois
+  // planos secundarios estiverem vazios, back[0] ainda aplica a cor fixa.
+  if(!visible[0] && (!visible[1] || !visible[2])) {
+    const uint8_t* src = visible[1] ? bg : top;
+    #pragma GCC unroll 8
+    for(int x = 0; x < 256; x++) out[x] = back[src[x]];
+  } else if(!visible[0]) {
+    #pragma GCC unroll 4
+    for(int x = 0; x < 256; x++) out[x] = back[top[x] > bg[x] ? top[x] : bg[x]];
+  } else {
+    #pragma GCC unroll 4
+    for(int x = 0; x < 256; x++) {
+      unsigned f = fg[x];
+      if(f) out[x] = pal[f & 127];
+      else {
+        unsigned t = top[x], b = bg[x];
+        out[x] = back[t > b ? t : b];
+      }
+    }
+  }
+  if(sprites) {
+    for(int x = 0; x < 256; x++) {
+      uint8_t obj = ppu->objPixelBuffer[x];
+      if(obj && (!fg[x] || s_rank[8][4][ppu->objPriorityBuffer[x]] < s_rank[8][0][fg[x] >> 7]))
+        out[x] = pal[obj];
+    }
+  }
+  SNES_PROF_END(3);
+  return true;
+}
+
 static void ppu_emitLine(Ppu* ppu, int line) {
   if(ppu->outFb != NULL && line >= 1 && line <= 239) {
     memcpy(ppu->outFb + (line - 1) * 256, s_line, sizeof(s_line));
@@ -423,16 +576,48 @@ static void ppu_emitLine(Ppu* ppu, int line) {
 
 static void ppu_runLineImpl(Ppu* ppu, int line);
 
+#ifdef SNES_FORK
+// O segundo nucleo desenha o inicio do quadro enquanto o 65816
+// continua. A copia tem seus proprios registradores, CGRAM e
+// OAM. A VRAM e o prefixo da fila ficam imutaveis ate o join.
+static Ppu* s_pending;
+static void ppu_drawBatch(Ppu* ppu, int start, int n);
+static void ppu_worker(void* ctx) {
+  Ppu* copy = (Ppu*)ctx;
+  ppu_drawBatch(copy, 0, copy->snapCount);
+}
+
+static void ppu_joinPrefix(Ppu* ppu) {
+  if(!s_pending) return;
+  SNES_JOIN();
+  ppu->timeOver = s_pending->timeOver;
+  ppu->rangeOver = s_pending->rangeOver;
+  ppu->palDirty = s_pending->palDirty;
+  memcpy(ppu->objPixelBuffer, s_pending->objPixelBuffer, 256);
+  memcpy(ppu->objPriorityBuffer, s_pending->objPriorityBuffer, 256);
+  ppu->snapStart = s_pending->snapCount;
+  s_pending = NULL;
+  s_overlap |= 1;
+}
+#endif
+
 void ppu_runLine(Ppu* ppu, int line) {
   // called for lines 1-224/239
   if(!ppu->renderOn) return;  // quadro pulado: nada da linha e visivel
   if(ppu->deferOn && ppu->snapCount < 240) {
     // so a foto dos registradores; o desenho sai em lote (ppu_flushLines)
-    uint8_t* d = ppu->snapBuf + ppu->snapCount * (2 + PPU_SNAP_BYTES);
+    uint8_t* d = ppu->snapBuf + ppu->snapCount * (PPU_SNAP_HEADER + PPU_SNAP_BYTES);
     d[0] = (uint8_t) line;
     d[1] = ppu->oamAdr;
-    memcpy(d + 2, (uint8_t*) ppu + PPU_SNAP_OFF, PPU_SNAP_BYTES);
+    memcpy(d + PPU_SNAP_HEADER, (uint8_t*) ppu + PPU_SNAP_OFF, PPU_SNAP_BYTES);
     ppu->snapCount++;
+#ifdef SNES_FORK
+    if(s_videoCopy && line <= 112 && ppu->snapCount == 64) {
+      Ppu* copy = (Ppu*)s_videoCopy;
+      memcpy(copy, ppu, offsetof(Ppu, vramData));
+      if(SNES_FORK(ppu_worker, copy)) s_pending = copy;
+    }
+#endif
     return;
   }
   SNES_PROF_BEGIN();
@@ -445,12 +630,7 @@ void ppu_runLine(Ppu* ppu, int line) {
 #endif
 // s_flushWhy (declarado no ppu.c): quem pediu a descarga (bancada)
 
-void ppu_flushLines(Ppu* ppu) {
-  int n = ppu->snapCount;
-  if(n == 0) return;
-  FLUSH_HOOK(n, s_flushWhy);
-  s_flushWhy = 0;
-  ppu->snapCount = 0;
+static void ppu_drawBatch(Ppu* ppu, int start, int n) {
   SNES_PROF_BEGIN();
   // guarda o estado vivo, desenha cada linha com a foto dela e volta; as
   // flags de sprite (time/range over) seguem em ordem, como no desenho na hora
@@ -458,14 +638,14 @@ void ppu_flushLines(Ppu* ppu) {
   uint8_t liveOam = ppu->oamAdr;
   memcpy(live, (uint8_t*) ppu + PPU_SNAP_OFF, PPU_SNAP_BYTES);
   bool tOver = ppu->timeOver, rOver = ppu->rangeOver;
-  for(int i = 0; i < n; i++) {
-    const uint8_t* d = ppu->snapBuf + i * (2 + PPU_SNAP_BYTES);
-    memcpy((uint8_t*) ppu + PPU_SNAP_OFF, d + 2, PPU_SNAP_BYTES);
+  for(int i = start; i < n; i++) {
+    const uint8_t* d = ppu->snapBuf + i * (PPU_SNAP_HEADER + PPU_SNAP_BYTES);
+    memcpy((uint8_t*) ppu + PPU_SNAP_OFF, d + PPU_SNAP_HEADER, PPU_SNAP_BYTES);
     ppu->oamAdr = d[1];
     ppu->timeOver = tOver;
     ppu->rangeOver = rOver;
     // Lotes curtos ou trocas de tamanho/prioridade usam a varredura completa.
-    if(i == 0 && n >= 32) ppu_indexSprites(ppu);
+    if(i == start && n - start >= 32) ppu_indexSprites(ppu);
     ppu_runLineImpl(ppu, d[0]);
     tOver = ppu->timeOver;
     rOver = ppu->rangeOver;
@@ -476,6 +656,21 @@ void ppu_flushLines(Ppu* ppu) {
   ppu->timeOver = tOver;
   ppu->rangeOver = rOver;
   SNES_PROF_END(0);
+}
+
+void ppu_flushLines(Ppu* ppu) {
+  int n = ppu->snapCount;
+  if(n == 0) return;
+  FLUSH_HOOK(n, s_flushWhy);
+  s_flushWhy = 0;
+  int start = 0;
+#ifdef SNES_FORK
+  ppu_joinPrefix(ppu);
+  start = ppu->snapStart;
+  ppu->snapStart = 0;
+#endif
+  ppu->snapCount = 0;
+  if(start < n) ppu_drawBatch(ppu, start, n);
 }
 
 static void ppu_runLineImpl(Ppu* ppu, int line) {
@@ -500,6 +695,22 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
   const bool hires = ppu->pseudoHires || ppu->mode == 5 || ppu->mode == 6;
   bool anyMath = false;
   for(int i = 0; i < 6; i++) anyMath |= ppu->mathEnabled[i];
+  if(ppu->palDirty || s_palBright != ppu->brightness) {
+    for(int i = 0; i < 256; i++) {
+      uint16_t c = ppu->cgram[i];
+      s_cg15[i] = c;
+      s_sp[i] = ppu_spread(c);
+      s_pal[i] = ppu_out565(c & 0x1f, (c >> 5) & 0x1f, (c >> 10) & 0x1f);
+    }
+    s_backValid = false;
+    ppu->palDirty = false;
+    s_palBright = ppu->brightness;
+  }
+
+  if(am == 8 && ppu_splitMode1(ppu, line, hasSprites)) {
+    ppu_emitLine(ppu, line);
+    return;
+  }
   const bool needSub = hires || (anyMath && ppu->addSubscreen);
 
   memset(s_mz, 0xFF, 256);
@@ -590,16 +801,6 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
   if(needColorWin) ppu_buildWindow(ppu, 5);
   const uint8_t* cwin = s_win[5];
   SNES_PROF_BEGIN();
-  if(ppu->palDirty || s_palBright != ppu->brightness) {
-    for(int i = 0; i < 256; i++) {
-      uint16_t c = ppu->cgram[i];
-      s_cg15[i] = c;
-      s_sp[i] = ppu_spread(c);
-      s_pal[i] = ppu_out565(c & 0x1f, (c >> 5) & 0x1f, (c >> 10) & 0x1f);
-    }
-    ppu->palDirty = false;
-    s_palBright = ppu->brightness;
-  }
   // pixel "simples" (sem recorte, sem color math, sem cor direta) sai pelo
   // cache; o resto pela conta completa do original, inline sobre a copia
   // 15 bits da CGRAM (RAM rapida)
@@ -653,22 +854,7 @@ static void ppu_runLineImpl(Ppu* ppu, int line) {
           if(slayP[x] != 5) o = spP[spixP[x] & 0xff];
           else doHalf = false;  // sub = fundo: soma a cor fixa sem metade
         }
-        uint32_t r;
-        if(!sub) {
-          r = a + o;
-          if(doHalf) {
-            r = (r >> 1) & PPU_SP_FIELDS;
-          } else {
-            uint32_t ov = r & PPU_SP_GUARD;
-            r = (r | (ov - (ov >> 5))) & PPU_SP_FIELDS;
-          }
-        } else {
-          r = (a | PPU_SP_GUARD) - o;
-          uint32_t keep = r & PPU_SP_GUARD;
-          r &= (keep - (keep >> 5)) & PPU_SP_FIELDS;
-          if(doHalf) r = (r >> 1) & PPU_SP_FIELDS;
-        }
-        out[x] = ppu_out565(r & 0x1f, (r >> 10) & 0x1f, (r >> 20) & 0x1f);
+        out[x] = ppu_mix565(a, o, sub, doHalf);
       }
     }
     SNES_PROF_END(3);

@@ -96,6 +96,8 @@ public:
             memset(lineBase_, 0, gx_ * 2);
             memset(lineBase_ + gx_ + scaleW_, 0, (tgtW_ - gx_ - scaleW_) * 2);
         }
+        firstRow_ = tgtH_;
+        endRow_ = 0;
         scr_ = scr;
         return true;
     }
@@ -123,6 +125,66 @@ public:
             rowHash_[sy] = hsh;
         }
         composeRow(sy, left, right, [&] { buildScaled(src); });
+    }
+
+    // Linhas de 256 pixels, alinhadas a 4 bytes. O core fornece oito
+    // hashes persistentes por linha. Em vez de guardar o quadro anterior
+    // inteiro, localiza os extremos alterados em blocos de 32 pixels.
+    void row256(int sy, const uint16_t* src, uint32_t* hashes)
+    {
+        if (!scr_ || srcW_ != 256 || sy < 0 || sy >= srcH_) return;
+        using Word [[gnu::may_alias]] = uint32_t;
+        const Word* p = (const Word*)src;
+        uint32_t* prev = hashes + sy * 8;
+        int left = 0, right = 0;
+        for (int i = 0; i < 8; i += 2, p += 32) {
+            // Rotacao antes de multiplicar: no FNV com palavras inteiras,
+            // dois pixels iguais na metade alta podiam cancelar a mudanca.
+            // O S31 intercala duas cadeias independentes de rotacao e produto.
+            uint32_t a = 2166136261u, b = a;
+            for (int j = 0; j < 16; j++) {
+                a += p[j];
+                b += p[j + 16];
+                a = ((a << 13) | (a >> 19)) * 0x9e3779b1u;
+                b = ((b << 13) | (b >> 19)) * 0x9e3779b1u;
+            }
+            if (prev[i] != a) {
+                if (!right) left = i * 32;
+                right = i * 32 + 32;
+                prev[i] = a;
+            }
+            if (prev[i + 1] != b) {
+                if (!right) left = i * 32 + 32;
+                right = i * 32 + 64;
+                prev[i + 1] = b;
+            }
+        }
+        if (force_) { left = 0; right = 256; }
+        composeRow(sy, left, right, [&] {
+            // emit pode ampliar o intervalo para a linha toda ou incluir
+            // o pixel anterior ao alinhar o destino par.
+            if (stampsChanged_ || scr_->put) buildScaled(src);
+            else buildScaled(src, left && (col_[left] & 1) ? left - 1 : left, right);
+        });
+    }
+
+    // Lotes NES: ambas as linhas tem 256 indices alinhados. Localiza o
+    // intervalo alterado sem depender de hash. A enfase troca a paleta.
+    void rowIndexed256(int sy, const uint8_t* src, const uint16_t* pal,
+                       int emphasis, uint8_t* history)
+    {
+        if (!scr_ || srcW_ != 256 || sy < 0 || sy >= srcH_) return;
+        using Word [[gnu::may_alias]] = uint32_t;
+        Word* prev = (Word*)(history + 256 * sy);
+        const Word* cur = (const Word*)src;
+        int left = 0, right = 64;
+        if (!force_ && rowHash_[sy] == (uint32_t)emphasis) {
+            while (left < right && prev[left] == cur[left]) ++left;
+            while (right > left && prev[right - 1] == cur[right - 1]) --right;
+        }
+        rowHash_[sy] = (uint32_t)emphasis;
+        if (left < right) memcpy(prev + left, cur + left, 4 * (right - left));
+        composeRow(sy, 4 * left, 4 * right, [&] { buildIndexed(src, pal); });
     }
 
     // NES: indices de 6 bits, paleta determinada pela enfase da linha.
@@ -160,6 +222,7 @@ public:
             memset(lineBase_, 0, (size_t)tgtW_ * 2);
             emit(y, sig, lineBase_, 0, tgtW_);
         }
+        celer_video_rows(scr_, endRow_ ? firstRow_ : 0, endRow_ ? endRow_ - firstRow_ : 0);
         stampsChanged_ = false;
         force_ = false;
         scr_ = nullptr;
@@ -387,22 +450,67 @@ private:
         }
     }
 
-    void buildScaled(const uint16_t* src)
+    void buildScaled(const uint16_t* src, int first = 0, int end = -1)
     {
         uint16_t* d = lineBase_;
-        int x = 0;
-        while (x < gx_) d[x++] = 0;
+        // begin() ja zerou as duas laterais. Na escala de 2 a 3x
+        // cada pixel ocupa dois ou tres destinos consecutivos.
+        if (scaleW_ >= 2 * srcW_ && scaleW_ <= 3 * srcW_) {
+            if (end < 0) end = srcW_;
+            for (int sx = first; sx < end; sx++) {
+                const int x0 = col_[sx];
+                const uint16_t px = src[sx];
+                d[x0] = d[x0 + 1] = d[col_[sx + 1] - 1] = px;
+            }
+            return;
+        }
+        int x = gx_;
         for (int sx = 0; sx < srcW_; sx++) {
             const int next = col_[sx + 1];
             const uint16_t px = src[sx];
             while (x < next) d[x++] = px;
         }
-        while (x < tgtW_) d[x++] = 0;
+    }
+
+    // Na Guition o centro de 686 px comeca em x=169. O recorte de
+    // emit() arredonda para 168, alinhado a 16 bytes como os dois buffers.
+    static void copyPixels(uint16_t* dst, const uint16_t* src, int count)
+    {
+#if defined(EMU_VECTOR_COPY) && defined(__riscv_xespv)
+        // PIE so existe no nucleo 1. Uma instrucao PIE no nucleo 0
+        // migra a tarefa para o 1, serializando emulacao e desenho.
+        unsigned core;
+        asm volatile("csrr %0, mhartid" : "=r"(core));
+        if (core == 1 && count >= 32 && !(((uintptr_t)dst | (uintptr_t)src) & 15)) {
+            register uint16_t* d asm("a0") = dst;
+            register const uint16_t* s asm("a1") = src;
+            int n = count / 32;
+            asm volatile(
+                "1:\n"
+                "esp.vld.128.ip q0, %1, 16\n"
+                "esp.vld.128.ip q1, %1, 16\n"
+                "esp.vld.128.ip q2, %1, 16\n"
+                "esp.vld.128.ip q3, %1, 16\n"
+                "esp.vst.128.ip q0, %0, 16\n"
+                "esp.vst.128.ip q1, %0, 16\n"
+                "esp.vst.128.ip q2, %0, 16\n"
+                "esp.vst.128.ip q3, %0, 16\n"
+                "addi %2, %2, -1\n"
+                "bnez %2, 1b\n"
+                : "+&r"(d), "+&r"(s), "+&r"(n) : : "memory");
+            dst = d;
+            src = s;
+            count &= 31;
+        }
+#endif
+        if (count) memcpy(dst, src, (size_t)count * 2);
     }
 
     // linha y pronta (base) + carimbos -> alvo
     void emit(int y, uint32_t sig, const uint16_t* base, int left, int right)
     {
+        if (y < firstRow_) firstRow_ = y;
+        if (y >= endRow_) endRow_ = y + 1;
         // GDMA recebe a linha inteira. Na copia parcial inclui as faixas
         // apenas ao trocar de alvo, mudar o carimbo ou invalidar o painel.
         const NativeScreen* scr = scr_;
@@ -411,7 +519,7 @@ private:
         rowSig_[y] = sig;
         const uint16_t* out = base;
         if (sig != 0) {
-            memcpy(lineMix_ + left, base + left, (size_t)(right - left) * 2);
+            copyPixels(lineMix_ + left, base + left, right - left);
             for (int k = 0; k < kMaxSlots; k++) {
                 const Slot& sl = slots_[k];
                 if (sl.id < 0) continue;
@@ -431,8 +539,7 @@ private:
         }
         if (scr->put != nullptr) scr->put(scr->putCtx, y, out);
         else {
-            memcpy(scr->px + (size_t)y * scr->stride + left, out + left,
-                   (size_t)(right - left) * 2);
+            copyPixels(scr->px + (size_t)y * scr->stride + left, out + left, right - left);
         }
     }
 
@@ -446,6 +553,7 @@ private:
     // (.clrn_fast e NOBITS, zerada pelo loader). Os valores reais saem do
     // init(), chamado no INIT antes de qualquer uso.
     int tgtW_ = 0, tgtH_ = 0, gx_ = 0, gy_ = 0;
+    int firstRow_ = 0, endRow_ = 0;
     int lastTarget_ = 0;
     bool force_ = false, stampsChanged_ = false;
     const NativeScreen* scr_ = nullptr;

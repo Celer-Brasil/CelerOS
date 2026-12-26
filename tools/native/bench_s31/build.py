@@ -49,11 +49,14 @@ def build(out, compare):
         folder = NATIVE / core
         args = cmd + ["--src", folder / src, "--include", NATIVE / "common",
                       "--include", folder, "--include", folder / "core"]
-        for label, flags in [("ref", ["--baseline"]), ("new", [])]:
+        if core == "snes":
+            args.append("--io")  # forkFrame/joinFrame quando o firmware oferecer
+        for label, flags in [("ref", ["--baseline"]), ("new", ["--video"])]:
             # Os seis blobs juntos ultrapassam os 512 KiB por app no IDF 6.2.
             if label == "ref" and not compare:
                 continue
             subprocess.run(args + flags + ["--out", out / (core + label + ".bin")], check=True)
+    subprocess.run(cmd + ["--video", "--src", HERE / "video.c", "--out", out / "video.bin"], check=True)
     script = (HERE / "main.js").read_text()
     (out / "main.js").write_text("var compareCore = " + json.dumps(compare) + ";\n" + script)
     meta = dict(name="RV31Test", packageName="celeros.rv31test", main="main.js",

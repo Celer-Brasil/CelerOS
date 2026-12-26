@@ -39,7 +39,7 @@ typedef struct WindowLayer {
 struct Ppu {
   Snes* snes;
   // vram access
-  uint16_t vram[0x8000];
+  uint16_t* vram;
   uint16_t vramPointer;
   bool vramIncrementOnHigh;
   uint16_t vramIncrement;
@@ -139,10 +139,14 @@ struct Ppu {
   // durante o lote (no ESP32-S3 a leitura espalhada da VRAM na PSRAM custa
   // ~160 ciclos por falta de cache, e a CPU emulada entre linhas expulsa tudo).
   bool deferOn;
-  uint8_t* snapBuf;      // fila: [linha, oamAdr, bloco] x ate 240
+  uint8_t* snapBuf;      // fila: [linha, oamAdr, 2 bytes de alinhamento, bloco] x ate 240
   int snapCount;
+#ifdef SNES_FORK
+  int snapStart;
+#endif
   uint8_t objPixelBuffer[256]; // line buffers
   uint8_t objPriorityBuffer[256];
+  uint16_t vramData[0x8000]; // compartilhada somente para leitura ate o flush
 };
 
 Ppu* ppu_init(Snes* snes);

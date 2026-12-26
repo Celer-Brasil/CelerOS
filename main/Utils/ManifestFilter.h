@@ -8,6 +8,8 @@
  * a cada volta de app, e na CYD com o heap fragmentado o new abortava.
  */
 #include <stddef.h>
+#include <stdio.h>
+#include <string>
 #include <string.h>
 
 namespace celer {
@@ -59,5 +61,37 @@ private:
     bool inString_ = false, escape_ = false, hit_ = false;
     bool key_ = false, armed_ = false, skipping_ = false;
 };
+
+/// Le o manifesto filtrado. O chamador mantem a posse do arquivo.
+/// Os app.json de fabrica cabem em 1 KiB depois do filtro, mesmo com
+/// historicos longos. Se faltar bloco ou o resultado for maior, a primeira
+/// passada ainda serve para medir e a segunda aloca so o tamanho exato.
+template <class CanAlloc>
+std::string readFilteredManifest(FILE* f, CanAlloc canAlloc) {
+    constexpr size_t kFast = 1024;
+    constexpr size_t kLimit = 64 * 1024;
+    std::string out;
+    if (canAlloc(kFast + 1)) out.resize(kFast);
+    for (int pass = 0; ; ++pass) {
+        ManifestFilter filter;
+        char chunk[256];
+        size_t n, at = 0;
+        while ((n = fread(chunk, 1, sizeof(chunk), f)) != 0) {
+            filter.feed(chunk, n, [&](char c) {
+                if (at < out.size()) out[at] = c;
+                ++at;
+            });
+            if (at > kLimit) return {};
+        }
+        if (ferror(f) || (pass && at != out.size())) return {};
+        if (at <= out.size()) {
+            out.resize(at);
+            return out;
+        }
+        std::string().swap(out);  // libera antes da sonda, sem dois blocos vivos
+        if (fseek(f, 0, SEEK_SET) != 0 || !canAlloc(at + 1)) return {};
+        out.resize(at);
+    }
+}
 
 }  // namespace celer

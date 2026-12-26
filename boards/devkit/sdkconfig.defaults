@@ -9,6 +9,8 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4MB.csv"
+# Leitura de /local pelo cache da flash, sem transacao SPI por bloco.
+CONFIG_LITTLEFS_MMAP_PARTITION=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # Sem vidro, mas o logcat do celerctl segue completo (nao passa por ESP_LOG).

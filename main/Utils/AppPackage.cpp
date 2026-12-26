@@ -288,6 +288,11 @@ void writeJournal(const std::string& stage, const std::string& base, const char*
 
 }  // namespace
 
+void tryModuleGc(void (*collect)()) {
+    std::unique_lock<std::mutex> lock(s_installMux, std::try_to_lock);
+    if (lock.owns_lock()) collect();
+}
+
 Recovery recover(const char* appsDir, bool lastBootUnstable) {
     if (appsDir == nullptr) return Recovery{};
     std::lock_guard<std::mutex> lock(s_installMux);

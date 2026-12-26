@@ -31,6 +31,7 @@
 #include "../../main/Hardware/MusicEngine.h"
 #include "../../main/Display/DirtyRects.h"
 #include "../../main/Utils/JsonMap.h"
+#include "../../main/Utils/ModuleRefs.h"
 #include "../../main/FileSystem/FileReplace.h"
 #include "../../main/Bluetooth/LinkState.h"
 #include "../../main/Bluetooth/LinkWrite.h"
@@ -130,6 +131,14 @@ static void testPermissions() {
     CHECK((parsePermissions("{\"permissions\":[\"fs\",\"netfs\"]}") & (PERM_NET | PERM_GPIO | PERM_SYSTEM)) == 0);
     // "camera" e perm valida desde a API 35 (Camera.* na esp32-cam)
     CHECK(parsePermissions("{\"permissions\":[\"camera\"]}") == PERM_CAMERA);
+    CHECK(matchesConsent("app", PERM_NET, "app", PERM_FS | PERM_NET, PERM_FS));
+    CHECK(!matchesConsent("app", PERM_NET, "app", PERM_FS | PERM_NET, 0));
+    CHECK(!matchesConsent("app", PERM_NET, "novo", PERM_NET, 0));
+    CHECK(!matchesConsent("app", PERM_NET, "app", PERM_NET | PERM_INPUT, 0));
+    CHECK(parsePermissions(R"({"meta":{"permissions":["gpio"]},"permissions":["net"]})") == PERM_NET);
+    CHECK(parsePermissions(R"({"permissions":null,"other":["usb"]})") == PERM_LEGACY);
+    CHECK(parsePermissions(R"({"permissions":["x]y","fs"]})") == PERM_FS);
+    CHECK(parsePermissions(R"({"permissions":[["gpio"],{"x":"usb"},"input"]})") == PERM_INPUT);
     CHECK(parsePermissions("{\"permissions\":[\"webcam\"]}") == 0);  // desconhecida segue nao concedendo
 }
 
@@ -172,6 +181,13 @@ static void testAppManifest() {
     CHECK(m.apiInvalid);
     m = parseAppManifest("{\"api\":1e3}");
     CHECK(m.apiInvalid);
+
+    CHECK(parseAppManifest(R"({"api":12x})").apiInvalid);
+    CHECK(parseAppManifest(R"({"api":01})").apiInvalid);
+    CHECK(!parseAppManifest(R"({"system":truex})").isSystem);
+    CHECK(parseAppManifest(R"({"packageName":"."})").id.empty());
+    CHECK(parseAppManifest(R"({"requires":["x]","psram"]})").requiresPsram);
+    CHECK(!parseAppManifest(R"({"requires":[{"name":"psram"}]})").requiresPsram);
 
     // main: flat, .js, sem caminho/..
     m = parseAppManifest("{\"main\":\"app.js\"}");
@@ -1781,6 +1797,8 @@ static void testJsonMap() {
     CHECK(n == 2 && p[1].key == "b" && p[1].value == "2");
     n = celer::parseJsonStringMap("{\n  \"a\": 3,\n  \"b\": {\"x\": 1},\n  \"c\": \"ok\"\n}", p, 8);
     CHECK(n == 1 && p[0].key == "c" && p[0].value == "ok");   // nao-strings pulados
+    n = celer::parseJsonStringMap(R"({"meta":{"x":"}"},"b":"2"})", p, 8);
+    CHECK(n == 1 && p[0].key == "b" && p[0].value == "2");
     CHECK(celer::parseJsonStringMap("{}", p, 8) == 0);
     CHECK(celer::parseJsonStringMap("", p, 8) == 0);
     CHECK(celer::parseJsonStringMap("{\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}", p, 2) == 2);   // teto
@@ -3542,6 +3560,58 @@ static void writeTextSt(const std::string& path, const char* text) {
     fclose(f);
 }
 
+static void testModuleRefs() {
+    namespace fs = std::filesystem;
+    celer::ModuleRefs refs;
+    CHECK(refs.add(" \n {} \r"));
+    CHECK(refs.add(R"({"engine":"1.0", "ui" : "2"})"));
+    CHECK(refs.needed("engine", "1.0") && !refs.needed("engine", "1"));
+    CHECK(refs.needed("ui", "2") && !refs.needed("ui2", "2"));
+    for (const char* bad : {"", "{", R"({"a":"1")", R"({"a":"1",})", R"({"a":"1","b":)",
+                            R"({"a":"1"}x)", R"({"a":true})", R"({"a":[]})", R"({"a":"\"b"})"}) {
+        CHECK(!refs.add(bad));
+    }
+    CHECK(!refs.add(std::string("{}\0", 3)));
+    std::string many = "{";
+    for (int i = 0; i < 32; ++i) {
+        if (i) many += ",";
+        many += "\"mod" + std::to_string(i) + "\":\"1\"";
+    }
+    CHECK(refs.add(many + "}") && refs.needed("mod31", "1"));
+    CHECK(!refs.add(many + ",\"extra\":\"1\"}"));
+    celer::ModuleRefs full;
+    for (int i = 0; i < 128; ++i) {
+        CHECK(full.add("{\"lib\":\"" + std::to_string(i) + "\"}"));
+    }
+    CHECK(full.add(R"({"lib":"0"})"));
+    CHECK(!full.add(R"({"lib":"128"})"));
+
+    char temp[] = "/tmp/celeros_refs_XXXXXX";
+    const char* root = mkdtemp(temp);
+    CHECK(root != nullptr);
+    if (!root) return;
+    const std::string apps = std::string(root) + "/apps";
+    CHECK(refs.collect(apps.c_str(), slurpZip));  // cartao novo
+    fs::create_directories(apps + "/A");
+    const std::string deps = apps + "/A/deps.json";
+    writeTextSt(deps, R"({"shared":"3.1"})");
+    CHECK(refs.collect(apps.c_str(), slurpZip) && refs.needed("shared", "3.1"));
+    CHECK(!refs.collect(deps.c_str(), slurpZip));  // opendir falhou
+    CHECK(!refs.collect(apps.c_str(), [](const char*) { return std::string(); }));
+    writeTextSt(deps, R"({"shared":"3.1","other":)");
+    CHECK(!refs.collect(apps.c_str(), slurpZip));
+    fs::remove(deps);
+    fs::create_directories(apps + "/.install/A.old");
+    CHECK(!refs.collect(apps.c_str(), slurpZip));
+    fs::remove_all(apps + "/.install");
+    for (int i = 1; i < 50; ++i) fs::create_directory(apps + "/" + std::to_string(i));
+    CHECK(refs.collect(apps.c_str(), slurpZip));
+    fs::create_directory(apps + "/extra");
+    writeTextSt(apps + "/extra/deps.json", R"({"extra":"7"})");
+    CHECK(!refs.collect(apps.c_str(), slurpZip));
+    fs::remove_all(root);
+}
+
 static void testFileReplace() {
     using namespace celer::file_replace;
     namespace fs = std::filesystem;
@@ -4682,7 +4752,40 @@ static void testManifestFilter() {
         for (size_t step = 1; step <= strlen(c.in) + 1; step++) CHECK(semChangelog(c.in, step) == c.out);
 }
 
+static void testManifestReader() {
+    // Sonda controlada: a segunda alocacao indica que precisou reler.
+    auto read = [](const std::string& in, size_t available, int probes) {
+        FILE* f = tmpfile();
+        CHECK(f != nullptr);
+        if (!f) return std::string{};
+        CHECK(fwrite(in.data(), 1, in.size(), f) == in.size());
+        rewind(f);
+        int calls = 0;
+        auto text = celer::readFilteredManifest(f, [&](size_t n) {
+            ++calls;
+            return n <= available;
+        });
+        CHECK(calls == probes);
+        fclose(f);
+        return text;
+    };
+    const std::string longLog = "{\"changelog\":\"" + std::string(70000, 'x') +
+                                "\\\"fim\",\"permissions\":[\"fs\"]}";
+    const std::string expected = R"({"changelog":"","permissions":["fs"]})";
+    CHECK(read(longLog, 1025, 1) == expected);
+    CHECK(read(longLog, expected.size() + 1, 2) == expected);
+    CHECK(read(longLog, expected.size(), 2).empty());
+    for (size_t n : {1023, 1024, 1025, 65536, 65537}) {
+        const std::string doc = "{\"x\":\"" + std::string(n - 8, 'y') + "\"}";
+        CHECK(doc.size() == n);
+        CHECK(read(doc, 100000, n > 1024 && n <= 65536 ? 2 : 1) ==
+              (n > 65536 ? std::string{} : doc));
+    }
+    CHECK(read("", 0, 1).empty());
+}
+
 int main() {
+    testManifestReader();
     testManifestFilter();
     testServoAlloc();
     testI2cRecover();
@@ -4741,6 +4844,7 @@ int main() {
     testShScript();
     testAppZip();
     testAppZipAdversarial();
+    testModuleRefs();
     testFileReplace();
     testAppPackage();
     testAppPackageRecover();

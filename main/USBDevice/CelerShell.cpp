@@ -23,7 +23,6 @@ int cmdKeyring(int, char**, CelerShell::PrintFn, void*);
 #include "WebManager/WebManager.h"
 #include "CommonErrorCodes.h"
 #include "Utils/AppGrants.h"
-#include "Utils/AppPerms.h"
 #include "Utils/AppPackage.h"
 #include "Kernel/AppServices.h"
 #include "Utils/ShellLogic.h"
@@ -1066,29 +1065,25 @@ int cmdSvc(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
 // (bancada 2026-10-09: Supernova editado em /local rodava a copia velha).
 int cmdApps(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     (void) argc; (void) argv;
-    int n = LauncherUI::appEntryCount();
-    if (n <= 0) {
-        // boot recente (ou lista zerada): o rescan roda no onTick do
-        // launcher — espera curta, padrao do cmdGrant
+    LauncherUI::AppInfo app;
+    if (!LauncherUI::copyEntry(app, 0)) {
         LauncherUI::requestRescan();
-        for (int t = 0; t < 20 && LauncherUI::appEntryCount() <= 0; t++) {
+        for (int t = 0; t < 20; ++t) {
             vTaskDelay(pdMS_TO_TICKS(150));
+            if (LauncherUI::copyEntry(app, 0)) break;
         }
-        n = LauncherUI::appEntryCount();
     }
-    if (n <= 0) {
+    if (app.path.empty()) {
         print(ctx, "nenhum app na lista do launcher (rescan pendente?)\r\n");
         return 1;
     }
-    for (int i = 0; i < n; i++) {
-        const std::string& p = LauncherUI::appEntryPath(i);
-        const std::string& pkg = LauncherUI::appEntryPkg(i);
-        const char* mount = p.compare(0, 4, "/sd/") == 0 ? "sd" : "local";
-        print(ctx, "%-6s %-18s %-24s %s%s\r\n", mount,
-              LauncherUI::appEntryName(i).c_str(),
-              pkg.empty() ? "-" : pkg.c_str(), p.c_str(),
-              LauncherUI::appEntryIsSystem(i) ? " [sistema]" : "");
-    }
+    int i = 0;
+    do {
+        const char* mount = app.path.compare(0, 4, "/sd/") == 0 ? "sd" : "local";
+        print(ctx, "%-6s %-18s %-24s %s%s\r\n", mount, app.name.c_str(),
+              app.pkg.empty() ? "-" : app.pkg.c_str(), app.path.c_str(),
+              app.isSystem ? " [sistema]" : "");
+    } while (LauncherUI::copyEntry(app, ++i));
     return 0;
 }
 
@@ -1226,11 +1221,10 @@ int cmdCrash(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
 // acha a entrada na lista do launcher esperando o rescan pedido antes
 // (lista nova leva ate ~3 s pra ficar pronta; com app aberto o onTick do
 // launcher nao roda e a resposta vem da lista atual — o cmdGrant espera igual)
-static int waitEntry(const std::string& target) {
+static bool waitEntry(const std::string& target, LauncherUI::AppInfo& app) {
     for (int t = 0;; t++) {
-        int idx = LauncherUI::findEntry(target);
-        if (idx >= 0) return idx;
-        if (t >= 20) return -1;
+        if (LauncherUI::copyEntry(app, -1, &target)) return true;
+        if (t >= 20) return false;
         vTaskDelay(pdMS_TO_TICKS(150));
     }
 }
@@ -1252,8 +1246,8 @@ int cmdRun(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     // calado ("abrindo X" que nunca abria — bancada 2026-10-08) e a resposta
     // agora diz DE ONDE o app abre (o dedup do launcher faz a copia local
     // vencer a do cartao; sem isso o dev edita /sd, da run e "nada muda").
-    const int idx = waitEntry(target);
-    if (idx < 0) {
+    LauncherUI::AppInfo app;
+    if (!waitEntry(target, app)) {
         print(ctx, "run: '%s' nao esta na lista do launcher (veja 'apps'); nada aberto\r\n",
               target.c_str());
         return 1;
@@ -1271,13 +1265,13 @@ int cmdRun(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     // aberto: no launcher ocioso o app pedido abre em < 2 s e uma saida
     // pedida "por garantia" o fecharia logo ao nascer.
     if (LauncherUI::appRunning()) LauncherUI::requestAppExit();
-    const std::string& path = LauncherUI::appEntryPath(idx);
-    print(ctx, "abrindo %s -> %s (%s)\r\n", LauncherUI::appEntryName(idx).c_str(),
+    const std::string& path = app.path;
+    print(ctx, "abrindo %s -> %s (%s)\r\n", app.name.c_str(),
           path.c_str(), path.compare(0, 4, "/sd/") == 0 ? "sd" : "local");
     // Sem consentimento o launcher abre o dialogo "Permitir?" na tela — num
     // relogio de tela apagada (ou no cao, sem toque) ninguem responde e o
     // idle-home volta para a casa: o run "sumia" sem aviso (bancada 2026-10-08)
-    const uint32_t missing = LauncherUI::appEntryMissingPerms(idx);
+    const uint32_t missing = app.missing;
     if (missing != 0) {
         print(ctx, "aviso: falta consentimento (%s) — vai pedir na tela; sem toque: grant %s\r\n",
               AppGrants::describe(missing).c_str(), target.c_str());
@@ -1300,7 +1294,7 @@ int cmdExit(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
 // Consentimento pelo console — o caminho headless: o dialogo de permissoes
 // do launcher e touch (Permitir/Cancelar), que o cao robotico (so pad
 // capacitivo) e o devkit sem vidro nao conseguem responder. Concede
-// EXATAMENTE o que o app declara no app.json (mesma mascara do grantEntry
+// EXATAMENTE o que o app declara no app.json (mesma mascara do grantDeclared
 // do launcher), entao o `run` seguinte nao pergunta nada.
 int cmdGrant(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     if (argc < 2) {
@@ -1312,38 +1306,27 @@ int cmdGrant(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     LauncherUI::requestRescan();  // app recem-instalado entra na lista
     // O rescan roda no onTick do launcher: com um app aberto (o cao vive no
     // Dog Face) a lista demora — da um tempo antes de desistir dela
-    int idx = -1;
-    for (int t = 0; t < 20 && idx < 0; t++) {
-        idx = LauncherUI::findEntry(target);
-        if (idx < 0) vTaskDelay(pdMS_TO_TICKS(150));
-    }
-    if (idx >= 0) {
-        LauncherUI::grantEntry(idx);
+    LauncherUI::AppInfo app;
+    if (waitEntry(target, app)) {
+        if (!LauncherUI::grantDeclared(app)) {
+            print(ctx, "falha ao conceder permissoes a %s\r\n", app.name.c_str());
+            return 1;
+        }
         print(ctx, "permissoes concedidas a %s (as declaradas no app.json)\r\n",
-              LauncherUI::appEntryName(idx).c_str());
+              app.name.c_str());
         return 0;
     }
-    // Fallback pelo FS (forma "pasta"): grant direto com o mesmo par
-    // (pacote, caminho) que o scan do launcher usa — a lista pode estar
-    // parada atras de um app aberto, o arquivo ja esta no lugar
+    // App novo enquanto o launcher esta parado atras de outro app.
     for (const char* base : {"/local/apps/", "/sd/apps/"}) {
-        std::string dir = std::string(base) + target;
-        std::string json = FileSystem::readManifest((dir + "/app.json").c_str());
-        if (json.empty()) continue;
-        size_t k = json.find("\"packageName\"");
-        // O ':' tem que ser procurado DEPOIS da chave: npos+1 dava 0 e o q1
-        // caia na primeira aspas do app.json — grant saia para o pacote lixo
-        size_t colon = k == std::string::npos ? std::string::npos : json.find(':', k);
-        size_t q1 = colon == std::string::npos ? colon : json.find('"', colon + 1);
-        size_t q2 = q1 == std::string::npos ? q1 : json.find('"', q1 + 1);
-        if (q1 == std::string::npos || q2 == std::string::npos) continue;
-        std::string pkg = json.substr(q1 + 1, q2 - q1 - 1);
-        uint32_t mask = celer::parsePermissions(json) &
-                        (celer::PERM_FS | celer::PERM_NET | celer::PERM_GPIO |
-                         celer::PERM_SYSTEM | celer::PERM_MIC | celer::PERM_CAMERA |
-                         celer::PERM_USB | celer::PERM_INPUT);
-        AppGrants::grant(pkg, dir, mask);
-        print(ctx, "permissoes concedidas a %s (%s)\r\n", pkg.c_str(), dir.c_str());
+        if (target.empty() || target == "." || target == ".." ||
+            target.find_first_of("/\\") != std::string::npos) break;
+        app.path = std::string(base) + target;
+        if (!FileSystem::isDirectory(app.path.c_str())) continue;
+        if (!LauncherUI::grantDeclared(app)) {
+            print(ctx, "falha ao conceder permissoes a %s\r\n", app.path.c_str());
+            return 1;
+        }
+        print(ctx, "permissoes concedidas a %s\r\n", app.path.c_str());
         return 0;
     }
     print(ctx, "app nao encontrado: %s\r\n", target.c_str());

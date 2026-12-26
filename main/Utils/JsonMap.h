@@ -52,7 +52,15 @@ inline int parseJsonStringMap(const std::string& json, JsonStringPair* out, int 
         int depth = 0;
         while (i < n) {
             const char c = json[i];
-            if (c == '{' || c == '[') depth++;
+            if (c == '"') {
+                // Separadores dentro do texto nao terminam o valor aninhado.
+                ++i;
+                while (i < n && json[i] != '"') {
+                    if (json[i] == '\\' && i + 1 < n) ++i;
+                    ++i;
+                }
+                if (i == n) return;
+            } else if (c == '{' || c == '[') depth++;
             else if (c == '}' || c == ']') {
                 if (depth == 0) {
                     // fecha solto sem '['/'{' aberto: ']' e lixo e PRECISA sair

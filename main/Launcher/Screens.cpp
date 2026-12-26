@@ -161,7 +161,6 @@ void LauncherScreen::onResume() {
 void LauncherScreen::onEnter() {
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
-        LauncherUI::needsRescan = false;
     }
     if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
     if (page < 0) page = 0;
@@ -604,7 +603,8 @@ void LauncherScreen::launchEntry(int entry) {
     kui::Button allow;
     allow.label = "Permitir";
     const std::string grantPath = LauncherUI::appEntryPath(entry);
-    allow.onTap = [grantPath] {
+    const std::string grantPkg = LauncherUI::appEntryPkg(entry);
+    allow.onTap = [grantPath, grantPkg, missing] {
         Navigator::closeDialog();
         // Re-resolve pelo caminho: o rescan (celerctl install) com o
         // consentimento aberto desloca os indices e o "Permitir" concedia as
@@ -614,7 +614,13 @@ void LauncherScreen::launchEntry(int entry) {
             Navigator::toast("App nao encontrado", THEME_ERR);
             return;
         }
-        LauncherUI::grantEntry(idx);
+        LauncherUI::AppInfo app;
+        if (!LauncherUI::copyEntry(app, idx) || app.pkg != grantPkg ||
+            !LauncherUI::grantDeclared(app, missing)) {
+            LauncherUI::requestRescan();
+            Navigator::toast("Permissão não salva. Abra o app novamente.", THEME_WARN);
+            return;
+        }
         Navigator::push(AppHostScreen::instance(idx));
     };
     m_dlg.buttons.push_back(allow);
@@ -636,7 +642,6 @@ void LauncherScreen::uninstall(int entry) {
     const std::string name = LauncherUI::appEntryName(entry);
     bool ok = LauncherUI::uninstallEntry(entry);
     LauncherUI::scanLocalApps();  // ja: a grade reflete na hora
-    LauncherUI::needsRescan = false;
     if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
     clampScroll();  // entrada sumida: rolagem/lista em modo lista volta pro fim
     Navigator::toast(ok ? name + " removido" : "Falha ao remover " + name, ok ? THEME_OK : THEME_ERR);
@@ -774,7 +779,6 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     // waitEntry do "run" esperava um scan que nunca vinha
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
-        LauncherUI::needsRescan = false;
         if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
         if (page < 0) page = 0;
         clampScroll();  // apps a menos: rolagem antiga apontava alem do fim
@@ -787,7 +791,6 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     if (LauncherUI::takeLaunchRequest(req)) {
         if (LauncherUI::needsRescan) {
             LauncherUI::scanLocalApps();
-            LauncherUI::needsRescan = false;
         }
         int idx = LauncherUI::findEntry(req);
         if (idx >= 0) {

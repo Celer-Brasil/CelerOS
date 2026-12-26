@@ -91,7 +91,6 @@ void svcLauncherHeadless(bool) {
     if (LauncherUI::appRunning()) return;  // o pedido espera a saida
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
-        LauncherUI::needsRescan = false;
     }
     std::string req;
     if (!LauncherUI::takeLaunchRequest(req)) return;

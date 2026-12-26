@@ -9,7 +9,7 @@
 
 #include <string>
 #include <cstdint>
-#include <cstring>
+#include "AppManifest.h"
 
 namespace celer {
 
@@ -37,43 +37,19 @@ constexpr uint32_t PERM_LEGACY = PERM_ALL & ~(PERM_USB | PERM_INPUT);
 // capability conhecida ("[]") = nenhuma: e o que o autor quis dizer — antes
 // virava PERM_ALL.
 inline uint32_t parsePermissions(const std::string& appJson) {
-    // A chave tem que estar FORA de string e seguida de ':': um app.json com
-    // "description": "...\"permissions\":[\"system\"]..." casava a chave de
-    // DENTRO do texto e ganhava permissoes nunca declaradas
-    size_t key = std::string::npos;
-    const char* kLit = "\"permissions\"";
-    for (size_t p = appJson.find(kLit); p != std::string::npos;
-         p = appJson.find(kLit, p + 1)) {
-        size_t esc = 0;
-        for (size_t q = p; q > 0 && appJson[q - 1] == '\\'; q--) esc++;
-        if (esc & 1) continue;  // escapada: esta dentro de um valor string
-        size_t c = p + strlen(kLit);
-        while (c < appJson.size() &&
-               (appJson[c] == ' ' || appJson[c] == '\t' || appJson[c] == '\n' || appJson[c] == '\r')) {
-            c++;
-        }
-        if (c < appJson.size() && appJson[c] == ':') {
-            key = p;
-            break;
-        }
-    }
-    if (key == std::string::npos) return PERM_LEGACY;
-    size_t open = appJson.find('[', key);
-    size_t close = appJson.find(']', key);
-    if (open == std::string::npos || close == std::string::npos || close < open) {
-        return PERM_LEGACY;
-    }
-    std::string arr = appJson.substr(open, close - open);
-    uint32_t m = 0;
-    if (arr.find("\"fs\"") != std::string::npos) m |= PERM_FS;
-    if (arr.find("\"net\"") != std::string::npos) m |= PERM_NET;
-    if (arr.find("\"gpio\"") != std::string::npos) m |= PERM_GPIO;
-    if (arr.find("\"system\"") != std::string::npos) m |= PERM_SYSTEM;
-    if (arr.find("\"mic\"") != std::string::npos) m |= PERM_MIC;
-    if (arr.find("\"camera\"") != std::string::npos) m |= PERM_CAMERA;
-    if (arr.find("\"usb\"") != std::string::npos) m |= PERM_USB;
-    if (arr.find("\"input\"") != std::string::npos) m |= PERM_INPUT;
-    return m;
+    static constexpr app_manifest_detail::Flag flags[] = {
+        {"fs", PERM_FS}, {"net", PERM_NET}, {"gpio", PERM_GPIO}, {"system", PERM_SYSTEM},
+        {"mic", PERM_MIC}, {"camera", PERM_CAMERA}, {"usb", PERM_USB}, {"input", PERM_INPUT},
+        {nullptr, 0}
+    };
+    return app_manifest_detail::arrayFlags(appJson, "permissions", flags, PERM_LEGACY);
+}
+
+// Um dialogo pendente so autoriza o conjunto mostrado. A revogacao de
+// uma concessao anterior tambem muda o que precisa ser perguntado.
+inline bool matchesConsent(const std::string& shownPkg, uint32_t shown,
+                           const std::string& pkg, uint32_t declared, uint32_t granted) {
+    return shownPkg == pkg && shown == (declared & ~granted);
 }
 
 }  // namespace celer

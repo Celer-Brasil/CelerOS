@@ -1,7 +1,9 @@
 #include "LauncherUI.h"
 #include <algorithm>
 #include <atomic>
-#include <new>
+#include <mutex>
+#include "../Utils/AppPackage.h"
+#include "../Utils/ModuleRefs.h"
 #include "../Utils/AppPerms.h"  // parsePermissions/PERM_* (testavel no host)
 #include "../Utils/AppManifest.h"  // api/main/version do app.json (API 56)
 #include "../Utils/I18n.h"
@@ -28,7 +30,7 @@ CelerDisplay *LauncherUI::tftInstance = nullptr;
 std::vector<LauncherUI::AppEntry> LauncherUI::apps;
 int LauncherUI::appCount = 0;
 static int s_gridCount = 0;
-bool LauncherUI::needsRescan = true;
+std::atomic_bool LauncherUI::needsRescan{true};
 bool LauncherUI::svcDirty = true;  // consumido no init do svchost e apos rescans
 
 
@@ -109,8 +111,10 @@ int LauncherUI::findEntry(const std::string& pathOrName) {
     for (int i = 0; i < appCount; i++) {
         std::string p = apps[i].path;
         while (p.size() > 1 && p.back() == '/') p.pop_back();
-        if (p == want || apps[i].name == want || apps[i].pkg == want) return i;
+        if (p == want) return i;
+        if (!want.empty() && want[0] != '/' && (apps[i].name == want || apps[i].pkg == want)) return i;
     }
+    if (want.empty() || want[0] == '/') return -1;
     // nome da PASTA (o que o celerctl apps run/dev mandam): app cujo nome de
     // exibicao difere da pasta ("Arrasa!" em /local/apps/Arrasa) nao abria.
     // Depois dos casamentos exatos; /local vem antes do /sd na lista
@@ -234,7 +238,13 @@ void LauncherUI::idleHomeTick() {
 #endif
 }
 
+static std::mutex s_appsMux;
+
 void LauncherUI::scanLocalApps() {
+    std::unique_lock<std::mutex> lock(s_appsMux);
+    // Consome antes de listar. Um pedido do shell durante o scan fica
+    // pendente para o proximo tick, mesmo no boot e nas placas sem tela.
+    needsRescan = false;
     appCount = s_gridCount = 0;
     apps.clear();
     svcDirty = true;  // svchost (API 42): quem declara "service" pode ter mudado
@@ -245,8 +255,6 @@ void LauncherUI::scanLocalApps() {
     const char* appDirs[] = { "/local/apps/", "/sd/apps/" };
 
     for (int d = 0; d < 2; d++) {
-        if (!FileSystem::exists(appDirs[d])) continue;
-
         FileEntry entries[50];
         int count = FileSystem::listDirectory(appDirs[d], entries, 50);
         if (count >= 50) {
@@ -258,7 +266,11 @@ void LauncherUI::scanLocalApps() {
 #if CONFIG_CELEROS_UI
             std::string icon;
             if (tftInstance) {
-                tftInstance->fillRect(UI::sx(20), UI::sy(200), (i * UI::sx(200)) / count, UI::sy(10), THEME_ACCENT);
+                // So a faixa nova da barra. Reinicia no SD como no scan local.
+                const int w = UI::sx(200);
+                const int x = i * w / count;
+                const int next = (i + 1) * w / count;
+                tftInstance->fillRect(UI::sx(20) + x, UI::sy(200), next - x, UI::sy(10), THEME_ACCENT);
             }
 #endif
 
@@ -277,9 +289,8 @@ void LauncherUI::scanLocalApps() {
                 if (!kstr::endsWith(appJsonPath, "/")) appJsonPath += "/";
                 appJsonPath += "app.json";
 
-                if (!FileSystem::exists(appJsonPath.c_str())) continue;
-
                 std::string jsonContent = FileSystem::readManifest(appJsonPath.c_str());
+                if (jsonContent.empty()) continue;
 #if CONFIG_CELEROS_APP_SERVICES
                 // So um filtro. A descoberta ainda valida o nome e as permissoes.
                 mayHaveService = jsonContent.find("\"service\"") != std::string::npos;
@@ -291,29 +302,14 @@ void LauncherUI::scanLocalApps() {
                 celer::AppManifest mf = celer::parseAppManifest(jsonContent);
                 appApi = mf.api;
                 appApiInvalid = mf.apiInvalid;
-                appMain = mf.main;
-                appVersion = mf.version;
+                appMain = std::move(mf.main);
+                appVersion = std::move(mf.version);
                 name = FileSystem::parseJsonValue(jsonContent, "name");
                 if (name.length() == 0) continue;
 
-                pkg    = FileSystem::parseJsonValue(jsonContent, "packageName");
-                // packageName vira caminho (/local/data/<pkg>) e identidade
-                // (Storage, concessoes): so [A-Za-z0-9._-], sem "..", ate 64.
-                // Invalido = ignorado (dedup/identidade pelo nome).
-                {
-                    bool okPkg = pkg.size() <= 64 && pkg.find("..") == std::string::npos;
-                    for (char ch : pkg) {
-                        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-                              ch == '.' || ch == '_' || ch == '-')) {
-                            okPkg = false;
-                        }
-                    }
-                    if (!okPkg) {
-                        celer_log_printf("[launcher] packageName invalido ignorado: %s\n", pkg.c_str());
-                        pkg.clear();
-                    }
-                }
-                system = (FileSystem::parseJsonValue(jsonContent, "system") == "true");
+                // Mesma identidade e mesmo booleano validados pelo instalador.
+                pkg = std::move(mf.id);
+                system = mf.isSystem;
                 order  = atoi(FileSystem::parseJsonValue(jsonContent, "order").c_str());
                 if (order <= 0) order = 100;
                 isFolder = true;
@@ -326,8 +322,12 @@ void LauncherUI::scanLocalApps() {
                 // .bin v1/v2 segue como legado)
                 std::string pkgDir = appJsonPath.substr(0, appJsonPath.length() - strlen("app.json"));
                 std::string pkgIcon = pkgDir + "icon.png";
-                if (!FileSystem::exists(pkgIcon.c_str())) pkgIcon = pkgDir + "icon.bin";
-                if (FileSystem::exists(pkgIcon.c_str())) icon = pkgIcon;
+                if (FileSystem::exists(pkgIcon.c_str())) {
+                    icon = std::move(pkgIcon);
+                } else {
+                    pkgIcon = pkgDir + "icon.bin";
+                    if (FileSystem::exists(pkgIcon.c_str())) icon = std::move(pkgIcon);
+                }
 #endif
             } else {
                 std::string fname = entries[i].name;
@@ -338,7 +338,7 @@ void LauncherUI::scanLocalApps() {
 
             // Dedup por packageName (fallback nome). /local e varrido antes
             // de /sd, entao a copia local nao e sombreada pela do cartao.
-            const std::string key = pkg.length() > 0 ? pkg : name;
+            const std::string& key = pkg.length() > 0 ? pkg : name;
             bool duplicate = false;
             for (int j = 0; j < appCount; j++) {
                 const std::string& kOther = apps[j].pkg.length() > 0 ? apps[j].pkg : apps[j].name;
@@ -353,19 +353,19 @@ void LauncherUI::scanLocalApps() {
             Icon::prewarm(icon.c_str());
             e.icon = std::move(icon);
 #endif
-            e.path = entries[i].path;
-            e.name = name;
-            e.pkg = pkg;
+            e.path = std::move(entries[i].path);
+            e.name = std::move(name);
+            e.pkg = std::move(pkg);
             e.perms = appEntryPerms;
             e.order = order;
             e.isFolder = isFolder;
             e.isSystem = system;
             e.topbar = topbar;
             e.mayHaveService = mayHaveService;
-            e.mainFile = appMain;
+            e.mainFile = std::move(appMain);
             e.api = appApi;
             e.apiInvalid = appApiInvalid;
-            e.version = appVersion;
+            e.version = std::move(appVersion);
             apps.push_back(std::move(e));
             appCount++;
         }
@@ -435,7 +435,8 @@ void LauncherUI::scanLocalApps() {
     }
     apps.shrink_to_fit();  // sem folga do crescimento: a lista vive o boot inteiro
 
-    gcSharedModules();
+    lock.unlock();
+    celer::apppkg::tryModuleGc(gcSharedModules);
 }
 
 void LauncherUI::gcSharedModules() {
@@ -446,45 +447,10 @@ void LauncherUI::gcSharedModules() {
     // pior caso: custa menos que um icone do prewarm acima.
     if (!FileSystem::exists("/local/modules")) return;
 
-    std::vector<std::string> refs;  // "nome/versao" referenciados
-    const char* appDirs[] = { "/local/apps/", "/sd/apps/" };
-    for (int d = 0; d < 2; d++) {
-        if (!FileSystem::exists(appDirs[d])) continue;
-        FileEntry entries[50];
-        int count = FileSystem::listDirectory(appDirs[d], entries, 50);
-        for (int i = 0; i < count; i++) {
-            if (!entries[i].isDir) continue;
-            std::string depsJson = entries[i].path;
-            if (!kstr::endsWith(depsJson, "/")) depsJson += "/";
-            depsJson += "deps.json";
-            if (!FileSystem::exists(depsJson.c_str())) continue;
-            std::string json = FileSystem::readTextFile(depsJson.c_str());
-            // mesmo teto do runtime (JsModules, API 44: 32 — o deps.json e o
-            // FECHO transitivo). Ate a API 43 o GC lia so 8 pares e APAGAVA
-            // o resto do fecho de um app instalado. Pares no heap; sem
-            // memoria ou lista cheia (talvez cortada) o GC desiste: na
-            // duvida, nada sai do disco
-            const int kMaxRefs = 32;
-            JsonStringPair* pairs = new (std::nothrow) JsonStringPair[kMaxRefs];
-            if (!pairs) return;
-            int n = FileSystem::parseJsonStringMap(json, pairs, kMaxRefs);
-            if (n >= kMaxRefs) {
-                delete[] pairs;
-                celer_log_printf("[launcher] gc modules: %s com %d+ deps, GC adiado\n",
-                                 depsJson.c_str(), kMaxRefs);
-                return;
-            }
-            for (int p = 0; p < n; p++) {
-                std::string ref = pairs[p].key + "/" + pairs[p].value;
-                bool dup = false;
-                for (const std::string& r : refs) {
-                    if (r == ref) { dup = true; break; }
-                }
-                if (!dup) refs.push_back(std::move(ref));
-            }
-            delete[] pairs;
-        }
-    }
+    celer::ModuleRefs refs;
+    if (!refs.collect("/local/apps", FileSystem::readTextFile) ||
+        (FileSystem::sdMounted() && !refs.collect("/sd/apps", FileSystem::readTextFile)) ||
+        needsRescan) return;
 
     FileEntry names[16];
     int nameCount = FileSystem::listDirectory("/local/modules", names, 16);
@@ -495,17 +461,12 @@ void LauncherUI::gcSharedModules() {
         int left = 0;
         for (int v = 0; v < verCount; v++) {
             if (!versions[v].isDir) continue;
-            std::string ref = names[i].name + "/" + versions[v].name;
-            bool needed = false;
-            for (const std::string& r : refs) {
-                if (r == ref) { needed = true; break; }
-            }
-            if (needed) {
+            if (refs.needed(names[i].name, versions[v].name)) {
                 left++;
                 continue;
             }
             if (FileSystem::removeTree(versions[v].path.c_str()))
-                celer_log_printf("[launcher] gc modules: %s sem referencias\n", ref.c_str());
+                celer_log_printf("[launcher] gc modules: %s sem referencias\n", versions[v].path.c_str());
         }
         if (left == 0 && verCount > 0) FileSystem::rmdir(names[i].path.c_str());
     }
@@ -549,17 +510,39 @@ uint32_t LauncherUI::appEntryMissingPerms(int i) {
     return apps[i].perms & ~granted & kKnownPerms;
 }
 
-void LauncherUI::grantEntry(int i) {
-    if (i < 0 || i >= appCount) return;
-    // Permissoes RELIDAS do app.json: a lista so e reescaneada no tick do
-    // launcher, e com um app aberto (o cao vive na Dog Face) ela guarda a
-    // versao anterior — o `grant` de um app reinstalado concedia as
-    // permissoes velhas e o novo parava no dialogo (sem toque no cao)
-    if (apps[i].isFolder) {
-        const std::string json = FileSystem::readManifest((apps[i].path + "/app.json").c_str());
-        if (!json.empty()) apps[i].perms = celer::parsePermissions(json);
+bool LauncherUI::copyEntry(AppInfo& out, int index, const std::string* target) {
+    std::lock_guard<std::mutex> lock(s_appsMux);
+    if (target) index = findEntry(*target);
+    if (index < 0 || index >= appCount) return false;
+    const AppEntry& e = apps[index];
+    out.path = e.path;
+    out.name = e.name;
+    out.pkg = e.pkg;
+    out.isSystem = e.isSystem;
+    out.isFolder = e.isFolder;
+    out.missing = target ? appEntryMissingPerms(index) : 0;
+    return true;
+}
+
+bool LauncherUI::grantDeclared(const AppInfo& app, uint32_t shown) {
+    // O shell pede as declaradas agora. A tela so pode confirmar as que
+    // exibiu, mesmo se a pasta foi reinstalada com o dialogo aberto.
+    std::string pkg = app.pkg;
+    uint32_t declared = kKnownPerms;
+    if (app.isFolder) {
+        const std::string json = FileSystem::readManifest((app.path + "/app.json").c_str());
+        if (json.empty()) return false;
+        pkg = celer::parseAppManifest(json).id;
+        if (!app.name.empty() && pkg != app.pkg) return false;
+        declared &= celer::parsePermissions(json);
     }
-    AppGrants::grant(grantId(apps[i].pkg, apps[i].path), apps[i].path, apps[i].perms & kKnownPerms);
+    const std::string& id = grantId(pkg, app.path);
+    if (shown) {
+        uint32_t granted = 0;
+        AppGrants::lookup(id, app.path, &granted);
+        if (!celer::matchesConsent(app.pkg, shown, pkg, declared, granted)) return false;
+    }
+    return AppGrants::grant(id, app.path, declared);
 }
 
 bool LauncherUI::uninstallEntry(int i) {

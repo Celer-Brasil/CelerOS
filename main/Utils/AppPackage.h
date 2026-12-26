@@ -42,6 +42,10 @@ struct Result {
  *  com rollback em .install/<nome>.old. */
 bool installZip(const char* zipPath, const char* destDir, Result* out);
 
+/// Executa a coleta de modulos sem concorrer com trocas de pacotes.
+/// Se houver uma instalacao em curso, deixa para o proximo scan.
+void tryModuleGc(void (*collect)());
+
 // Resultado da recuperacao de uma instalacao interrompida (queda de energia
 // entre os renames da troca) ou de um update em trial.
 struct Recovery {

@@ -27,6 +27,8 @@ static bool s_failed[11] = {false};  // Icon::COUNT (privado)
 namespace {
 constexpr size_t SRC_PX = (size_t)Icon::SRC * Icon::SRC;
 constexpr size_t DST_PX = (size_t)Icon::SIZE * Icon::SIZE;
+constexpr long CACHE_RGB = DST_PX * 2;
+constexpr long CACHE_RGBA = CACHE_RGB + DST_PX / 2;
 
 // Cache decodificado em flash (so quando SIZE != SRC, i.e. placa sem PSRAM):
 // o decode PNG pede ~44KB transitorios (janela do deflate) — na CYD isso
@@ -302,8 +304,8 @@ uint16_t* Icon::loadCached(const char* cachePath, uint8_t** alphaOut) {
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
     // escrita interrompida (queda de energia) = tamanho errado: re-decodifica
-    const bool hasAlpha = size == (long)(DST_PX * 2 + DST_PX / 2);
-    if (!hasAlpha && size != (long)(DST_PX * 2)) {
+    const bool hasAlpha = size == CACHE_RGBA;
+    if (!hasAlpha && size != CACHE_RGB) {
         fclose(f);
         return nullptr;
     }
@@ -504,6 +506,19 @@ void Icon::releaseAll() {
 
 void Icon::prewarm(const char* name) {
     if (SIZE == SRC || name == nullptr || name[0] == 0) return;
+    // Cache valido: basta conferir o tamanho. Evita abrir a arte e ler
+    // ate 5760 B para depois jogar fora os pixels de cada app no scan.
+    std::string key;
+    if (name[0] == '/') {
+        key = cachePathFor(name);
+    } else {
+        const std::string base = std::string("/local/icons/") + name;
+        key = cachePathFor(base + ".png");
+        if (key.empty()) key = cachePathFor(base + ".bin");
+    }
+    struct stat st;
+    if (!key.empty() && stat(key.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+        (st.st_size == CACHE_RGB || st.st_size == CACHE_RGBA)) return;
     uint8_t* a = nullptr;
     uint16_t* px = load(name, &a);  // cache miss: decodifica e grava em flash
     free(px);

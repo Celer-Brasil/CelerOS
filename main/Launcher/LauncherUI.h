@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #include <string>
 #include <vector>
+#include <atomic>
 #include <cstdint>
 
 class LauncherUI {
@@ -27,10 +28,6 @@ public:
     static bool appRunning();  // um app JS esta em execucao agora
     static int findEntry(const std::string& pathOrName);  // -1 se nao achar
     static void scanLocalApps();
-    // GC de deps compartilhadas (API 30): versoes em /local/modules que
-    // nenhum app referencia no deps.json saem do disco. Roda no fim do
-    // scanLocalApps — boot, install (rescan) e uninstall (que rescaneia).
-    static void gcSharedModules();
     // Abre sozinho apos o boot o app cujo pacote/caminho esta em
     // /local/autostart.txt (ex.: a cara do cao robotico). Sem o arquivo,
     // nada acontece. O launcher continua acessivel pelo voltar do topbar.
@@ -42,7 +39,7 @@ public:
     // Chamar no loop da UI: launcher ocioso por home_idle_s (NVS, padrao
     // 30 s; 0 desliga) volta para a casa. No-op sem profile.homeApp.
     static void idleHomeTick();
-    static bool needsRescan;
+    static std::atomic_bool needsRescan;
     // svchost (API 42): apps mudaram (install/remocao/rescan) — o
     // AppServices::tick redescobre quem declara "service" no proximo giro
     static bool svcDirty;
@@ -65,7 +62,15 @@ public:
     // Consentimento (AppGrants): declaradas que o usuario ainda nao
     // concedeu (0 = pode abrir direto) e a concessao das declaradas
     static uint32_t appEntryMissingPerms(int i);
-    static void grantEntry(int i);
+    // O shell roda em outra task. Uma copia por vez, sem indices ou
+    // referencias ao vetor que o proximo scan vai destruir.
+    struct AppInfo {
+        std::string path, name, pkg;
+        bool isSystem = false, isFolder = true;
+        uint32_t missing = 0;
+    };
+    static bool copyEntry(AppInfo& out, int index, const std::string* target = nullptr);
+    static bool grantDeclared(const AppInfo& app, uint32_t shown = 0);
     // Desinstalacao completa: pasta/arquivo + Storage (NVS) + appData +
     // concessao. true = o app saiu do disco.
     static bool uninstallEntry(int i);
@@ -78,6 +83,7 @@ public:
     static int gridTotalPages();
 
 private:
+    static void gcSharedModules();
     struct AppEntry;  // definido abaixo; gateEntry usa a referencia
     static CelerDisplay *tftInstance;
     static void runApp(CelerDisplay *tft, const std::string& path, bool isFolder, bool topbarFixed,

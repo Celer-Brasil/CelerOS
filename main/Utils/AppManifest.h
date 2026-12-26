@@ -116,6 +116,11 @@ inline bool readString(const std::string& js, size_t pos, std::string& out) {
     return false;
 }
 
+inline bool endOfField(const std::string& js, size_t pos) {
+    while (pos < js.size() && isSpace(js[pos])) pos++;
+    return pos < js.size() && (js[pos] == ',' || js[pos] == '}');
+}
+
 // Inteiro na posicao. Fracao/expoente (`1.5`, `1e3`) e recusado: o campo do
 // manifesto e um nivel de API inteiro, e aceitar 1e3 como 1 esconderia um
 // valor fora do contrato.
@@ -124,12 +129,13 @@ inline bool readInt(const std::string& js, size_t pos, int& out) {
     bool neg = false;
     if (pos < js.size() && js[pos] == '-') { neg = true; pos++; }
     if (pos >= js.size() || js[pos] < '0' || js[pos] > '9') return false;
+    if (js[pos] == '0' && pos + 1 < js.size() && js[pos+1] >= '0' && js[pos+1] <= '9') return false;
     long v = 0;
     while (pos < js.size() && js[pos] >= '0' && js[pos] <= '9') {
         v = v * 10 + (js[pos++] - '0');
         if (v > 9999) return false;
     }
-    if (pos < js.size() && (js[pos] == '.' || js[pos] == 'e' || js[pos] == 'E')) return false;
+    if (!endOfField(js, pos)) return false;
     out = (int)(neg ? -v : v);
     return true;
 }
@@ -137,24 +143,47 @@ inline bool readInt(const std::string& js, size_t pos, int& out) {
 // Booleano JSON literal na posicao (true/false, sem aspas).
 inline bool readBool(const std::string& js, size_t pos, bool& out) {
     while (pos < js.size() && isSpace(js[pos])) pos++;
-    if (js.compare(pos, 4, "true") == 0) { out = true; return true; }
-    if (js.compare(pos, 5, "false") == 0) { out = false; return true; }
+    if (js.compare(pos, 4, "true") == 0 && endOfField(js, pos + 4)) { out = true; return true; }
+    if (js.compare(pos, 5, "false") == 0 && endOfField(js, pos + 5)) { out = false; return true; }
     return false;
 }
 
-inline bool arrayHas(const std::string& js, const char* key, const char* token) {
+struct Flag {
+    const char* name;
+    uint32_t bit;
+};
+
+// So strings diretamente no array de topo contam. Aspas escapadas e
+// colchetes em strings nao mudam o nivel. Sem copiar o array para o heap.
+inline uint32_t arrayFlags(const std::string& js, const char* key,
+                           const Flag* flags, uint32_t fallback = 0) {
     size_t pos = 0;
-    if (!keyValuePos(js, key, pos)) return false;
+    if (!keyValuePos(js, key, pos)) return fallback;
     while (pos < js.size() && isSpace(js[pos])) pos++;
-    if (pos >= js.size() || js[pos] != '[') return false;
-    const size_t close = js.find(']', pos);
-    if (close == std::string::npos) return false;
-    // O array so tem strings: procurar o literal exato nao casa "xpsram".
-    std::string lit = "\"";
-    lit += token;
-    lit += '"';
-    return js.find(lit, pos) != std::string::npos &&
-           js.find(lit, pos) < close;
+    if (pos == js.size() || js[pos++] != '[') return fallback;
+    uint32_t bits = 0;
+    int depth = 1;
+    while (pos < js.size()) {
+        const char c = js[pos++];
+        if (c == '[' || c == '{') ++depth;
+        else if (c == ']' || c == '}') {
+            if (--depth == 0) return c == ']' ? bits : fallback;
+        } else if (c == '"') {
+            const size_t start = pos;
+            while (pos < js.size() && js[pos] != '"') {
+                if (js[pos] == '\\') ++pos;
+                ++pos;
+            }
+            if (pos >= js.size()) return fallback;
+            if (depth == 1) {
+                for (auto f = flags; f->name; ++f) {
+                    if (js.compare(start, pos - start, f->name) == 0) bits |= f->bit;
+                }
+            }
+            ++pos;
+        }
+    }
+    return fallback;
 }
 
 // Entry do app: arquivo flat .js dentro da pasta, sem caminho e sem "..".
@@ -173,7 +202,7 @@ inline bool validEntryName(const std::string& s) {
 // packageName: identidade do app (mesmo alfabeto que o launcher aceita como
 // caminho de /local/data/<pkg>). "" = ausente/invalido.
 inline bool validPackageId(const std::string& s) {
-    if (s.empty() || s.size() > 64) return false;
+    if (s.empty() || s == "." || s.size() > 64) return false;
     if (s.find("..") != std::string::npos) return false;
     for (char c : s) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -243,7 +272,8 @@ inline AppManifest parseAppManifest(const std::string& appJson) {
         }
     }
 
-    m.requiresPsram = app_manifest_detail::arrayHas(appJson, "requires", "psram");
+    static constexpr app_manifest_detail::Flag requirements[] = {{"psram", 1}, {nullptr, 0}};
+    m.requiresPsram = app_manifest_detail::arrayFlags(appJson, "requires", requirements) != 0;
 
     // "system": true (booleano; a string "true" NAO vale — o app.json real
     // usa booleano e aceitar string divergiria do resto do ecossistema).

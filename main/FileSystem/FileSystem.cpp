@@ -1,4 +1,5 @@
 #include "../Utils/ManifestFilter.h"
+#include "../Utils/AppManifest.h"
 #include "FileSystem.h"
 #include "FileReplace.h"
 #include <mutex>
@@ -481,31 +482,11 @@ std::string FileSystem::readTextFile(const char* path) {
 }
 
 std::string FileSystem::readManifest(const char* path) {
+    if (!pathOk(path)) return {};
     FILE* f = fopen(path, "rb");
     if (!f) return "";
-    std::string out;
-    size_t need = 0;
-    // 1a passada mede, a 2a copia: um bloco so, do tamanho certo
-    for (int pass = 0; pass < 2; pass++) {
-        celer::ManifestFilter filter;
-        char chunk[256];
-        size_t n, at = 0;
-        while ((n = fread(chunk, 1, sizeof(chunk), f)) != 0) {
-            filter.feed(chunk, n, [&](char c) {
-                if (pass && at < need) out[at] = c;
-                at++;
-            });
-        }
-        if (ferror(f) || (pass && at != need)) { fclose(f); return ""; }
-        if (pass) break;
-        need = at;
-        if (need > 64 * 1024 || !canAlloc(need + 1) || fseek(f, 0, SEEK_SET) != 0) {
-            fclose(f);
-            return "";
-        }
-        out.resize(need);
-    }
-    fclose(f);
+    std::string out = celer::readFilteredManifest(f, canAlloc);
+    if (fclose(f) != 0) return {};
     return out;
 }
 
@@ -787,31 +768,12 @@ bool FileSystem::copyDirectory(const char* srcDir, const char* destDir, void (*p
 
 std::string FileSystem::parseJsonValue(const std::string& json, const char* key) {
     if (key == nullptr) return "";
-    std::string searchKey = std::string("\"") + key + "\"";
-    // A chave tem que estar FORA de string: dentro de um valor ela so pode
-    // aparecer escapada (\"chave\"). Sem este filtro um changelog que cita
-    // "firmware_url" (ou "version") era lido como o campo e o manifesto do
-    // OTA vinha com o valor errado.
-    int keyIdx = -1;
-    for (int from = 0;;) {
-        const int k = kstr::indexOf(json, searchKey, from);
-        if (k < 0) break;
-        size_t esc = 0;
-        for (int q = k - 1; q >= 0 && json[(size_t)q] == '\\'; q--) esc++;
-        if ((esc & 1) == 0) {
-            keyIdx = k;
-            break;
-        }
-        from = k + 1;
-    }
-    if (keyIdx == -1) return "";
-
-    int colonIdx = kstr::indexOf(json, ':', keyIdx + (int)searchKey.length());
-    if (colonIdx == -1) return "";
-
-    int valStart = colonIdx + 1;
-    while (valStart < (int)json.length() && (json[valStart] == ' ' || json[valStart] == '\t')) valStart++;
-
+    // app.json e update.json usam campos de topo. Uma chave em metadados
+    // ou um valor igual ao nome do campo nao identifica o valor procurado.
+    size_t pos = 0;
+    if (!celer::app_manifest_detail::keyValuePos(json, key, pos)) return "";
+    while (pos < json.size() && celer::app_manifest_detail::isSpace(json[pos])) ++pos;
+    const int valStart = (int)pos;
     if (valStart >= (int)json.length()) return "";
 
     if (json[valStart] == '"') {

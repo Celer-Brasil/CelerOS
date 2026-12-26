@@ -300,7 +300,6 @@ static void celerSetup() {
     bootSplash(i18n::TR("Carregando apps...", "Loading apps..."));
     LauncherUI::scanLocalApps();
     LauncherUI::applyAutostart();  // /local/autostart.txt (ex.: cara do cao)
-    LauncherUI::needsRescan = false;
     AppServices::init();  // svchost (API 42): quem declara "service"; heap lazy
 
     // WiFi 100% assincrono: prepara credenciais/eventos e a task de

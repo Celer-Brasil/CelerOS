@@ -13,6 +13,7 @@
 #include "../../main/Utils/UpdatePolicy.h"
 #include "../../main/Utils/JsStrip.h"
 #include "../../main/USBDevice/HostFrame.h"
+#include "../../main/USBDevice/LogRing.h"
 #include "../../main/Utils/AlarmCalc.h"
 #include "../../main/Utils/GbProto.h"
 #include "../../main/Kernel/DeviceStats.h"
@@ -337,6 +338,45 @@ static RxFrame parseAll(hostframe::FrameParser& p, const uint8_t* d, size_t n, i
     RxFrame rx;
     for (size_t i = 0; i < n; i++) p.feed(d[i], now, onFrame, &rx);
     return rx;
+}
+
+static void testLogRing() {
+    celer::LogRing<13> ring;  // Kconfig permite tamanhos fora de potencias de 2
+    char buf[16];
+    CHECK(ring.pop(buf, sizeof(buf)) == 0);
+    std::string ref;
+    for (unsigned i = 0; i < 200; ++i) {
+        std::string line;
+        for (unsigned j = 0; j < i % 22; ++j) line += char(i + j);
+        ring.push(line.data(), line.size());
+        ref += line;
+        if (ref.size() > 12) ref.erase(0, ref.size() - 12);
+        auto cur = ring.begin();
+        CHECK(cur.remaining == ref.size());
+        std::string dump;
+        while (size_t n = ring.read(cur, buf, 5)) dump.append(buf, n);
+        CHECK(dump == ref);
+        size_t n = ring.pop(buf, i % 15);
+        CHECK(n == ref.substr(0, i % 15).size());
+        CHECK(std::string(buf, n) == ref.substr(0, n));
+        ref.erase(0, n);
+    }
+
+    // Enquanto o host recebe um bloco, novas linhas entram. O dump e
+    // repetivel e termina no total anunciado, mesmo se o ring rodou.
+    ring.pop(buf, sizeof(buf));
+    ring.push("abcdef", 6);
+    auto cur = ring.begin();
+    CHECK(ring.read(cur, buf, 2) == 2 && std::string(buf, 2) == "ab");
+    ring.push("ghijkl", 6);
+    CHECK(ring.read(cur, buf, 16) == 4 && std::string(buf, 4) == "cdef");
+    CHECK(ring.read(cur, buf, 16) == 0);
+    cur = ring.begin();
+    CHECK(ring.read(cur, buf, 2) == 2 && std::string(buf, 2) == "ab");
+    ring.push("mnop", 4);
+    CHECK(ring.read(cur, buf, 16) == 10 && std::string(buf, 10) == "efghijklmn");
+    CHECK(cur.remaining == 0);
+    CHECK(ring.pop(buf, 16) == 12 && std::string(buf, 12) == "efghijklmnop");
 }
 
 static void testHostFrame() {
@@ -4454,6 +4494,7 @@ int main() {
     testJsStrip();
     testJsStripInPlaceApps();
     testHostFrame();
+    testLogRing();
     testAlarmCalc();
     testGbProto();
     testDeviceStatsJson();

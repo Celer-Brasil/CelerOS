@@ -62,7 +62,7 @@ HostLink::BaudFn s_ctxBaud = nullptr;
 // que so carrega texto curto); texto maior sai em varios frames.
 SemaphoreHandle_t s_logFrameMutex = nullptr;
 constexpr size_t kLogChunk = 512;
-uint8_t s_logFrame[8 + 1 + kLogChunk];
+EXT_RAM_BSS_ATTR uint8_t s_logFrame[8 + 1 + kLogChunk];
 // frame de saida do debugger Duktape (KL_DEBUG_DATA, binario puro)
 SemaphoreHandle_t s_dbgFrameMutex = nullptr;
 constexpr size_t kDbgChunk = 1024;
@@ -163,8 +163,8 @@ const char* boardId() {
 // Em sessoes proto 2 os chunks carregam seq e o CRC e acumulado na chegada
 // (verificacao end-to-end no WRITE_END sem reler o arquivo).
 FILE* s_wrFile = nullptr;
-char s_wrPath[256] = {0};   // destino final
-char s_wrTmp[264] = {0};    // "<destino>.part" (escrita atomica)
+EXT_RAM_BSS_ATTR char s_wrPath[256];   // destino final
+EXT_RAM_BSS_ATTR char s_wrTmp[264];    // "<destino>.part" (escrita atomica)
 uint32_t s_wrTotal = 0;
 uint16_t s_wrSeq = 0;
 uint32_t s_wrCrc = 0;
@@ -774,10 +774,11 @@ void handleLogOff() {
 // fechar o total, sem janela de silencio. O LOG_ON (stream ao vivo) segue
 // drenando como sempre: celerctl antigo nao muda nada, o novo copia antes.
 void handleLogDump() {
-    uint8_t rec[4];
-    le32(rec, (uint32_t)celer_log_ring_size());
-    respond(KL_LOG_DUMP, 0, rec, sizeof(rec));
-    celer_log_ring_forEach([](const char* chunk, size_t n) {
+    celer_log_ring_dump([](size_t total) {
+        uint8_t rec[4];
+        le32(rec, (uint32_t)total);
+        respond(KL_LOG_DUMP, 0, rec, sizeof(rec));
+    }, [](const char* chunk, size_t n) {
         HostLink::sendLogFrame(chunk, n);
     });
 }

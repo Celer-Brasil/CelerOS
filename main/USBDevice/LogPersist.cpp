@@ -17,15 +17,12 @@
 //
 // kern.log recebe o firmware (ESP_LOG pelo hook do SerialLink + celer_log_*);
 // apps.log recebe os System.print dos apps com o pacote na frente. O staging
-// e RAM estatica (sem malloc: alocacao falhando aborta o aparelho) e o flush
-// roda no servico "logpersist" do CelerServices (~3 s ou buffer quase cheio),
-// com o vidro apagado — ver tick().
+// e alocado no init. O servico "logpersist" faz o flush (~3 s ou buffer
+// quase cheio) com o vidro apagado — ver tick().
 //
-// O flush copia o staging para um buffer de saida sob o mutex e escreve
-// DEPOIS de soltar: o fwrite do LittleFS pode logar erro pelo ESP_LOG, e
-// isso voltaria para o staging com o mutex na mao (deadlock). Produtores que
-// chegam na janela de copia (~1 ms) perdem a linha no ARQUIVO — o take do
-// kern/app e sem espera justamente para nao entalar o roteador de logs.
+// Sob o mutex, o flush troca buffers de mesma capacidade ou copia o lote.
+// A escrita e DEPOIS de soltar: o fwrite do LittleFS pode logar erro pelo
+// ESP_LOG e voltar ao staging. Os produtores usam take sem espera.
 //
 // Spam (retry de link caido, batimento do wake word) colapsa no dedup:
 // linha identica a anterior so incrementa o contador; a marcacao
@@ -37,14 +34,12 @@ namespace {
 // Staging GRANDE onde ha PSRAM: o flush espera o vidro apagar (ver tick), e
 // quanto maior o staging, mais raro o flush de emergencia "quase cheio" com
 // a tela acesa (8 KB = a malha ruidosa flusha a cada ~8 min, nao a cada 3 s).
-// Sem PSRAM (CYD/devkit) o footprint fica o de sempre: estourar a interna
-// aborta o aparelho, nao rejeita a alocacao.
+// Sem PSRAM (CYD/devkit) a saida so precisa caber no maior canal.
 constexpr size_t kKernBig = 8192;
 constexpr size_t kAppsBig = 4096;
 constexpr size_t kKernSmall = 1536;
 constexpr size_t kAppsSmall = 768;
-constexpr size_t kFlushBig = 8192;
-constexpr size_t kFlushSmall = 2048;
+static_assert(kKernBig >= kAppsBig && kKernSmall >= kAppsSmall);
 constexpr size_t kLastCmp = 96;     // janela de comparacao do dedup
 
 struct Stage {
@@ -67,6 +62,17 @@ bool s_ok = true;        // fopen/fwrite falhou: desiste ate o reboot (ring segu
 char s_dirMade[16] = {0};  // base cujo diretorio de log ja foi criado
 bool s_bootMark = false;
 
+void appendRepeats(Stage& st) {
+    if (st.repeats == 0) return;
+    char mark[48];
+    int m = snprintf(mark, sizeof(mark), "... (repetiu %u x)\n", (unsigned)st.repeats);
+    if (m > 0 && st.n + (size_t)m < st.cap) {
+        memcpy(st.buf + st.n, mark, (size_t)m);
+        st.n += (size_t)m;
+    }
+    st.repeats = 0;
+}
+
 void stageLine(Stage& st, const char* line, size_t len) {
     // dedup: compara o comeco da linha (janela kLastCmp) com a anterior,
     // IGNORANDO o prefixo de nivel+uptime do ESP_LOG ("I (12345) ") — o
@@ -84,15 +90,7 @@ void stageLine(Stage& st, const char* line, size_t len) {
         st.repeats++;
         return;
     }
-    if (st.repeats > 0) {
-        char mark[48];
-        int m = snprintf(mark, sizeof(mark), "... (repetiu %u x)\n", (unsigned)st.repeats);
-        if (m > 0 && st.n + (size_t)m < st.cap) {
-            memcpy(st.buf + st.n, mark, (size_t)m);
-            st.n += (size_t)m;
-        }
-        st.repeats = 0;
-    }
+    appendRepeats(st);
     if (st.n + len >= st.cap) return;  // cheio: o tick esta atrasado
     memcpy(st.buf + st.n, line, len);
     st.n += len;
@@ -146,19 +144,19 @@ void writeOut(const char* name, const char* data, size_t n) {
 void flushStage(Stage& st, const char* name) {
     if (st.n == 0 && st.repeats == 0) return;
     if (xSemaphoreTake(s_mux, portMAX_DELAY) != pdTRUE) return;
-    if (st.repeats > 0) {  // spam contando ate o fim do flush sem linha nova
-        char mark[48];
-        int m = snprintf(mark, sizeof(mark), "... (repetiu %u x)\n", (unsigned)st.repeats);
-        if (m > 0 && st.n + (size_t)m < st.cap) {
-            memcpy(st.buf + st.n, mark, (size_t)m);
-            st.n += (size_t)m;
-        }
-        st.repeats = 0;
+    appendRepeats(st);
+    const size_t n = st.n > s_flushCap ? s_flushCap : st.n;
+    if (st.cap == s_flushCap) {
+        // kern.log no caminho normal: nem os 8 KB da PSRAM passam pelo memcpy.
+        char* ready = st.buf;
+        st.buf = s_flush;
+        s_flush = ready;
+    } else {
+        memcpy(s_flush, st.buf, n);
+        // PSRAM esgotou entre o staging grande e a saida: drena em lotes.
+        if (n < st.n) memmove(st.buf, st.buf + n, st.n - n);
     }
-    size_t n = st.n > s_flushCap ? s_flushCap : st.n;
-    memcpy(s_flush, st.buf, n);
     st.n -= n;
-    memmove(st.buf, st.buf + n, st.n);  // sobra drena no proximo tick
     xSemaphoreGive(s_mux);
     writeOut(name, s_flush, n);
 }
@@ -195,10 +193,12 @@ void init() {
     if (s_kern == nullptr) {
         Stage* k = novoStage(kKernBig, kKernSmall);
         Stage* a = novoStage(kAppsBig, kAppsSmall);
-        size_t fcap = kFlushBig;
+        size_t fcap = kKernBig;
         void* f = heap_caps_malloc(fcap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (f == nullptr) {
-            fcap = kFlushSmall;
+            // Preserva o lote de 2 KB no fallback misto (staging na PSRAM).
+            const bool mixed = (k && k->cap == kKernBig) || (a && a->cap == kAppsBig);
+            fcap = mixed ? 2048 : kKernSmall;
             f = heap_caps_malloc(fcap, MALLOC_CAP_8BIT);
         }
         if (k == nullptr || a == nullptr || f == nullptr) {

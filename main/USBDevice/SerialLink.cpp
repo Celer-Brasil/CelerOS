@@ -4,6 +4,7 @@
 #include "CelerShell.h"
 #include "LogPersist.h"
 #include "LogSink.h"
+#include "LogRing.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -117,12 +118,9 @@ HostLink* s_link = nullptr;
 // Tamanho via Kconfig (CONFIG_CELEROS_LOG_RING): boards sem PSRAM (CYD,
 // devkit) pagam cada KB de DRAM e mantem o minimo; boards com PSRAM sobem
 // nos sdkconfig.defaults da placa (historico completo do boot no --dump).
-// Com SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY o ring (8 KB nas S3) vai para a
-// PSRAM: o hook de log nunca roda com a cache desligada; sem PSRAM e no-op.
-constexpr size_t K_LOG_RING = CONFIG_CELEROS_LOG_RING;
-EXT_RAM_BSS_ATTR char s_logRing[K_LOG_RING];
-volatile size_t s_logHead = 0;  // posicao de escrita
-volatile size_t s_logTail = 0;  // posicao de leitura
+// Com SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY o historico vai para a
+// PSRAM: o hook de log nunca roda com a cache desligada.
+EXT_RAM_BSS_ATTR celer::LogRing<CONFIG_CELEROS_LOG_RING> s_logRing;
 SemaphoreHandle_t s_logMutex = nullptr;
 SemaphoreHandle_t s_writeMutex = nullptr;
 bool s_logcat = false;
@@ -325,18 +323,6 @@ bool celer_log_silent(void) {
     return s_mode == MODE_LINK;
 }
 
-namespace {
-
-void ringPush(const char* s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        s_logRing[s_logHead] = s[i];
-        s_logHead = (s_logHead + 1) % K_LOG_RING;
-        if (s_logHead == s_logTail) s_logTail = (s_logTail + 1) % K_LOG_RING;  // sobrescreve antigo
-    }
-}
-
-}  // namespace
-
 void celer_log_vprintf(const char* fmt, va_list args) {
     char line[256];
     int n = vsnprintf(line, sizeof(line), fmt, args);
@@ -350,7 +336,7 @@ void celer_log_vprintf(const char* fmt, va_list args) {
     if (s_logMutex != nullptr) xSemaphoreTake(s_logMutex, portMAX_DELAY);
     bool toLogcat = s_logcat;
     if (!toLogcat) {
-        ringPush(line, (size_t)n);
+        s_logRing.push(line, (size_t)n);
     }
     LogPersist::kern(line, (size_t)n);  // /log/kern.log (dedup + rotacao)
     if (s_logMutex != nullptr) xSemaphoreGive(s_logMutex);
@@ -391,7 +377,7 @@ void celer_log_app(const char* pkg, const char* msg) {
     if (s_logMutex != nullptr) xSemaphoreTake(s_logMutex, portMAX_DELAY);
     const bool toLogcat = s_logcat;
     if (!toLogcat) {
-        ringPush(line, (size_t)n);
+        s_logRing.push(line, (size_t)n);
     }
     if (s_logMutex != nullptr) xSemaphoreGive(s_logMutex);
     // Envio fora do mutex (mesma razao do celer_log_vprintf)
@@ -413,11 +399,7 @@ void celer_logcat_set(bool on) {
         // derrubava a task. Copia sob o mutex, envia fora, retoma.
         for (;;) {
             char chunk[512];  // = kLogChunk do HostLink: um frame por bloco
-            size_t n = 0;
-            while (s_logTail != s_logHead && n < sizeof(chunk) - 1) {
-                chunk[n++] = s_logRing[s_logTail];
-                s_logTail = (s_logTail + 1) % K_LOG_RING;
-            }
+            const size_t n = s_logRing.pop(chunk, sizeof(chunk));
             if (n == 0) break;
             xSemaphoreGive(s_logMutex);
             HostLink::sendLogFrame(chunk, n);
@@ -432,38 +414,22 @@ bool celer_logcat_active(void) {
     return s_logcat;
 }
 
-size_t celer_log_ring_size(void) {
-    size_t n = 0;
-    if (s_logMutex != nullptr) xSemaphoreTake(s_logMutex, portMAX_DELAY);
-    size_t head = s_logHead, tail = s_logTail;
-    if (head >= tail) {
-        n = head - tail;
-    } else {
-        n = K_LOG_RING - tail + head;  // wrap
+// Anuncia e envia fora do mutex: um host lento nao bloqueia os produtores.
+void celer_log_ring_dump(void (*begin)(size_t), void (*emit)(const char*, size_t)) {
+    if (s_logMutex == nullptr) {
+        begin(0);
+        return;
     }
-    if (s_logMutex != nullptr) xSemaphoreGive(s_logMutex);
-    return n;
-}
-
-// Copia o conteudo do ring SEM consumir (dump repetivel): chama emit por
-// bloco de ate 512 B. O emit (envio pela rede/CDC) roda FORA do mutex — com
-// ele na mao um host lento segurava todo logger do sistema pelo dump inteiro.
-void celer_log_ring_forEach(void (*emit)(const char* chunk, size_t n)) {
-    if (emit == nullptr) return;
-    if (s_logMutex == nullptr) return;
     xSemaphoreTake(s_logMutex, portMAX_DELAY);
-    size_t tail = s_logTail;
-    for (;;) {
-        char chunk[512];  // = kLogChunk do HostLink: um frame por bloco
-        size_t n = 0;
-        while (tail != s_logHead && n < sizeof(chunk)) {
-            chunk[n++] = s_logRing[tail];
-            tail = (tail + 1) % K_LOG_RING;
-        }
-        if (n == 0) break;
-        xSemaphoreGive(s_logMutex);
-        emit(chunk, n);
-        xSemaphoreTake(s_logMutex, portMAX_DELAY);
-    }
+    auto cursor = s_logRing.begin();
     xSemaphoreGive(s_logMutex);
+    begin(cursor.remaining);
+    while (cursor.remaining) {
+        char chunk[512];
+        xSemaphoreTake(s_logMutex, portMAX_DELAY);
+        const size_t n = s_logRing.read(cursor, chunk, sizeof(chunk));
+        xSemaphoreGive(s_logMutex);
+        if (n == 0) break;
+        emit(chunk, n);
+    }
 }

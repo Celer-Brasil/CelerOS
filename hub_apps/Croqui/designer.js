@@ -103,7 +103,10 @@ module.exports = function(items, selected, step, G, P, button, pict, done, talk)
     }
     function edit() {
         var value = System.prompt('O que desenhar ou alterar?', text, {maxLen:256, nullOnCancel:true});
-        if (typeof value === 'string') text = value.trim();
+        if (typeof value === 'string') {
+            text = value.trim();
+            plan = null;
+        }
         show('');
     }
     function wrap(value, left, y, width, color, rows, font) {
@@ -174,6 +177,7 @@ module.exports = function(items, selected, step, G, P, button, pict, done, talk)
              text.length > 108 ? 4 : 2, text.length > 108 ? 1 : 2);
     }
     if (talk) record();
+    else edit();
     return function(full, touch) {
         var elapsed = (System.millis() - start) >>> 0;
         if (full) paint(elapsed);
@@ -188,7 +192,7 @@ module.exports = function(items, selected, step, G, P, button, pict, done, talk)
             else if (pending && !touch.down) submit(null);
         } else if (plan) {
             if (button(before ? 'Ver prévia' : 'Ver original', x, 332, 220, 54)) { before = !before; show(''); }
-            else if (button('Revisar pedido', x, 396, 220, 54)) { plan = null; show(''); }
+            else if (button('Revisar pedido', x, 396, 220, 54)) edit();
             else if (button('Descartar', x, 460, 220, 54)) done(null);
             else if (button('Aplicar', x, 524, 220, 58, true, before)) done(plan);
         } else {

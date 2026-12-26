@@ -12,7 +12,7 @@
     var names = {pan: 'Mover', lot: 'Terreno', room: 'Cômodo', line: 'Linha', dim: 'Cota', edit: 'Editar'};
     var modes = ['lot', 'room', 'line', 'dim', 'edit', 'pan'], steps = [50, 100, 10, 5], stepIndex = 0;
     var items, draft, selected, tool, file, saved, undo, redo, drag, automatic = true;
-    var message = '', files = null, page = 0, dir = typeof FS === 'undefined' ? '' : FS.appData();
+    var message = '', files = null, search = '', page = 0, dir = typeof FS === 'undefined' ? '' : FS.appData();
     function example() {
         return [
             {kind: 'lot', p: [[0,0],[2400,0],[2700,1100],[1900,1600],[0,1600]]},
@@ -45,7 +45,7 @@
         if (!dir) return warn('Permita o acesso aos arquivos para salvar.');
         if (draft.length) return warn('Conclua ou cancele o traço antes de salvar.');
         if (!items.length) return warn('Desenhe algo primeiro.');
-        var name = System.prompt(dxf ? 'Exportar DXF em metros' : 'Salvar projeto', file);
+        var name = System.prompt(dxf ? 'Exportar DXF em metros' : 'Salvar projeto', file, {maxLen:48, nullOnCancel:true});
         UI.invalidate();
         if (!name) return;
         if (!/^[0-9A-Za-zÀ-ÖØ-öø-ÿ _-]{1,24}$/.test(name) || !name.trim())
@@ -58,9 +58,12 @@
         if (!dxf) { file = name; saved = JSON.stringify(items); }
         warn(dxf ? 'DXF exportado em ' + target : 'Projeto salvo: ' + name);
     }
-    function openList() {
+    function openList(query) {
         if (!dir) return warn('Permita o acesso aos arquivos para abrir.');
-        files = FS.listDir(dir).filter(function(path) { return /\.json$/.test(path); }).sort();
+        search = query || '';
+        files = FS.listDir(dir).filter(function(path) {
+            return /\.json$/.test(path) && path.slice(dir.length, -5).toLowerCase().indexOf(search.toLowerCase()) >= 0;
+        }).sort();
         page = 0;
     }
     function load(path) {
@@ -71,7 +74,9 @@
     }
     function commit(next, index) {
         if (!G.valid({version: 1, items: next})) return warn('Limite de 80 objetos ou 256 pontos.');
-        undo.push(JSON.stringify(items));
+        var previous = JSON.stringify(items);
+        if (JSON.stringify(next) === previous) return;
+        undo.push({data:previous, index:selected});
         if (undo.length > 24) undo.shift();
         items = next; selected = index; redo = []; draft = [];
         UI.invalidate();
@@ -86,8 +91,9 @@
     function history(from, to) {
         if (draft.length) { if (from === undo) draft.pop(); return; }
         if (!from.length) return;
-        to.push(JSON.stringify(items));
-        items = JSON.parse(from.pop()); selected = items.length - 1;
+        to.push({data:JSON.stringify(items), index:selected});
+        var state = from.pop();
+        items = JSON.parse(state.data); selected = state.index;
     }
     function nearest(x, y, skip) {
         var hit = null, best = 17;
@@ -102,15 +108,36 @@
         }
         return hit;
     }
-    function snap(x, y, skip, base) {
-        var raw = P.world(x, y), step = steps[stepIndex];
-        var hit = nearest(x, y, skip);
-        var p = hit ? hit.p : [Math.round(raw[0] / step) * step, Math.round(raw[1] / step) * step];
-        if (tool === 'lot' && draft.length >= 3 && G.distance(P.screen(draft[0]), [x, y]) < 18)
+    // Vertices sempre vencem. O ponto medio so atrai o traco, sem
+    // transformar o centro de uma aresta em alca de edicao.
+    function midpoint(x, y, skip) {
+        var best = 12, point;
+        function edge(a, b) {
+            var p = [Math.round((a[0]+b[0])/2), Math.round((a[1]+b[1])/2)];
+            var dist = G.distance(P.screen(p), [x,y]);
+            if (dist < best) { best = dist; point = p; }
+        }
+        for (var i = 0; i < items.length; i++) {
+            if (i !== skip && items[i].kind !== 'dim') G.edges(items[i], edge);
+        }
+        return point;
+    }
+    function snap(x, y, skip, base, d) {
+        if (tool === 'lot' && draft.length >= 3 && G.distance(P.screen(draft[0]), [x, y]) < 18) {
+            d.lock = 'Fechar';
             return draft[0];
+        }
+        var hit = nearest(x, y, skip);
+        var p = hit ? hit.p : tool === 'dim' && draft.length === 2 ? null : midpoint(x, y, skip);
+        d.lock = hit ? 'Vértice' : p ? 'Ponto médio' : '';
+        if (!p) {
+            var raw = P.world(x, y), step = steps[stepIndex];
+            p = [Math.round(raw[0] / step) * step, Math.round(raw[1] / step) * step];
+        }
         if (base && ortho && (tool === 'line' || tool === 'lot')) {
-            if (Math.abs(p[0] - base[0]) > Math.abs(p[1] - base[1])) return [p[0], base[1]];
-            return [base[0], p[1]];
+            var aligned = Math.abs(p[0]-base[0]) > Math.abs(p[1]-base[1]) ? [p[0],base[1]] : [base[0],p[1]];
+            if (!d.lock || !G.same(aligned, p)) d.lock = 'Orto';
+            return aligned;
         }
         return p;
     }
@@ -155,8 +182,6 @@
             } else change({kind: 'dim', p: [a, b], off: Math.round(G.cross(a, b, p) / G.distance(a, b))}, items.length);
         } else change({kind: tool, p: [a, p]}, items.length);
     }
-    // O teclado numerico do sistema nao tem virgula. Este editor mantem
-    // os dois campos e a previa na tela ate o usuario aplicar a medida.
     var pad = null, designer = null;
     function rectangular(e) {
         return e.kind === 'lot' && e.p.length === 4 && e.p.every(function(a, i) {
@@ -165,102 +190,34 @@
         });
     }
     function measure(rectangle) {
-        var edit = tool === 'edit', box = (edit ? items[selected].kind === 'room' : tool === 'room') || rectangle;
-        var start = draft[draft.length - 1] || [0, 0], values = ['', box ? '' : '0'];
-        if (edit) {
-            var p = items[selected].p;
-            var b = p[rectangle ? 2 : 1];
-            if (box) {
-                start = [Math.min(p[0][0], b[0]), Math.min(p[0][1], b[1])];
-                values = [Math.abs(p[0][0] - b[0]) / 100, Math.abs(p[0][1] - b[1]) / 100];
-            } else {
-                start = p[0];
-                values = [G.distance(start, b) / 100, Math.atan2(b[1] - start[1], b[0] - start[0]) * 180 / Math.PI];
-            }
-            values = values.map(function(n) { return n.toFixed(2).replace('.', ','); });
-        }
-        pad = {box: box, rectangle: rectangle, start: start, values: values, active: 0, replace: true};
+        var source = tool === 'edit' ? items[selected] : null;
+        var kind = source ? source.kind : rectangle ? 'lot' : tool === 'lot' ? 'line' : tool;
+        if (tool === 'dim') source = {kind:'dim', p:draft.slice(), off:0};
+        pad = require('measure')(kind, source, draft[draft.length - 1] || [0, 0], G, P, button, finishMeasure);
     }
-    function candidate() {
-        var a = pad.start, v = pad.values, w = Math.round(Number(v[0].replace(',', '.')) * 100);
-        var h = Number(v[1].replace(',', '.'));
-        if (!(w > 0 && w <= 1000000 && v[1] && isFinite(h))) return null;
-        if (!pad.box) {
-            if (Math.abs(h) > 360) return null;
-            return {kind: 'line', p: [a, G.polar(a, w, h)]};
-        }
-        if (!(h > 0 && h <= 10000)) return null;
-        var b = [a[0] + w, a[1] + Math.round(h * 100)];
-        if (pad.rectangle) return {kind: 'lot', p: [a, [b[0], a[1]], b, [a[0], b[1]]]};
-        var e = tool === 'edit' ? G.translate(items[selected], 0, 0) : {kind: 'room'};
-        e.p = [a, b];
-        return e;
+    function previewMeasure(obj) {
+        var list = items.slice(), index = tool === 'edit' ? selected : items.length;
+        if (obj) list[index] = obj;
+        P.preview(list, obj ? index : -1, draft, steps[stepIndex], automatic);
     }
-    function enter(key) {
-        var j = pad.active, s = pad.values[j];
-        if (key === '<') s = s.slice(0, -1);
-        else if (key === '+/-') s = s.charAt(0) === '-' ? s.slice(1) : '-' + s;
-        else {
-            if (pad.replace) s = '';
-            if (key === ',' && (!s || s === '-')) s += '0';
-            s += key;
-        }
-        if (/^-?[0-9]{0,5}(,[0-9]{0,2})?$/.test(s)) pad.values[j] = s;
-        pad.replace = false;
-    }
-    function padScreen() {
-        var x = X + 16, v = pad.values, box = pad.box, index = tool === 'edit' ? selected : items.length;
-        var obj = candidate(), j, field, angle, key;
-        if (full) {
-            var list = items.slice();
-            if (obj) list[index] = obj;
-            P.preview(list, obj ? index : -1, draft, steps[stepIndex], automatic);
-            label(pad.rectangle ? 'Terreno retangular' : names[tool === 'edit' ? items[selected].kind : tool], 22, 32, aqua, 4, 2);
-            label('Prévia', X - 24, 32, T.textDim, 6, 2);
-            label(box ? 'Dimensões' : 'Traçar lado', x, 32, T.text, 4, 2);
-            label(box ? 'O canto inferior esquerdo fica fixo.' : '0° para a direita, 90° para cima. Use +/- para inverter o sinal.', 22, Y + 75, T.textDim);
-            var summary = box ? 'Informe largura e profundidade' : 'Informe o comprimento e o ângulo';
-            if (obj) summary = box ? 'Área  ' + P.area(G.stats(obj).area) : 'Comprimento  ' + meters(G.stats(obj).length);
-            label(summary, 22, Y + 33, aqua, 4, 2);
-            label(box ? 'De 0,01 a 10000 m' : 'Ângulo de -360 a 360°', x, 209, T.textDim);
-        }
-        for (j = 0; j < 2; j++) {
-            field = box ? (j ? 'Profundidade' : 'Largura') : (j ? 'Ângulo' : 'Comprimento');
-            if (button(field + '  ' + (v[j] || '...') + (j && !box ? '°' : ' m'), x, 67 + j * 64, 220, 56, pad.active === j)) {
-                pad.active = j; pad.replace = true;
-            }
-        }
-        if (!box) {
-            for (j = 0; j < 4; j++) {
-                angle = String(j * 90);
-                if (button(angle + '°', x + j * 56, 234, 52, 43, v[1] === angle)) {
-                    v[1] = angle; pad.active = 1; pad.replace = true;
-                }
-            }
-        } else if (button('Igual à largura', x, 234, 220, 43)) {
-            v[1] = v[0]; pad.active = 1; pad.replace = true;
-        }
-        for (j = 0; j < 12; j++) {
-            key = '123456789,0<'.charAt(j);
-            if (button(key, x + (j % 3) * 75, 287 + Math.floor(j / 3) * 57, 70, 51)) enter(key);
-        }
-        if (!box && button('+/-', X - 90, Y + 15, 74, 54, false, pad.active !== 1)) enter('+/-');
-        if (button('Voltar', x, 526, 98, 60)) { pad = null; return; }
-        if (button('Aplicar', x + 106, 526, 114, 60, !!obj, !obj)) {
-            pad = null;
-            if (tool === 'lot' && obj.kind === 'line') {
-                if (!draft.length) add(obj.p[0]);
-                add(obj.p[1]);
-            } else change(obj, index);
-            P.fit(items, draft);
-        }
+    function finishMeasure(obj, error) {
+        pad = null;
+        UI.invalidate();
+        if (error) return warn(error);
+        if (!obj) return;
+        if (tool === 'lot' && obj.kind === 'line') {
+            if (!draft.length) add(obj.p[0]);
+            add(obj.p[1]);
+        } else change(obj, tool === 'edit' ? selected : items.length);
+        P.fit(items, draft);
     }
     function renameRoom() {
         var e = G.translate(items[selected], 0, 0);
-        var text = System.prompt('Nome do ambiente', e.name || '');
+        var text = System.prompt('Nome do ambiente', e.name || '', {maxLen:36, nullOnCancel:true});
         UI.invalidate();
-        if (!text || !text.trim()) return;
-        e.name = text.trim();
+        if (text === null) return;
+        if (text.trim()) e.name = text.trim();
+        else delete e.name;
         change(e, selected);
     }
     function moved(hit, p) {
@@ -277,7 +234,7 @@
             d.hit = nearest(x, y);
             d.index = d.hit ? d.hit.i : select(x, y);
             d.navigate = d.index < 0;
-        } else d.start = snap(x, y);
+        } else d.start = snap(x, y, -1, null, d);
         return d;
     }
     function preview(t) {
@@ -290,7 +247,7 @@
             if (!d.active) return;
             selected = d.index;
             if (d.hit) {
-                d.point = snap(x, y, selected);
+                d.point = snap(x, y, selected, null, d);
                 d.preview = moved(d.hit, d.point);
             } else {
                 var a = P.world(t.sx, t.sy), b = P.world(x, y), step = steps[stepIndex];
@@ -305,9 +262,7 @@
             }
         } else {
             var base = draft[draft.length - 1] || (d.active && d.start);
-            d.point = snap(x, y, -1, base);
-            d.lock = (draft.length >= 3 && d.point === draft[0]) ||
-                     (ortho && base && (tool === 'lot' || tool === 'line')) || !!nearest(x, y);
+            d.point = snap(x, y, -1, base, d);
         }
         d.x = x; d.y = y;
         UI.invalidate();
@@ -341,7 +296,7 @@
         if (tool === 'edit' && items[selected] && items[selected].kind === 'dim')
             return 'Arraste a cota para afastá-la. Mova as pontas para alterar a medida.';
         if (tool === 'edit') return 'Toque para selecionar. Arraste um canto para editar ou o centro para mover.';
-        if (tool === 'dim') return ['Arraste entre os pontos a medir ou toque em cada um.', 'Toque no fim da medida.', 'Posicione a linha de cota e solte.'][draft.length];
+        if (tool === 'dim') return ['Arraste entre os pontos a medir ou toque em cada um.', 'Toque no fim da medida.', 'Posicione a cota ou digite o afastamento.'][draft.length];
         if (tool === 'room') return draft.length ? 'Toque no canto oposto.' : 'Arraste na diagonal ou toque em dois cantos opostos.';
         if (tool === 'line') return draft.length ? 'Toque no ponto final ou informe comprimento e ângulo.' : 'Arraste para traçar a linha ou toque em cada extremo.';
         if (!draft.length) return 'Arraste o primeiro lado ou toque nos vértices do terreno.';
@@ -356,17 +311,31 @@
         return false;
     }
     function picker(full) {
+        var x = X + 16;
         if (full) {
-            label('Abrir projeto', 36, 45, T.text, 4, 2);
-            if (!files.length) label('Nenhum projeto salvo neste aparelho.', 36, 124, T.textDim, 4, 2);
+            icon('folder', 42, 42, aqua);
+            label('Abrir projeto', 74, 42, T.text, 4, 2);
+            label(files.length + (files.length === 1 ? ' projeto' : ' projetos'), X - 24, 42, aqua, 6, 2);
+            if (!files.length) label(search ? 'Nenhum projeto encontrado.' : 'Nenhum projeto salvo neste aparelho.', 36, 124, T.textDim, 4, 2);
+            if (files.length) label('Página ' + (page / 6 + 1) + ' de ' + Math.ceil(files.length / 6), 410, Y + 51, T.textDim);
+            label('NOME DO PROJETO', x, 42, T.textDim);
+            label(search || 'Todos', x, 76, T.text, 4, System.textWidth(search, 2) > 214 ? 1 : 2);
         }
         for (var j = 0; j < 6 && page + j < files.length; j++) {
             var path = files[page + j];
-            if (button(path.slice(dir.length, -5), 36, 88 + j * 68, X, 56)) return load(path);
+            if (pict('ruler', path.slice(dir.length, -5), 24, 88 + j * 68, X - 46, 56)) return load(path);
         }
-        if (button('Anterior', 36, Y + 24, 160, 54, false, page === 0)) page -= 6;
-        if (button('Próxima', 210, Y + 24, 160, 54, false, page + 6 >= files.length)) page += 6;
-        if (button('Voltar', X - 160, Y + 24, 160, 54, true)) files = null;
+        if (pict('keyboard', 'Buscar', x, 110, 220, 58, true)) {
+            var value = System.prompt('Buscar projeto pelo nome', search, {maxLen:48, nullOnCancel:true});
+            if (typeof value === 'string') openList(value.trim());
+            UI.invalidate();
+        }
+        if (search && button('Limpar busca', x, 180, 220, 54)) openList();
+        if (files.length > 6) {
+            if (button('Anterior', 24, Y + 24, 160, 54, false, page === 0)) page -= 6;
+            if (button('Próxima', 196, Y + 24, 160, 54, false, page + 6 >= files.length)) page += 6;
+        }
+        if (button('Voltar', x, Y + 24, 220, 54)) files = null;
     }
     function details(e) {
         var x = X + 16, kind = e ? e.kind : tool, title = e && e.name || names[kind];
@@ -404,10 +373,11 @@
         }
         icon(kind, x + 14, 93, aqua);
         label(title, x + 40, 93, T.text, 4, System.textWidth(title, 2) <= 178 ? 2 : 1);
-        label(caption, x, 129, T.textDim);
-        label(big, x, 156, aqua, 4, System.textWidth(big, 2) <= 218 ? 2 : 1);
+        System.fillRoundRect(x, 117, 220, 62, 10, T.raised);
+        label(caption, x + 10, 131, T.textDim);
+        label(big, x + 10, 157, aqua, 4, System.textWidth(big, 2) <= 200 ? 2 : 1);
         rows.forEach(function(row, i) {
-            var y = 192 + 25 * i;
+            var y = 198 + 24 * i;
             label(row[0], x, y, T.textDim);
             label(row[1], X + 234, y, T.text, 6);
         });
@@ -456,10 +426,12 @@
             if (button('Retomar desenho', x, 268, 220, 48, true)) pan = false;
         } else if (tool === 'edit') {
             if (e && e.kind === 'room') {
-                if (button('Nome', x, 265, 104, 48)) return renameRoom();
-                if (button('Medidas', x + 112, 265, 108, 48)) return measure();
+                if (pict('keyboard', 'Nome', x, 265, 104, 48)) return renameRoom();
+                if (button('Medidas', x + 112, 265, 108, 48, true)) return measure();
+            } else if (e && e.kind === 'dim') {
+                if (button('Afastamento', x, 265, 220, 48, true)) return measure();
             } else if (e && (rectangular(e) || e.kind === 'line')) {
-                if (button('Medidas', x, 265, 220, 48)) return measure(e.kind === 'lot');
+                if (button('Medidas', x, 265, 220, 48, true)) return measure(e.kind === 'lot');
             }
             if (button('Duplicar', x, 321, 104, 48, false, !e)) {
                 var delta = Math.max(steps[stepIndex], Math.round(P.world(30, 0)[0] - P.world(0, 0)[0]));
@@ -470,13 +442,16 @@
                 next.splice(selected, 1); commit(next, -1);
             }
         } else {
-            if (tool !== 'dim' && button('Medidas', x, 265, 220, 48, true)) return measure();
+            if (tool === 'dim') {
+                if (draft.length === 2 && button('Afastamento', x, 265, 220, 48, true)) return measure();
+            } else if (button(tool === 'lot' ? 'Lado e ângulo' : 'Medidas', x, 265, 220, 48, true)) return measure();
             if (tool === 'lot') {
                 if (draft.length < 2) {
-                    if (button('Retângulo', x, 321, 104, 48)) return measure(true);
+                    if (button('Retângulo', x, 321, draft.length ? 104 : 220, 48)) return measure(true);
                 } else if (button('Fechar', x, 321, 104, 48, draft.length >= 3, draft.length < 3)) closeLot();
             }
-            if (button('Cancelar', x + 112, 321, 108, 48, false, !draft.length)) draft = [];
+            if (draft.length && button('Cancelar', x + 112, 321, 108, 48)) draft = [];
+            if (!draft.length && e && tool !== 'lot' && button('Editar seleção', x, 321, 220, 48)) tool = 'edit';
         }
     }
     function finishDesign(plan) {
@@ -514,7 +489,8 @@
                 pan = false;
                 if (mode === tool) return;
                 if (draft.length && !confirm('Traço em andamento', 'Cancelar os pontos do traço atual?', 'Cancelar traço')) return;
-                tool = mode; draft = []; selected = -1;
+                tool = mode; draft = [];
+                if (mode !== 'edit') selected = -1;
                 return;
             }
         }
@@ -531,7 +507,7 @@
     while (true) {
         var full = UI.begin(T.card), touch = UI.touch();
         if (designer) designer(full, touch);
-        else if (pad) padScreen();
+        else if (pad) pad(full, previewMeasure);
         else if (files) picker(full);
         else {
             input(touch);

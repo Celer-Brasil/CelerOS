@@ -128,6 +128,13 @@ function cursor(p, lock) {
     System.drawFastVLine(x, y - 26, 53, c);
     System.drawCircle(x, y, 16, c);
     dot(p, c, 6);
+    if (lock) {
+        var w = System.textWidth(lock, 1) + 22;
+        var cx = Math.max(w/2 + 4, Math.min(right - w/2 - 4, x));
+        var cy = y > top + 80 ? y - 58 : y + 58;
+        System.fillRoundRect(cx - w/2, cy - 14, w, 28, 7, ink);
+        label(lock, cx, cy, paper, 5);
+    }
 }
 function sketch(mode, draft, drag) {
     var path = draft.slice(), point = drag && drag.point;

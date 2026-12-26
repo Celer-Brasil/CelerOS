@@ -10,6 +10,27 @@ exports.suite = function(runApp, check) {
     function run(script) {
         var r = runApp('hub_apps/Croqui/main.js', function(env) {
             exports.wire(env);
+            // O harness nao renderiza o teclado nativo. Simula os eventos
+            // acoplados abaixo da faixa de campos reservada pelo Croqui.
+            var buffer = '', sys = env.System;
+            sys.keypadOpen = function(opts) {
+                if (env.open || opts.hint !== 'num' || opts.field !== false) throw Error('sessao invalida');
+                buffer = opts.initial || '';
+                env.open = true;
+                return true;
+            };
+            sys.keypadClose = function() { env.open = false; };
+            sys.keypadText = function() { return buffer; };
+            sys.keypadRect = function() { return {x:0,y:134,w:240,h:186}; };
+            sys.keypadPoll = function() {
+                var t = env.UI.touch();
+                if (!t.released || t.y < 252) return null;
+                var c = '1234567890<+x.'.charAt(Math.floor(t.x / 70));
+                if (c === 'x') { env.open = false; return {type:'cancel'}; }
+                if (c === '+') return {type:'enter',text:buffer};
+                buffer = c === '<' ? buffer.slice(0,-1) : buffer + c;
+                return {type:'change'};
+            };
             var h = env.__harness;
             env.setTimeout(function() { throw {harnessStop: true}; }, 7000);
             h.tap(390, 32); // Novo
@@ -24,12 +45,12 @@ exports.suite = function(runApp, check) {
     }
     function type(h, value) {
         value.split('').forEach(function(c) {
-            var n = '123456789,0<'.indexOf(c);
-            h.tap(823 + 75 * (n % 3), 312 + Math.floor(n / 3) * 57);
+            if (c === ',') h.tap(90, 173);
+            else h.tap(35 + 70 * '1234567890<+x.'.indexOf(c), 320);
         });
     }
     function box(h, w, d) {
-        type(h, w); h.tap(900, 156); type(h, d); h.tap(956, 550);
+        type(h, w + '+' + d + '+'); h.tap(956, 550);
     }
     var drawn = run(function(h) {
         h.pushPrompt(['Lote', 'Lote']);
@@ -53,8 +74,8 @@ exports.suite = function(runApp, check) {
         h.pushPrompt(['Obra']);
         h.tap(831, 340); box(h, '12,50', '20');
         h.tap(195, 560); h.tap(899, 285); box(h, '3', '4');
-        h.tap(320, 560); h.tap(899, 285); type(h, '5,75');
-        h.tap(867, 253); h.tap(952, 550); // atalho de 90 graus
+        h.tap(320, 560); h.tap(899, 285); type(h, '5,75+');
+        h.tap(680, 175); h.tap(952, 550); // atalho de 90 graus
         h.tap(570, 32);
     });
     var plan = read(exact, 'Obra');
@@ -97,7 +118,7 @@ exports.suite = function(runApp, check) {
         h.pushPrompt(['Reforma']);
         h.tap(191, 561); h.swipe(186, 338, 346, 218);
         h.tap(565, 560); h.tap(260, 277); h.tap(954, 288); box(h, '3,75', '4');
-        h.tap(954, 288); type(h, '7'); h.tap(828, 559);
+        h.tap(954, 288); type(h, '7'); h.tap(748, 96);
         h.tap(570, 32);
     });
     var result = read(resize, 'Reforma');
@@ -122,13 +143,50 @@ exports.suite = function(runApp, check) {
     check('reposiciona a linha de cota sem alterar os extremos',
           moved.length === 1 && moved[0].off === 500 &&
           G.same(moved[0].p[0], [100,500]) && G.same(moved[0].p[1], [1100,500]));
+    var offset = run(function(h) {
+        h.pushPrompt(['Recuo']);
+        h.tap(450, 556); h.swipe(106, 338, 306, 338);
+        h.tap(895, 288); type(h, '1,25+'); h.tap(885, 200); h.tap(921, 550);
+        h.tap(570, 560); h.tap(895, 288); type(h, '2+'); h.tap(921, 550);
+        h.tap(760, 32); h.tap(570, 32);
+    });
+    var setback = read(offset, 'Recuo')[0];
+    check('afastamento exato, inverter lado, editar e desfazer', !offset.env.open && setback &&
+          setback.off === -125 && G.same(setback.p[0], [100,500]) && G.same(setback.p[1], [1100,500]));
+    var swap = run(function(h) {
+        h.pushPrompt(['Troca']);
+        h.tap(831, 340); type(h, '1.2<5+2+'); h.tap(883, 405);
+        h.tap(900, 138); type(h, '9x'); h.tap(920, 550); h.tap(570, 32);
+    });
+    var swapped = read(swap, 'Troca')[0];
+    check('ponto, apagar, trocar lados e cancelar o campo sem perder o valor', swapped &&
+          G.same(swapped.p[2], [200,150]) && !swap.env.open);
+    var middle = run(function(h) {
+        h.pushPrompt(['Metade']);
+        h.tap(831, 340); box(h, '12,5', '20');
+        h.tap(450, 556); h.tap(293, 425); h.tap(390, 425);
+        h.tap(880, 287); h.tap(429, 171); type(h, '1,25+'); h.tap(885, 548);
+        h.tap(577, 32);
+    });
+    var half = read(middle, 'Metade')[1];
+    check('ponto medio fora da grade e sinal antes dos digitos', half &&
+          G.stats(half).length === 625 && half.off === -125);
+    var search = run(function(h, env) {
+        h.pushPrompt(['outra', 'SUL', 'Copia']);
+        var plan = {version:1,items:[{kind:'line',p:[[0,0],[400,0]]}]};
+        env.FS.writeTextFile(env.FS.appData() + 'A.json', '{');
+        env.FS.writeTextFile(dir + 'Casa sul.json', JSON.stringify(plan));
+        h.tap(468, 33); h.tap(880, 133); h.tap(880, 133); h.tap(390, 112); h.tap(576, 32);
+    });
+    check('buscar projeto por parte do nome, sem diferenciar maiusculas',
+          search.log.indexOf('Nenhum projeto encontrado.') >= 0 && read(search, 'Copia').length === 1);
     var bad = run(function(h, env) {
         env.FS.writeTextFile(env.FS.appData() + 'ruim.json', '{');
         h.tap(470, 32); h.tap(400, 112);
         h.pushPrompt(['Teste']);
-        h.tap(831, 340); box(h, '0', '5');
-        h.tap(822, 556); // cancelar entrada invalida
-        h.tap(831, 340); type(h, '10'); h.tap(875, 255); h.tap(955, 550);
+        h.tap(831, 340); type(h, '0+');
+        h.tap(750, 98); // cancelar entrada invalida
+        h.tap(831, 340); type(h, '10'); h.tap(530, 171); h.tap(955, 550);
         env.FS.writeTextFile = function() { return false; };
         h.tap(570, 32);
     });
@@ -166,8 +224,9 @@ exports.suite = function(runApp, check) {
     }
     var ai = run(function(h, env) {
         online(h, env);
-        h.pushPrompt(['Lote com uma sala', 'IA']);
-        h.tap(307, 30); h.tap(875, 360); h.tap(950, 552);
+        h.pushPrompt(['Lote com uma sala', null, 'IA']);
+        h.tap(307, 30); h.tap(950, 552);
+        h.tap(880, 420); // cancelar revisao preserva a proposta
         h.tap(881, 357); h.tap(881, 357); h.tap(890, 553);
         h.tap(760, 32); h.tap(877, 32); h.tap(570, 32);
     });

@@ -8,8 +8,8 @@ Conecte o S31 ao Wi-Fi e cadastre o serviço `openrouter` em **Ajustes > Seguran
 
 1. Comece em **Novo** ou abra um projeto. Para modificar um objeto específico, selecione-o em **Editar**. Conclua ou cancele qualquer traço em andamento.
 2. Toque uma vez em **Falar IA**, na barra superior. Diga “Faça um lote de 15 metros de frente e 30 metros de fundo” e faça uma pausa. A gravação termina após cerca de 0,9 segundo de silêncio depois da fala, com limite de 10 segundos.
-3. Acompanhe **Ouvindo**, **Transcrevendo** e **Desenhando**. O STT do CelerOS transcreve em português e o Croqui pede o desenho automaticamente. Para escrever, use **Texto IA > Digitar** e toque em **Gerar**.
-4. Confira o pedido transcrito, as medidas e a contagem de alterações na prévia. Use **Ver original** para comparar e **Ver prévia** para voltar. Se uma medida saiu errada, use **Revisar pedido > Editar texto** e gere outra proposta.
+3. Acompanhe **Ouvindo**, **Transcrevendo** e **Desenhando**. O STT do CelerOS transcreve em português e o Croqui pede o desenho automaticamente. Para escrever, toque em **Texto IA**. O teclado do sistema abre imediatamente. Confirme o texto, revise o pedido e toque em **Gerar**.
+4. Confira o pedido transcrito, as medidas e a contagem de alterações na prévia. Use **Ver original** para comparar e **Ver prévia** para voltar. Se uma medida saiu errada, toque em **Revisar pedido**, corrija o texto e gere outra proposta.
 5. Toque em **Aplicar** para alterar a planta ou **Descartar** para mantê-la como estava. **Desfazer** reverte a proposta inteira. Salve o projeto quando quiser manter o resultado.
 
 Na voz, o OpenRouter recebe o áudio para a transcrição. Para gerar o desenho, o Croqui envia o pedido, a seleção e os objetos da planta, incluindo nomes e coordenadas em metros, ao modelo `~deepseek/deepseek-flash-latest` pelo OpenRouter. As duas chamadas podem consumir saldo. **Cancelar** durante a escuta descarta o áudio. Depois do envio, cancelar ignora o resultado. O app não salva o áudio nem os pedidos no projeto.
@@ -21,23 +21,34 @@ O Croqui só aceita operações de desenho válidas. Confira também se a distri
 ## Desenhar um lote de 12,50 × 20 m
 
 1. Toque em **Novo** e mantenha **Terreno** selecionado.
-2. Toque em **Retângulo** e digite `12,50`. Toque no campo **Profundidade** e digite `20`. A prévia mostra 250 m². Toque em **Aplicar** e confira o perímetro de 65 m. O canto inferior esquerdo fica em (0, 0), a menos que você já tenha colocado um ponto.
+2. Toque em **Retângulo** e digite `12,50`. Use **Próximo**, digite `20` e confirme. A prévia mostra 250 m² e perímetro de 65 m. Toque em **Aplicar**. O canto inferior esquerdo fica em (0, 0), a menos que você já tenha colocado um ponto.
 3. Escolha **Cômodo** e arraste na diagonal entre dois cantos opostos. Para entrar com valores exatos, toque no primeiro canto e em **Medidas**.
 4. Escolha **Editar**, toque dentro do cômodo e use **Nome** para identificá-lo. O desenho mostra o nome e a área onde houver espaço.
-5. Para cotar um recuo, escolha **Cota**. Arraste entre os extremos da distância ou toque em cada um. Toque onde a linha de cota deve ficar.
+5. Para cotar um recuo, escolha **Cota**. Arraste entre os extremos da distância ou toque em cada um. Toque onde a linha de cota deve ficar ou use **Afastamento** para digitar a distância em metros. **Inverter lado** troca o sinal e mantém as pontas fixas.
 6. Toque em **Salvar** e dê um nome ao projeto. Salve antes de fechar pelo sistema. O app não salva automaticamente.
+
+## Teclado e medidas
+
+O Croqui usa o teclado do CelerOS. No S31 com teclado dividido, as duas metades numéricas funcionam ao mesmo tempo e o desenho no centro acompanha o campo ativo. A tecla de confirmação avança para o segundo campo e depois abre a prévia. Com um teclado físico, use Enter. Os botões **Próximo** e **Prévia** também funcionam.
+
+- Toque em um campo e digite para substituir o valor. Use **Vírgula** para os decimais ou digite ponto ou vírgula no teclado físico. O Croqui aceita até duas casas decimais.
+- **Igual à largura** cria um quadrado. Na prévia, **Trocar lados** inverte a largura e a profundidade. Toque em um valor para corrigi-lo.
+- **Aplicar** confirma o desenho. **Cancelar** descarta a proposta e preserva os pontos que você já tinha marcado.
 
 ## Desenho e edição
 
 - **Terreno** aceita o primeiro lado por arrasto e vértices por toque. Para fechar, toque no ponto verde ou em **Fechar**. Se dois lados se cruzarem, use **Desfazer** para voltar um ponto.
+- Ao desenhar, aproxime o dedo de um vértice ou do ponto médio de um lado. O marcador verde identifica o encaixe mesmo fora da grade. Vértices têm prioridade.
 - **Orto** alinha os lados do terreno e as linhas à horizontal ou à vertical. O encaixe de fechamento leva ao primeiro vértice. As medidas digitadas prevalecem sobre a grade e o modo ortogonal.
-- **Medidas** permite desenhar um lado ou uma linha por comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Toque no campo que deseja alterar e digite o valor com vírgula. **Voltar** descarta a prévia. As coordenadas são arredondadas ao centímetro.
-- **Editar** seleciona o objeto pelo lado ou pelo interior. Arraste um vértice para mudar o contorno ou arraste pelo centro para mover o objeto. **Duplicar** cria uma cópia deslocada. **Medidas** redimensiona cômodos, terrenos retangulares alinhados aos eixos e linhas.
+- Use **Lado e ângulo** em Terreno ou **Medidas** em Linha para informar comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Use **+/-** para inverter o sinal. As coordenadas são arredondadas ao centímetro.
+- **Editar** mantém o último objeto selecionado. Toque na borda ou no interior de outro objeto para selecioná-lo. Arraste um vértice para mudar o contorno ou arraste pelo centro para mover o objeto. **Duplicar** cria uma cópia deslocada. **Medidas** redimensiona cômodos, terrenos retangulares alinhados aos eixos e linhas.
 - Cada objeto é independente. Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis do terreno. Elas acompanham o contorno. As cotas manuais em laranja mantêm seus próprios extremos. Arraste a linha para mudar o afastamento ou uma ponta para alterar a distância.
 - **Mover** desloca a folha sem perder o traço em andamento. Toque de novo para continuar desenhando. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Em escalas menores, a tela omite algumas linhas da grade e cotas de lados curtos. Aproxime para vê-las.
-- Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão.
+- Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão. Desfazer e refazer também recuperam a seleção.
 
 ## Arquivos e instalação
+
+Em **Abrir > Buscar**, digite parte do nome do projeto. A busca ignora diferenças entre maiúsculas e minúsculas. **Limpar busca** mostra a lista completa.
 
 O app solicita acesso aos arquivos, à rede e ao microfone. O projeto editável fica em `/local/data/celeros.croqui/<nome>.json`. **DXF** cria uma cópia para CAD em formato ASCII R12, com uma unidade por metro. Os nomes saem sem acentos na camada NOMES. As cotas são linhas e textos, sem vínculos paramétricos. A visibilidade das cotas do lote também controla sua inclusão no DXF. Para copiar um arquivo chamado Lote para o computador, use `python3 tools/celerctl.py pull /local/data/celeros.croqui/Lote.dxf Lote.dxf`.
 

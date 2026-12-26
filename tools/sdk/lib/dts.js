@@ -12,6 +12,10 @@ const GUIDE_PT = path.resolve(__dirname, '../../../Documentation/JS_API_Guide.pt
 // Overrides de tipo onde a assinatura generica mentiria. O resto dos
 // retornos com valor vira `any` (honesto e nao trava o autocomplete).
 const RETURNS = {
+    'System.keyringList': '{ name: string; url: string }[]',
+    'System.keyringEdit': 'boolean | null',
+    'System.keyringRemove': 'boolean',
+    'Net.hasToken': 'boolean',
     'System.btAudio': '{ ok: boolean; phase: "idle" | "scanning" | "connecting" | "ready" | "disconnecting" | "error"; addr: string; name: string; err: string; peers: {addr: string; name: string}[] }',
     'System.theme': 'CelerTheme',
     'System.getTouch': 'TouchPoint',

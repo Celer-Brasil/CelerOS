@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 65
+### Nível de API: 66
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -264,6 +264,7 @@ para o SO do ESP32.
 - **Descrição:** devolve o offset/fuso horário configurado pelo usuário.
 
 #### `System.prompt(promptMsg, initialText, options)`
+- Na API 66, `options.maxLen` define o limite de 1 a 256 bytes (padrão 64).
 - **Parâmetros:**
   - `promptMsg` (String) - Cabeçalho exibido acima do teclado.
   - `initialText` (String) - Texto pré-preenchido na caixa de entrada.
@@ -2130,22 +2131,58 @@ Conversa com um LLM (API compatível com OpenAI) a partir de um app JS. O
 objeto `AI` só existe para apps com permissão `"net"` (HTTPS por baixo
 dos panos).
 
-Dois providers embutidos, escolhidos a cada chamada pelo `opts.provider`
-(padrão `"deepseek"`):
+Na API 66, `AI.configured()`, `AI.warm()` e `AI.chat()` usam o OpenRouter quando
+há um token `openrouter` no chaveiro. Sem esse cadastro, usam o DeepSeek direto.
+O provedor explícito sempre prevalece. O OpenRouter usa
+`~deepseek/deepseek-flash-latest` para texto e `qwen/qwen3.8-omni-flash` para
+`input_audio`, salvo quando o app define `model`. O DeepSeek direto usa
+`deepseek-flash`. `AI.speak()` usa o mesmo token OpenRouter com o modelo de voz.
+O arquivo legado `/local/<provider>_key.txt` só é lido se o provedor não tem cadastro.
 
-- `"deepseek"` — modelo padrão `deepseek-flash`, chave em `/local/deepseek_key.txt`;
-- `"openrouter"` — modelo padrão `qwen/qwen3.8-omni-flash` (multimodal: aceita
-  content parts `input_audio`), chave em `/local/openrouter_key.txt`.
+### Chaveiro de tokens HTTPS (API 66)
 
-A chave da API é **do aparelho, nunca do JS**: o dono provisiona uma vez com
-`python3 tools/push_ai_key.py deepseek|openrouter` (lê o `.env` na raiz do
-repo) ou pelo gerenciador de arquivos da web, gravando
-`/local/<provider>_key.txt`. O arquivo é protegido pelo jail do FS — nenhum
-app consegue lê-lo — e o framework lê na hora da chamada (trocar a chave não
-pede reboot).
+Em Ajustes > Segurança > Chaveiro, cadastre o nome do serviço, a URL HTTPS
+exata (incluindo caminho e consulta, até 191 bytes) e o token Bearer.
+Os nomes aceitam 1 a 15 letras minúsculas ASCII, números, hífen e sublinhado
+(exceto no início). Os nomes `openrouter` e `deepseek` são exclusivos do
+objeto AI e usam destinos fixos. O token admite até 255 caracteres ASCII
+visíveis sem espaços. Pelo PC, use `python3 tools/keyring.py -p PORT openrouter`
+ou acrescente a URL após um nome genérico. Use USB ou uma rede confiável.
+O envelope protege contra escuta passiva, mas o PC não autentica a placa.
+
+Qualquer app com `net` pode consumir o serviço e gerar cobranças. Use tokens
+com escopo e limite de gastos. O NVS guarda os tokens cifrados com AES-GCM e
+a chave local na mesma partição. Proteger contra leitura física requer
+criptografia da flash. Os dois modos de restauração apagam o chaveiro.
+
+`Net.request` e `Net.fetch` aceitam `token` com o nome do cadastro. O firmware
+injeta o cabeçalho Authorization Bearer, bloqueia redirecionamentos e rejeita
+URL diferente, token ausente e cabeçalhos extras. O app recebe a resposta
+do serviço. Escolha um endpoint confiável que não devolva credenciais.
+Verifique a disponibilidade antes de chamar. O firmware antigo ignora a opção.
+
+#### `Net.hasToken(name)`
+- **Descrição:** informa se há um cadastro com esse nome, sem validar o token no servidor.
+
+#### `System.keyringList()`
+- **Descrição:** retorna os metadados `[{name, url}]` para apps com permissão `system`.
+
+#### `System.keyringEdit(name, url)`
+- **Descrição:** abre o teclado nativo mascarado para cadastrar ou substituir um token. Exige `system`. Use URL vazia para os provedores de IA. Retorna true ao salvar, null ao cancelar e false em caso de falha.
+
+#### `System.keyringRemove(name)`
+- **Descrição:** remove o cadastro para todos os apps e retorna true em caso de sucesso. Exige `system`.
+
+```js
+if (typeof Net.hasToken === "function" && Net.hasToken("tempo")) {
+    var r = Net.fetch({url: "https://api.example.org/tempo", token: "tempo"});
+}
+```
+
+### AI
 
 #### `AI.configured([provider])` (API 18)
-- **Parâmetros:** `provider` (String, opcional) — `"deepseek"` (padrão) ou `"openrouter"`.
+- **Parâmetros:** `provider` (String, opcional) — `"deepseek"` ou `"openrouter"`.
 - **Retorna:** Boolean
 - **Descrição:** `true` quando existe chave daquele provider provisionada no aparelho. Use junto de `Net.isConnected()` antes de conversar.
 
@@ -2556,7 +2593,7 @@ interrompida). `true` = havia algo a descartar; `false` = nada pendente. O
 slot fica livre para a proxima chamada.
 
 #### `AI.warm([provider])` (API 24)
-- **Parâmetros:** `provider` (String, opcional; `"deepseek"` padrão ou `"openrouter"`).
+- **Parâmetros:** `provider` (String, opcional; `"deepseek"` ou `"openrouter"`).
 - **Retorna:** Boolean — `true` quando o aquecimento entrou na fila; `false` quando não há o que fazer (sem WiFi, sem chave, provider desconhecido, placa sem PSRAM ou pedido já no ar). Nunca lança, sem callback.
 - **Descrição:** abre a conexão TLS com o provider **agora**, para o próximo `AI.chat`/`AI.speak` pular DNS + TCP + handshake (~2 s no S3). Não ocupa o slot serial: um `AI.chat` logo em seguida é aceito e roda assim que o aquecimento termina. Uso típico: o app de voz chama no wake word, enquanto o dono ainda fala.
 

@@ -647,11 +647,64 @@ function webAuth() {
     } catch (e) {}
     return null;
 }
+function scrKeyring() {
+    function edit(name, url) {
+        if (!UI.confirm("Usar em vários apps?", "Apps com acesso à rede poderão usar " +
+                        name + " em " + (url || "IA") + ". Pode haver cobranças.",
+                        { yes: "Continuar" })) return;
+        var saved = System.keyringEdit(name, url);
+        if (saved === false) A.error("Chaveiro", "Confira a URL e o token (até 255 caracteres).");
+        if (saved) UI.toast("Token salvo");
+    }
+    function item(entry) {
+        return A.form.action(entry.name, function () {
+            var choice = A.form.pick(entry.name, ["Trocar token", "Remover token"], 0);
+            if (choice === 0) edit(entry.name, entry.url);
+            if (choice === 1 && UI.confirm("Remover token?", "Todos os apps perderão acesso a " +
+                    entry.name + ".", { yes: "Remover", danger: true })) {
+                UI.toast(System.keyringRemove(entry.name) ? "Token removido" : "Falha ao remover");
+            }
+        }, { sub: entry.url || "IA do sistema" });
+    }
+    UI.invalidate();
+    A.form.run("Chaveiro", function () {
+        var entries = System.keyringList();
+        var rows = [], router = false, i;
+        for (i = 0; i < entries.length; i++) {
+            if (entries[i].name === "openrouter") router = true;
+        }
+        if (!router) rows.push(A.form.action("Configurar OpenRouter", function () {
+            edit("openrouter", "");
+        }, { sub: "Chat, quiz e voz" }));
+        rows.push(A.form.action("Adicionar token", function () {
+            var name = A.form.askText("Nome curto do serviço");
+            if (!name) return;
+            name = name.toLowerCase();
+            if (!/^[a-z0-9-][a-z0-9_-]{0,14}$/.test(name)) {
+                A.error("Nome inválido", "Use até 15 letras sem acento, números, - ou _."); return;
+            }
+            if (Net.hasToken(name)) { UI.toast("Nome já cadastrado"); return; }
+            var url = "";
+            if (name !== "openrouter" && name !== "deepseek") {
+                url = System.prompt("URL HTTPS exata", "https://", { maxLen: 192, nullOnCancel: true });
+                if (!url) return;
+            }
+            edit(name, url);
+        }, { sub: "Bearer por URL HTTPS" }));
+        if (entries.length) rows.push(A.form.secao("Tokens salvos"));
+        for (i = 0; i < entries.length; i++) rows.push(item(entries[i]));
+        return rows;
+    });
+}
 function scrSecurity(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     A.form.run("Segurança", function () {
         var st = System.pinState();   // 0 sem, 1 ativo, 2 corrompido
         var a = [];
+        if (typeof System.keyringList === "function" && typeof Net !== "undefined" &&
+                typeof Net.hasToken === "function") {
+            a.push(A.form.action("Chaveiro", scrKeyring, { sub: "Tokens de serviços e IA" }));
+        }
         a.push(A.form.secao("PIN do Ajustes"));
         a.push(A.form.info("Estado", st === 1 ? "ativo" :
                            (st === 2 ? "corrompido" : "desativado"),
@@ -1052,7 +1105,7 @@ function scrAbout(c) {
         a.push(A.form.secao("Zona de perigo"));
         a.push(A.form.action("Limpar configurações", function () {
             if (UI.confirm("Limpar configurações?",
-                           "Redes Wi-Fi, PIN e brilho serão apagados. Apps e ícones ficam.",
+                           "Wi-Fi, PIN, tokens e brilho serão apagados. Apps e ícones ficam.",
                            { yes: "Continuar" }) &&
                 UI.confirm("Confirmar limpeza", "Limpar todas as configurações agora?",
                            { yes: "Apagar", danger: true })) doReset("configs");

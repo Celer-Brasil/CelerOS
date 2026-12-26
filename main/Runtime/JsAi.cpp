@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Utils/Keyring.h"
 #include "../FileSystem/FileSystem.h"
 #include "../Hardware/AudioPlayer.h"
 #include "../USBDevice/LogSink.h"
@@ -21,16 +22,14 @@
 // AI Bindings - chat LLM (objeto AI, API level 18)
 // =====================================================
 //
-// A chave da API NUNCA entra no JS: vive em /local/<provider>_key.txt
-// (arquivo protegido pelo jail do FS, gravado pelo dono via celerctl
-// push ou file manager da web) e e lida aqui a cada requisicao — trocar
-// a chave nao pede reboot (mesma filosofia do /local/ota_url.txt).
+// O chaveiro tem prioridade sobre o arquivo legado do provedor.
+// Nenhum dos dois caminhos entrega a credencial ao JS.
 //
 // Formato OpenAI-compatible (DeepSeek e OpenRouter falam o mesmo schema):
 // AI.chat(opts, cb) serializa o propio opts com duk_json_encode (o C++ so
 // fixa stream:false e injeta defaults) — nenhuma montagem manual de JSON,
 // nenhum escape de aspas do usuario. opts.provider escolhe a casa ("deepseek"
-// default, "openrouter" para o app Qwen e afins); o campo sai do payload.
+// legado, "openrouter" quando provisionado no chaveiro); o campo sai do payload.
 //
 // O POST roda em task propria (padrao do Net assincrono em JsNet.cpp) e
 // o resultado e entregue ao callback no present() (padrao dos timers em
@@ -73,14 +72,15 @@ static const AiProvider AI_PROVIDERS[] = {
      "/local/deepseek_key.txt", "deepseek-flash", nullptr, nullptr,
      nullptr, nullptr, "https://api.deepseek.com/user/balance"},
     {"openrouter", "https://openrouter.ai/api/v1/chat/completions",
-     "/local/openrouter_key.txt", "qwen/qwen3.8-omni-flash",
+     "/local/openrouter_key.txt", "~deepseek/deepseek-flash-latest",
      "https://os.celer.tec.br", "CelerOS",
      "https://openrouter.ai/api/v1/audio/speech", "google/gemini-3.8-flash-lite-tts",
      "https://openrouter.ai/api/v1/key"},
 };
 static const AiProvider& aiProviderByName(const char* name) {
-    // null/undefined/deepseek = [0]; nome desconhecido tambem cai no [0]
-    // (o chat valida e lanca antes de chegar aqui)
+#if CONFIG_CELEROS_KEYRING
+    if (!name && Keyring::has("openrouter")) return AI_PROVIDERS[1];
+#endif
     for (const AiProvider& p : AI_PROVIDERS) {
         if (name == nullptr || strcmp(name, p.id) == 0) return p;
     }
@@ -172,6 +172,9 @@ static char* aiDupBuf(const char* src, size_t n) {
 }
 
 static std::string aiReadKey(const AiProvider& p) {
+#if CONFIG_CELEROS_KEYRING
+    if (Keyring::has(p.id)) return Keyring::read(p.id, "");
+#endif
     if (!FileSystem::exists(p.keyFile)) return std::string();
     return kstr::trim(FileSystem::readTextFile(p.keyFile));
 }
@@ -259,7 +262,11 @@ void JSBindings::aiReset() {
 // presos nela com o handle vivo (a interna do cao foi a 600 B e o TLS do
 // pedido seguinte nao abria). Acima do teto vao para a PSRAM.
 #define AI_HTTP_BUF 8192
-static HttpClient s_aiHttp;
+static HttpClient s_aiHttp([] {
+    HttpConfig cfg;
+    cfg.followRedirects = false;
+    return cfg;
+}());
 static bool s_aiHttpCfg = false;
 static HttpClient& aiHttp() {
     if (!s_aiHttpCfg) {
@@ -775,6 +782,35 @@ static bool aiWakeWorker(duk_context* ctx) {
     return true;
 }
 
+// O Flash recebe texto. Clientes de voz legados mandam input_audio sem
+// modelo explicito (Qwen, Dog Face, Assistente do Studio).
+static bool aiHasAudio(duk_context* ctx) {
+    duk_idx_t top = duk_get_top(ctx);
+    bool audio = false;
+    duk_get_prop_string(ctx, 0, "messages");
+    if (duk_is_array(ctx, -1)) {
+        auto count = duk_get_length(ctx, -1);
+        for (duk_uarridx_t i = 0; i < count && !audio; ++i) {
+            duk_get_prop_index(ctx, -1, i);
+            if (duk_is_object(ctx, -1)) {
+                duk_get_prop_string(ctx, -1, "content");
+                if (duk_is_array(ctx, -1)) {
+                    auto parts = duk_get_length(ctx, -1);
+                    for (duk_uarridx_t j = 0; j < parts && !audio; ++j) {
+                        duk_get_prop_index(ctx, -1, j);
+                        audio = duk_is_object(ctx, -1) && duk_has_prop_string(ctx, -1, "input_audio");
+                        duk_pop(ctx);
+                    }
+                }
+                duk_pop(ctx);
+            }
+            duk_pop(ctx);
+        }
+    }
+    duk_set_top(ctx, top);
+    return audio;
+}
+
 // true = pedido no ar (o callback dispara 1x); false = ocupado/sem RAM
 // (NENHUM callback). Erros de configuracao lancam (script ve mensagem
 // legivel; o app pode checar AI.configured()/Net.isConnected() antes).
@@ -783,7 +819,7 @@ duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
     duk_require_object(ctx, 0);
     duk_require_callable(ctx, 1);
     jsRequireWifi(ctx, "AI");
-    // Provider (opts.provider): "deepseek" e o default. Nome desconhecido
+    // Provider (opts.provider): nome desconhecido
     // lanca na cara do app — errar a casa mandaria a chave pro lugar errado.
     duk_get_prop_string(ctx, 0, "provider");
     const char* provName = duk_is_string(ctx, -1) ? duk_get_string(ctx, -1) : nullptr;
@@ -794,7 +830,7 @@ duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
     const AiProvider& prov = aiProviderByName(provName);
     std::string key = aiReadKey(prov);
     if (key.empty()) {
-        aiThrow(ctx, "AI: chave ausente (%.60s)", prov.keyFile);
+        aiThrow(ctx, "AI: chave ausente (%.60s)", prov.id);
     }
 
     // Defaults do framework por cima do opts do app
@@ -802,7 +838,8 @@ duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
     duk_del_prop_string(ctx, -1, "provider");  // campo interno: nao viaja no JSON
     putBool(ctx, "stream", 0);  // o runtime nao consome SSE
     if (!duk_has_prop_string(ctx, -1, "model")) {
-        putStr(ctx, "model", prov.defaultModel);
+        bool audio = !strcmp(prov.id, "openrouter") && aiHasAudio(ctx);
+        putStr(ctx, "model", audio ? "qwen/qwen3.8-omni-flash" : prov.defaultModel);
     }
     if (!duk_has_prop_string(ctx, -1, "max_tokens")) {
         putInt(ctx, "max_tokens", 1024);  // limita latencia e o corpo longe do teto
@@ -878,7 +915,7 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
     }
     std::string key = aiReadKey(prov);
     if (key.empty()) {
-        aiThrow(ctx, "AI: chave ausente (%.60s)", prov.keyFile);
+        aiThrow(ctx, "AI: chave ausente (%.60s)", prov.id);
     }
 
     // Texto: obrigatorio. Teto de AI_TTS_MAX_TEXT chars — fala longa e
@@ -1000,7 +1037,7 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
     return 1;
 }
 
-// AI.configured() = DeepSeek; AI.configured("openrouter") checa a casa certa.
+// AI.configured() acompanha o provedor padrao; AI.configured("openrouter") checa a casa certa.
 // Nome desconhecido devolve false (nao lanca: e um detector, nao uma chamada)
 duk_ret_t JSBindings::js_aiConfigured(duk_context *ctx) {
     const char* provName = duk_is_string(ctx, 0) ? duk_get_string(ctx, 0) : nullptr;

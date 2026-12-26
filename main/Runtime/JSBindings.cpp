@@ -1765,6 +1765,11 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         {"setPin", js_setPin, 1},
         {"verifyPin", js_verifyPin, 1},
         {"pinClear", js_pinClear, 0},
+#if CONFIG_CELEROS_KEYRING && CONFIG_CELEROS_UI
+        {"keyringList", js_keyringList, 0},
+        {"keyringEdit", js_keyringEdit, 2},
+        {"keyringRemove", js_keyringRemove, 1},
+#endif
         {"setTimezone", js_setTimezone, 1},
         {"setManualTime", js_setManualTime, 5},
         {"set24hFormat", js_set24hFormat, 1},
@@ -1885,6 +1890,9 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         {"get", js_netGet, 1},
         {"getJSON", js_netGetJSON, 1},
         {"post", js_netPost, 3},
+#if CONFIG_CELEROS_KEYRING
+        {"hasToken", js_hasToken, 1},
+#endif
         {"request", js_netRequest, 1},  // API 49: headers proprios + status
         {"fetch", js_netFetch, 1},      // API 56: espera online + retry + erro tipado
         {"download", js_netDownload, 3},

@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Utils/Keyring.h"
 #include "esp_heap_caps.h"
 #include "../USBDevice/LogSink.h"
 #include "../Display/Layout.h"
@@ -49,6 +50,43 @@ static const char* netCheckUrl(duk_context* ctx, const char* url) {
         duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net: URL longa demais (max 2048)");
     }
     return url;
+}
+
+#if CONFIG_CELEROS_KEYRING
+duk_ret_t JSBindings::js_hasToken(duk_context* ctx) {
+    duk_push_boolean(ctx, Keyring::has(duk_require_string(ctx, 0)));
+    return 1;
+}
+#endif
+
+// A URL e o nome ficam enraizados na pilha ate a resposta, inclusive se
+// forem getters e um timer trocar opts durante o waitOnline.
+static const char* netTokenName(duk_context* ctx) {
+    duk_get_prop_string(ctx, 0, "token");
+    if (duk_is_undefined(ctx, -1)) return nullptr;
+#if CONFIG_CELEROS_KEYRING
+    const char* name = duk_require_string(ctx, -1);
+    if (!*name || strlen(name) != duk_get_length(ctx, -1))
+        duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net: nome de token invalido");
+    return name;
+#else
+    duk_error(ctx, DUK_ERR_ERROR, "Net: chaveiro indisponivel");
+    return nullptr;
+#endif
+}
+
+static std::string netBearer(duk_context* ctx, const char* name, const char* url,
+                             int count, const std::string& type) {
+#if CONFIG_CELEROS_KEYRING
+    if (name) {
+        if (!*url || count || type.find_first_of("\r\n") != std::string::npos)
+            duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net: headers incompativeis com token");
+        auto value = Keyring::read(name, url);
+        if (value.empty()) duk_error(ctx, DUK_ERR_ERROR, "Net: token ausente ou URL nao autorizada");
+        return value;
+    }
+#endif
+    return {};
 }
 
 // Corpo no JsBodySink do JsInternal.h (teto NET_MAX_BODY aplicado no
@@ -160,7 +198,7 @@ duk_ret_t JSBindings::js_netRequest(duk_context *ctx) {
         duk_error(ctx, DUK_ERR_TYPE_ERROR, "Net.request exige {url, method, body, headers}");
     duk_get_prop_string(ctx, 0, "url");
     const char *url = netCheckUrl(ctx, duk_require_string(ctx, -1));
-    duk_pop(ctx);
+    const char* tokenName = netTokenName(ctx);
 
     // method -> HttpMethod (default GET)
     duk_get_prop_string(ctx, 0, "method");
@@ -243,7 +281,11 @@ duk_ret_t JSBindings::js_netRequest(duk_context *ctx) {
     bool transportOk = false;
     int status = 0;
     {
-        HttpClient http;
+        const auto bearer = netBearer(ctx, tokenName, url, headerCount, contentType);
+        HttpConfig config;
+        config.followRedirects = !tokenName;
+        HttpClient http(config);
+        if (tokenName) http.setBearerAuth(bearer);
         http.setTimeout(timeoutMs);
         for (int i = 0; i < headerCount; i++) http.setHeader(hNames[i], hValues[i]);
         // Gotejo do servidor alimenta o TWDT (ver comentario no netFetch):
@@ -328,7 +370,7 @@ duk_ret_t JSBindings::js_netFetch(duk_context *ctx) {
 
     duk_get_prop_string(ctx, 0, "url");
     const char *url = netCheckUrl(ctx, duk_require_string(ctx, -1));
-    duk_pop(ctx);
+    const char* tokenName = netTokenName(ctx);
 
     duk_get_prop_string(ctx, 0, "method");
     const char *method = duk_is_string(ctx, -1) ? duk_get_string(ctx, -1) : "GET";
@@ -442,7 +484,11 @@ duk_ret_t JSBindings::js_netFetch(duk_context *ctx) {
         uint32_t durationMs = 0;
         char why[96] = "";
         {
-            HttpClient http;
+            const auto bearer = netBearer(ctx, tokenName, url, headerCount, contentType);
+            HttpConfig config;
+            config.followRedirects = !tokenName;
+            HttpClient http(config);
+            if (tokenName) http.setBearerAuth(bearer);
             http.setTimeout(timeoutMs);
             for (int i = 0; i < headerCount; i++) http.setHeader(hNames[i], hValues[i]);
             // Gotejo do servidor alimenta o TWDT (ver comentario no netFetch).

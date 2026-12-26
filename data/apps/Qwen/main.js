@@ -9,7 +9,7 @@
 // 2.0.0: UI kit 2.0 (celeros.app.style/icons/caps): cabecalho com acoes
 // (ABC/engrenagem), botao de voz com anel de tempo e medidor de nivel,
 // sheet de modelo/conversa e estados claros de sem microfone/sem rede.
-// ES5 puro (Duktape). A chave fica no aparelho (/local/openrouter_key.txt) -
+// ES5 puro (Duktape). A chave fica no aparelho (chaveiro do sistema) -
 // o app nunca a ve. topbar: false — o chrome e daqui (o cao nao tem touch
 // para o X da faixa e cada face precisa do vidro inteiro).
 //
@@ -120,7 +120,7 @@ function request(audioB64, isRetry) {
     var conf = false;
     try { conf = AI.configured(PROV); } catch (e) { conf = false; }
     if (!conf) {
-        if (answerSink) answerSink({ ok: false, error: "sem chave (tools/push_ai_key.py " + PROV + ")" });
+        if (answerSink) answerSink({ ok: false, error: "OpenRouter: Ajustes > Segurança > Chaveiro" });
         return true;
     }
     if (!online()) { if (answerSink) answerSink({ ok: false, error: "sem WiFi" }); return true; }
@@ -128,6 +128,7 @@ function request(audioB64, isRetry) {
     if (t) { t.busy = true; UI.invalidate(); }
     var opts = {
         provider: PROV,
+        model: audioB64 ? "qwen/qwen3.8-omni-flash" : "~deepseek/deepseek-flash-latest",
         messages: buildPayload(audioB64),
         max_tokens: 300,               // teto curto: resposta rapida, longe do timeout do gateway
         reasoning: { effort: "low" }   // omni e raciocinador: low corta latencia
@@ -341,7 +342,7 @@ function drawCfg(c) {
                     { role: "title", color: ST.text, bg: q.bg, w: q.w,
                       lines: 1, id: 30 });
             var y = q.y + titleH + 4;
-            infoRow("Modelo", "Qwen Omni", q, y); y += rowH;
+            infoRow("Voz / texto", "Qwen / DeepSeek", q, y); y += rowH;
             infoRow("Provedor", "OpenRouter", q, y); y += rowH;
             infoRow("Contexto", "12 mensagens", q, y); y += rowH;
             infoRow("Histórico", msgs.length + " mensagens", q, y);
@@ -480,7 +481,7 @@ if (!hasAI) transcript.err("requer firmware com API >= 18");
 else {
     var conf = false;
     try { conf = AI.configured(PROV); } catch (e) { conf = false; }
-    if (!conf) transcript.err("sem chave: rode tools/push_ai_key.py " + PROV);
+    if (!conf) transcript.err("OpenRouter: Ajustes > Segurança > Chaveiro");
 }
 if (!HAS_MIC) transcript.note("sem microfone aqui: use o teclado");
 else if (!onlineState) transcript.note("sem rede: o microfone volta quando o Wi-Fi voltar");

@@ -33,6 +33,9 @@ function netOnline() {
         return !!Net.isConnected();
     } catch (e) { return false; }
 }
+function viaRouter() {
+    return typeof Net.hasToken === "function" && Net.hasToken("openrouter");
+}
 function keyOk() {
     try { return !!AI.configured(); } catch (e) { return false; }
 }
@@ -92,7 +95,7 @@ function runChat() {
     var histRows = null;
 
     function welcome() {
-        t.note(fit("Pergunte algo. A chave DeepSeek fica no aparelho."));
+        t.note(fit("Pergunte algo. Tokens em Ajustes > Segurança."));
     }
     function resetChat() {
         t.clear();
@@ -117,7 +120,7 @@ function runChat() {
         if (!ia.ok) return "sem IA no firmware";
         if (!keyOk()) return "sem chave";
         if (ia.hist.length) return ia.hist.length + " mensagens";
-        return "DeepSeek - pronto";
+        return viaRouter() ? "OpenRouter - pronto" : "DeepSeek - pronto";
     }
     function statusColor() {
         if (ia.busy) return T.accent;
@@ -180,7 +183,7 @@ function runChat() {
                 infoRow("Modelo", "DeepSeek Flash", q, y); y += rowH;
                 infoRow("Contexto", "12 mensagens", q, y); y += rowH;
                 infoRow("Histórico", ia.hist.length + " mensagens", q, y); y += rowH;
-                infoRow("Chave", keyOk() ? "configurada" : "ausente", q, y,
+                infoRow("Chave", keyOk() ? (viaRouter() ? "OpenRouter" : "DeepSeek") : "ausente", q, y,
                         keyOk() ? T.ok : T.err);
                 if (A.style.button(ia.busy ? "Cancelar resposta" : "Limpar conversa",
                                    q.x, q.y + titleH + 10 + rowH * 4, q.w, 30,

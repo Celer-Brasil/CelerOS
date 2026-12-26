@@ -1,4 +1,5 @@
 #include "CelerShell.h"
+int cmdKeyring(int, char**, CelerShell::PrintFn, void*);
 #include "sdkconfig.h"
 #if CONFIG_CELEROS_BLUETOOTH
 #include "../Bluetooth/CelerNet.h"
@@ -2520,6 +2521,9 @@ const ShellCmd kCommands[] = {
     {"crash", cmdCrash},
     {"debug", cmdDebug},
     {"wifi", cmdWifi},
+#if CONFIG_CELEROS_KEYRING
+    {"keyring", cmdKeyring},
+#endif
 #if CONFIG_CELEROS_DEBUG_BRIDGE
     {"bridge", cmdBridge},
 #endif

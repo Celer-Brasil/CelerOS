@@ -156,6 +156,9 @@ if(CONFIG_CELEROS_JS_NATIVE)
     list(APPEND CELEROS_SRCS "Runtime/JsNative.cpp")
 endif()
 
+if(CONFIG_CELEROS_KEYRING)
+    list(APPEND CELEROS_SRCS "Utils/Keyring.cpp" "USBDevice/KeyringImport.cpp")
+endif()
 # Objeto AI (API 18/24): ~10 KB de transporte LLM/TTS. Desligado na CYD, onde
 # os apps de IA ja estao fora da imagem de dados (boards/cyd/data-exclude.txt).
 if(CONFIG_CELEROS_JS_AI)
@@ -431,7 +434,7 @@ endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CELEROS_VERSION="1.21.0"
-    CELEROS_API_LEVEL=65
+    CELEROS_API_LEVEL=66
 )
 
 # F3: app JS em task propria ("celerapp") — opt-in via Kconfig

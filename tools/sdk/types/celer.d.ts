@@ -1,7 +1,7 @@
 // celer.d.ts — tipos da API JS do CelerOS para o editor (IntelliSense).
 // ARTEFATO GERADO por `node tools/sdk/celer.js types` (manifest do firmware
 // + guia pt-BR). Nao editar a mao; o `celer.js check` acusa drift.
-// API level 65 — 416 funcoes.
+// API level 66 — 420 funcoes.
 
 interface CelerTheme {
     bg: number; card: number; raised: number; stroke: number;
@@ -331,6 +331,15 @@ declare const System: {
     verifyPin(pin: string): any;
     /** @permission "system" */
     pinClear(): void;
+    /** retorna os metadados [{name, url}] para apps com permissão system. */
+    /** @permission "system" */
+    keyringList(): { name: string; url: string }[];
+    /** abre o teclado nativo mascarado para cadastrar ou substituir um token. Exige system. Use URL vazia para os provedores de IA. */
+    /** @permission "system" */
+    keyringEdit(name: string, url: string): boolean | null;
+    /** remove o cadastro para todos os apps e retorna true em caso de sucesso. Exige system. */
+    /** @permission "system" */
+    keyringRemove(name: string): boolean;
     /** @permission "system" */
     setTimezone(tz: number): any;
     /** @permission "system" */
@@ -515,6 +524,9 @@ declare const Net: {
     /** executa um HTTP POST. Lança erro se o WiFi não estiver conectado. */
     /** @permission "net" */
     post(url?: string, body?: string, contentType?: number): any;
+    /** informa se há um cadastro com esse nome, sem validar o token no servidor. */
+    /** @permission "net" */
+    hasToken(name: string): boolean;
     /** requisição com cabeçalhos próprios e status visível. (API 49) */
     /** @permission "net" */
     request(opts?: Record<string, any>): any;

@@ -439,6 +439,10 @@ public:
     static duk_ret_t js_md5(duk_context *ctx);
     static duk_ret_t js_setPin(duk_context *ctx);
     static duk_ret_t js_verifyPin(duk_context *ctx);
+    static duk_ret_t js_keyringList(duk_context *ctx);
+    static duk_ret_t js_keyringEdit(duk_context *ctx);
+    static duk_ret_t js_keyringRemove(duk_context *ctx);
+    static duk_ret_t js_hasToken(duk_context *ctx);
     static duk_ret_t js_pinClear(duk_context *ctx);
     static duk_ret_t js_pinState(duk_context *ctx);
     static duk_ret_t js_webAuthInfo(duk_context *ctx);
@@ -481,8 +485,7 @@ public:
     static void netAsyncReset();
 
     // AI (API 18): chat LLM com callback (DeepSeek/OpenRouter pelo
-    // opts.provider). A chave fica no aparelho (/local/<provider>_key.txt,
-    // protegida pelo jail do FS) e nunca entra no JS
+    // opts.provider). A chave fica no aparelho (chaveiro ou arquivo legado) e nunca entra no JS
     static duk_ret_t js_aiChat(duk_context *ctx);        // opts + cb 1x
     static duk_ret_t js_aiSpeak(duk_context *ctx);       // opts + cb 1x (TTS, API 24)
     static duk_ret_t js_aiWarm(duk_context *ctx);        // [provider] -> abre o TLS antes (API 24)

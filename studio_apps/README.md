@@ -19,8 +19,8 @@ node tools/sdk/celer.js studio studio_apps/Painel serve --open
 node tools/sdk/celer.js studio studio_apps/Painel deploy      # app.zip
 ```
 
-`Assistente` precisa de chave de IA no aparelho (`/local/openrouter_key.txt`,
-ver `tools/push_ai_key.py`); no harness o `test/studio` injeta respostas
+`Assistente` precisa de chave de IA no aparelho (Ajustes > Segurança > Chaveiro > OpenRouter ou
+`python3 tools/keyring.py -p PORT openrouter`); no harness o `test/studio` injeta respostas
 falsas.
 
 ## Estrutura

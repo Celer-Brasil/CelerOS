@@ -45,6 +45,12 @@ function makeEnv() {
     var iters = 0;
     var LIMIT = 200000;
     var env = {};
+    var tokens = Object.create(null);
+    function checkToken(o) {
+        if (!o || o.token === undefined) return;
+        if (!tokens[o.token] || tokens[o.token] !== o.url || Object.keys(o.headers || {}).length ||
+            /[\r\n]/.test(o.contentType || '')) throw new Error('Net: token ausente ou URL nao autorizada');
+    }
 
     // ---- I2C (API 54): bus em memoria. Devices = { regs: {reg: byte} };
     // writeReg/readReg auto-incrementam o registrador como o PCA9685 (e a
@@ -1225,6 +1231,22 @@ function makeEnv() {
     setPin: function() { return true; },
     verifyPin: function() { return true; },
     pinClear: function() { log.push('[pin] clear'); return true; },
+    keyringList: function() {
+        return Object.keys(tokens).map(function(name) { return { name: name, url: tokens[name] }; });
+    },
+    keyringEdit: function(name, url) {
+        if (!/^[a-z0-9-][a-z0-9_-]{0,14}$/.test(name)) return false;
+        if (name === 'openrouter' || name === 'deepseek') {
+            if (url !== '') return false;
+        } else if (!/^https:\/\/[a-z0-9.-]+\//i.test(url)) return false;
+        tokens[name] = url;
+        return true;
+    },
+    keyringRemove: function(name) {
+        if (tokens[name] === undefined) return false;
+        delete tokens[name];
+        return true;
+    },
     pinState: function() { return 0; },
     md5: function() { return 'd41d8cd98f00b204e9800998ecf8427e'; },
     setting: function() { return ''; },
@@ -1397,10 +1419,12 @@ function makeEnv() {
     get: function() { return null; },
     getJSON: function() { return null; },
     post: function() { return null; },
-    request: function() { return null; },  // API 49: {status, body} ou null
+    hasToken: function(name) { return tokens[name] !== undefined; },
+    request: function(opts) { checkToken(opts); return null; },  // API 49: {status, body} ou null
     // API 56: Net.fetch devolve SEMPRE o objeto tipado. Scriptavel por
     // __harness.netResponse ({status, body, truncated}) e __harness.netOffline.
     fetch: function(opts) {
+        checkToken(opts);
         var o = opts || {};
         env.__harness.netFetches.push(String(o.url || ''));
         var r = env.__harness.netResponse;
@@ -1469,14 +1493,18 @@ function makeEnv() {
     var aiCb = null, aiResponse = null, aiSpeakResult = null;
     var aiChats = [];
     var aiSpeaks = [];
-    var AI_MODELS = { deepseek: 'deepseek-flash', openrouter: 'qwen/qwen3.8-omni-flash' };
+    var AI_MODELS = { deepseek: 'deepseek-flash', openrouter: '~deepseek/deepseek-flash-latest' };
     env.AI = {
     chat: function(opts, cb) {
         // mesmos defaults do JsAi.cpp: o app pode confiar neles (o
         // provider e consumido aqui e sai do payload, como no firmware)
-        var prov = opts.provider || 'deepseek';
+        var prov = opts.provider || (env.Net.hasToken('openrouter') ? 'openrouter' : 'deepseek');
         delete opts.provider;
-        if (!opts.model) opts.model = AI_MODELS[prov] || AI_MODELS.deepseek;
+        var audio = (opts.messages || []).some(function(m) {
+            return Array.isArray(m.content) && m.content.some(function(part) { return !!part.input_audio; });
+        });
+        if (!opts.model) opts.model = audio && prov === 'openrouter' ?
+            'qwen/qwen3.8-omni-flash' : AI_MODELS[prov] || AI_MODELS.deepseek;
         if (!opts.max_tokens) opts.max_tokens = 1024;
         opts.stream = false;
         aiChats.push(JSON.stringify(opts));
@@ -1520,14 +1548,14 @@ function makeEnv() {
     configured: function(p) {
         if (env.__aiConfigured === false) return false;
         var keys = env.__aiKeys || {};
-        return keys[p || 'deepseek'] !== false;
+        return keys[p || (env.Net.hasToken('openrouter') ? 'openrouter' : 'deepseek')] !== false;
     },
     cancel: function() { var had = aiCb !== null; aiCb = null; return had; },
     // AI.warm (API 24): melhor esforco, sem callback nem slot
     warm: function(p) {
         if (env.__aiConfigured === false) return false;
         var keys = env.__aiKeys || {};
-        return keys[p || 'deepseek'] !== false && aiCb === null;
+        return keys[p || (env.Net.hasToken('openrouter') ? 'openrouter' : 'deepseek')] !== false && aiCb === null;
     }
     };
 
@@ -5461,6 +5489,34 @@ function holdFrames(x, y, n) {
           joinLog(r2.log).indexOf('sem chave') >= 0, r2.err || joinLog(r2.log));
 })();
 
+(function() {
+    console.log('Chaveiro (API 66):');
+    var e = makeEnv(), url = 'https://example.org/api';
+    check('token generico', e.System.keyringEdit('tempo', url) && e.Net.hasToken('tempo'));
+    check('metadados sem segredo', JSON.stringify(e.System.keyringList()) ===
+          JSON.stringify([{name:'tempo', url:url}]));
+    check('provedor reservado', !e.System.keyringEdit('openrouter', url));
+    e.Net.request({url:url, token:'tempo'});
+    function refused(opts) { try { e.Net.fetch(opts); } catch (err) { return true; } return false; }
+    check('nega outro destino', refused({url:url + '/extra', token:'tempo'}));
+    check('nega Host injetado', refused({url:url, token:'tempo', headers:{Host:'example.net'}}));
+    check('remocao revoga', e.System.keyringRemove('tempo') && refused({url:url, token:'tempo'}));
+    e.System.keyringEdit('openrouter', '');
+    e.AI.chat({messages:[{content:[{input_audio:{}}]}]}, function() {});
+    e.AI.chat({messages:[], model:'outro'}, function() {});
+    check('audio e modelo explicito', JSON.parse(e.__harness.aiChats[0]).model === 'qwen/qwen3.8-omni-flash' &&
+        JSON.parse(e.__harness.aiChats[1]).model === 'outro');
+    var r = runApp('data/apps/Chat IA/main.js', function(env) {
+        env.System.keyringEdit('openrouter', '');
+        env.__aiKeys = {deepseek:false};
+        env.Net.isConnected = function() { return true; };
+        env.__harness.typeLine('oi');
+        for (var i = 0; i < 30; i++) env.__harness.System.delay(20);
+    });
+    check('Chat IA usa o alias do OpenRouter', !r.err && r.env.__harness.aiChats.length > 0 &&
+        JSON.parse(r.env.__harness.aiChats[0]).model === '~deepseek/deepseek-flash-latest', r.err || '');
+})();
+
 // --- Chat IA: arrasto rever a conversa (area rolavel do toolkit UI) -----------
 (function() {
     console.log('Chat IA (arrasto):');
@@ -5624,7 +5680,7 @@ function holdFrames(x, y, n) {
           r.log.indexOf('ola') >= 0 && j.indexOf('Oi do servidor.') >= 0, j);
     var req = r.env.__harness.aiChats[0] || '';
     check('payload de texto puro (sem input_audio)',
-          req.indexOf('input_audio') < 0 && req.indexOf('qwen/qwen3.8-omni-flash') >= 0, req.slice(0, 200));
+          req.indexOf('input_audio') < 0 && req.indexOf('~deepseek/deepseek-flash-latest') >= 0, req.slice(0, 200));
 })();
 
 // --- Harness fiel (F4): API level do firmware, relogio que anda, Net async,

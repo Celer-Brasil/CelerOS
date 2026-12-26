@@ -22,7 +22,7 @@ const { validateProject } = require('./validate');
 const PROVIDERS = {
     openrouter: {
         url: 'https://openrouter.ai/api/v1/chat/completions',
-        model: 'qwen/qwen3.8-omni-flash',
+        model: '~deepseek/deepseek-flash-latest',
         keys: ['CELER_STUDIO_AI_KEY', 'OPENROUTER_API_KEY'],
     },
     deepseek: {

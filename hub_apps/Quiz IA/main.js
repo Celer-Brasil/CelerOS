@@ -133,7 +133,7 @@ function nextQuestion() {
     answered = -1;
     q = null;
     if (!iaLigada() || !A.net.online()) {
-        aviso = iaLigada() ? "sem Wi-Fi: banco offline" : "IA sem chave: banco offline";
+        aviso = iaLigada() ? "sem Wi-Fi: banco offline" : "Sem token: quiz offline";
         q = pickOffline();
         goState("quiz");
         return;
@@ -142,11 +142,16 @@ function nextQuestion() {
     var sys = "Você gera perguntas de quiz em português do Brasil. Responda SOMENTE com um objeto JSON exato, sem texto ao redor, no formato {\"q\":\"pergunta curta\",\"a\":[\"alternativa 1\",\"alternativa 2\",\"alternativa 3\",\"alternativa 4\"],\"c\":índice_da_correta_0_a_3}. As 4 alternativas devem ser plausíveis e embaralhadas; a pergunta deve ser curta.";
     var ok = false;
     try {
-        ok = AI.chat({
+        var opts = {
             messages: [{ role: "system", content: sys },
                        { role: "user", content: "Tema: " + TOPICS[topic] + ". Dificuldade: " + DIFS[dif] + ". Gere UMA pergunta." }],
             max_tokens: 400
-        }, function (r) {
+        };
+        if (typeof Net.hasToken === "function" && Net.hasToken("openrouter")) {
+            opts.provider = "openrouter";
+            opts.reasoning = { enabled: false };
+        }
+        ok = AI.chat(opts, function (r) {
             if (state !== "wait") return;        // saiu/cancelou: nao atropela
             var parsed = (r && r.ok && r.content) ? parseQuestion(r.content) : null;
             if (parsed) { q = parsed; aiCount++; aviso = ""; }

@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Utils/Keyring.h"
 #include "sdkconfig.h"
 #if CONFIG_CELEROS_BLUETOOTH
 #include "../Pack/Resources.h"
@@ -342,6 +343,11 @@ duk_ret_t JSBindings::js_factoryReset(duk_context *ctx) {
     present();  // chamada bloqueante: o que o app desenhou aparece antes
     const char* mode = duk_is_string(ctx, 0) ? duk_require_string(ctx, 0) : "configs";
 
+#if CONFIG_CELEROS_KEYRING
+    if (!Keyring::clear()) { duk_push_false(ctx); return 1; }
+#endif
+    FileSystem::deleteFile("/local/openrouter_key.txt");
+    FileSystem::deleteFile("/local/deepseek_key.txt");
     if (strcmp(mode, "total") == 0) {
         // LittleFS inteiro (apps + icones + configs). Recuperacao exige
         // reflashe de data/ (tools/flash_data.sh) ou celerctl apps install.

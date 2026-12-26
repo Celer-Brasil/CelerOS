@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Provisiona chaves de IA no aparelho.
+"""Provisiona chaves de IA em firmware legado.
+
+A partir da API 66 prefira tools/keyring.py: entradas do chaveiro tem
+prioridade sobre os arquivos legados e os tokens nao trafegam em claro.
 
 Le a chave do .env na raiz do repo e grava /local/<provider>_key.txt no
 device via celerctl push. A chave NUNCA vai para o git (o .gitignore cobre
@@ -48,6 +51,8 @@ def main():
         names = "|".join(PROVIDERS)
         print(f"uso: {sys.argv[0]} <{names}> [-p PORT ...]", file=sys.stderr)
         return 1
+    print("aviso: envio legado em texto claro. Na API 66 use tools/keyring.py "
+          "(o chaveiro tem prioridade).", file=sys.stderr)
     provider = sys.argv[1]
     env_var, key_path, prefix = PROVIDERS[provider]
     key = read_env_key(env_var)

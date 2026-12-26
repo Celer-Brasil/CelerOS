@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Utils/Keyring.h"
 #include <string.h>
 #include "../USBDevice/LogSink.h"
 #include "../Kernel/Core/CelerKernel.h"
@@ -21,6 +22,7 @@
 #include "../Launcher/Screens.h"
 #include <lgfx/v1/misc/DataWrapper.hpp>
 #include <cstring>
+#include <algorithm>
 #include <new>  // std::nothrow (KeyboardScreen sem abortar no heap cheio)
 #include "JsInternal.h"
 #include "../Hardware/Buttons.h"
@@ -61,6 +63,12 @@ duk_ret_t JSBindings::js_prompt(duk_context *ctx) {
         }
         duk_pop(ctx);
     }
+    int limit = 64;
+    if (duk_is_object(ctx, 2)) {
+        duk_get_prop_string(ctx, 2, "maxLen");
+        if (duk_is_number(ctx, -1)) limit = std::clamp(duk_get_int(ctx, -1), 1, 256);
+        duk_pop(ctx);
+    }
     char hint = parseHint(ctx, 2);  // API 11: {hint:"num"}
     // API 14: {nullOnCancel:true} — cancelar (X) devolve null em vez de ""
     // (o "" de sempre nao distingue cancelar de confirmar vazio; opt-in para
@@ -87,7 +95,7 @@ duk_ret_t JSBindings::js_prompt(duk_context *ctx) {
     // atravessaria o loop C++ do teclado) — retomam no proximo present.
     bool exitReq = false;
     bool cancelled = false;
-    std::string result = kui::getString(initial, prompt, 64, mask, hint, [&exitReq]() {
+    std::string result = kui::getString(initial, prompt, limit, mask, hint, [&exitReq]() {
         Buttons::tick(true);
         ScreenPower::tick(true);
         ScreenCapture::service();
@@ -318,3 +326,47 @@ duk_ret_t JSBindings::js_keypadClose(duk_context *ctx) {
     return 0;
 }
 
+
+#if CONFIG_CELEROS_KEYRING
+// A entrada do token fica no teclado nativo. Nem Ajustes recebe o valor.
+duk_ret_t JSBindings::js_keyringEdit(duk_context* ctx) {
+    const char* name = duk_require_string(ctx, 0);
+    const char* url = duk_require_string(ctx, 1);
+    if (!Keyring::valid(name, url)) { duk_push_false(ctx); return 1; }
+    present();
+    bool exit = false, cancel = false;
+    std::string token = kui::getString("", std::string("Token: ") + name, Keyring::MaxToken + 1,
+        true, 0, [&exit]() {
+            Buttons::tick(true);
+            ScreenPower::tick(true);
+            ScreenCapture::service();
+            exit = s_appExitPending || LauncherUI::consumeAppExitRequest();
+            return !exit;
+        }, &cancel);
+    s_frameDirty = true;
+    CelerKernel::noteAppYield();
+    bool ok = !exit && !cancel && Keyring::save(name, url, token.c_str());
+    explicit_bzero(token.data(), token.size());
+    if (exit) throwAppExit(ctx);
+    if (cancel) duk_push_null(ctx);
+    else duk_push_boolean(ctx, ok);
+    return 1;
+}
+
+duk_ret_t JSBindings::js_keyringList(duk_context* ctx) {
+    duk_push_array(ctx);
+    unsigned i = 0;
+    for (const auto& entry : Keyring::list()) {
+        duk_push_object(ctx);
+        putStr(ctx, "name", entry.name.c_str());
+        putStr(ctx, "url", entry.url.c_str());
+        duk_put_prop_index(ctx, -2, i++);
+    }
+    return 1;
+}
+
+duk_ret_t JSBindings::js_keyringRemove(duk_context* ctx) {
+    duk_push_boolean(ctx, Keyring::remove(duk_require_string(ctx, 0)));
+    return 1;
+}
+#endif

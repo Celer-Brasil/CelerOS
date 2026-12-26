@@ -134,4 +134,71 @@ exports.suite = function(runApp, check) {
     });
     check('recusa arquivo invalido, largura zero e avisa se nao gravou',
           /Projeto inválido[\s\S]*De 0,01[\s\S]*100,00 m²[\s\S]*Falha ao gravar/.test(bad.log.join(' ')));
+    var A = require('./agent');
+    var room = {op:'add', kind:'room', p:[[1,2],[5.25,7]], name:'Sala'};
+    var lot = {op:'add', kind:'lot', p:[[0,0],[12,0],[12,20],[0,20]]};
+    var answer = JSON.stringify({ops:[lot, room]});
+    var original = A.proposal([], answer, G).items;
+    var patch = A.proposal(original, JSON.stringify({ops:[
+        {op:'remove', id:1}, {op:'set', id:2, kind:'room', p:[[1,2],[7,7]], name:'Sala'},
+        {op:'add', kind:'dim', p:[[1,2],[7,2]], off:-0.75}
+    ]}), G);
+    var req = A.request(original, 1, 'Amplie a sala');
+    var input = JSON.parse(req.messages[1].content);
+    check('modelo e contexto em metros, com selecao e sem mutar a planta',
+          req.model === '~deepseek/deepseek-flash-latest' && req.provider === 'openrouter' &&
+          input.selecionado === 2 && input.objetos[1].p[1][0] === 5.25 &&
+          original.length === 2 && original[1].p[1][0] === 525 &&
+          patch.items[0].p[1][0] === 700 && patch.items[1].off === -75);
+    check('rejeita a proposta inteira se uma operacao falhar', [
+        {op:'remove',id:3}, {op:'run',id:1}, {op:'add',kind:'line',p:[[0,0],['2',1]]},
+        {op:'add',kind:'lot',p:[[0,0],[5,5],[0,6],[6,0]]},
+        {op:'add',kind:'room',p:[[0,0],[0,4]]}
+    ].every(function(op) {
+        try { A.proposal(original, JSON.stringify({ops:[room,op]}), G); }
+        catch (e) { return original.length === 2; }
+        return false;
+    }));
+    function online(h, env) {
+        env.Net.hasToken = function(k) { return k === 'openrouter'; };
+        env.Net.isConnected = function() { return true; };
+        h.setAiResponse({ok:true,content:answer});
+    }
+    var ai = run(function(h, env) {
+        online(h, env);
+        h.pushPrompt(['Lote com uma sala', 'IA']);
+        h.tap(307, 30); h.tap(875, 360); h.tap(950, 552);
+        h.tap(881, 357); h.tap(881, 357); h.tap(890, 553);
+        h.tap(760, 32); h.tap(877, 32); h.tap(570, 32);
+    });
+    check('texto, comparar, aplicar, desfazer e refazer o lote todo',
+          ai.log.indexOf('Original') !== -1 && read(ai, 'IA').length === 2 &&
+          ai.env.__harness.aiChats[0].indexOf('Lote com uma sala') >= 0);
+    var dictated = run(function(h, env) {
+        online(h, env);
+        env.AI.transcribe = function(o, cb) {
+            env.language = o.language;
+            env.audio = o.audio;
+            env.setTimeout(function() { cb({ok:true,text:'Um lote de doze por vinte'}); }, 0);
+            return true;
+        };
+        h.pushPrompt(['Lote de 12 por 20 com sala']);
+        h.tap(307, 30); h.tap(890, 421); h.tap(890, 553); h.tap(890, 408);
+        h.tap(870, 360); h.tap(950, 552); h.tap(890, 488); // descartar
+        h.tap(570, 32);
+    });
+    check('STT em portugues, revisao antes de gerar e descarte sem alterar',
+          dictated.env.language === 'pt' && /^UklGR/.test(dictated.env.audio) &&
+          dictated.log.indexOf('Um lote de doze por vinte') >= 0 &&
+          dictated.env.__harness.aiChats.length === 1 &&
+          dictated.env.__harness.aiChats[0].indexOf('Lote de 12 por 20 com sala') >= 0 &&
+          dictated.log.indexOf('Desenhe algo primeiro.') >= 0);
+    var offline = run(function(h, env) {
+        env.AI.transcribe = undefined;
+        env.Net.hasToken = function() { return false; };
+        h.tap(307, 30); h.tap(890, 421); h.tap(890, 485); h.tap(950, 552);
+    });
+    check('chave ausente e API sem STT nao acionam microfone nem agente',
+          !offline.env.__harness.mic.on && !offline.env.__harness.aiChats.length &&
+          offline.log.join(' ').indexOf('Chaveiro') >= 0);
 };

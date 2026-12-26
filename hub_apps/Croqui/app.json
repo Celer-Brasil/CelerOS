@@ -1,15 +1,15 @@
 {
   "name": "Croqui CAD",
   "packageName": "celeros.croqui",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "CelerOS",
   "type": "App",
   "category": "Utility",
-  "api": 32,
+  "api": 66,
   "boards": ["guition-s31"],
   "requires": ["psram"],
   "topbar": false,
-  "permissions": ["fs"],
-  "description": "Esboços de arquitetura no Guition S31. Trace terrenos, ambientes e cotas em metros, confira áreas e perímetros e exporte o desenho em DXF.",
-  "changelog": "1.1.0 - Ferramentas com ícones, prévia ao arrastar, encaixe ortogonal, ambientes coloridos com nomes, duplicação e edição de medidas.\n1.0.0 - Desenho por toque ou medidas, grade, edição de vértices, desfazer e refazer, projetos locais e exportação DXF."
+  "permissions": ["fs", "net", "mic"],
+  "description": "Esboços de arquitetura no Guition S31. Desenhe e edite por toque, texto ou voz com IA, confira áreas e perímetros e exporte o desenho em DXF.",
+  "changelog": "1.2.0 - Crie e edite com DeepSeek Flash pelo OpenRouter. Ditado em português com STT do sistema (API 67), comparação e desfazer em uma etapa.\n1.1.0 - Ferramentas com ícones, prévia ao arrastar, encaixe ortogonal, ambientes coloridos com nomes, duplicação e edição de medidas.\n1.0.0 - Desenho por toque ou medidas, grade, edição de vértices, desfazer e refazer, projetos locais e exportação DXF."
 }

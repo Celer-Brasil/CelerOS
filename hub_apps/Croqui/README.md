@@ -2,6 +2,19 @@
 
 O Croqui abre com uma planta de exemplo editável. Toque em **Novo** para começar uma folha vazia ou em **Abrir** para recuperar um projeto salvo. Os desenhos da versão 1.0 continuam funcionando. O asterisco indica alterações em aberto.
 
+## Desenhar e editar com IA
+
+Use a API 66 ou superior para texto. Para ditar, use um firmware com o STT do sistema (API 67) e microfone. Conecte o Wi-Fi e cadastre o serviço `openrouter` em **Ajustes > Segurança > Chaveiro**. O sistema usa o token sem revelar a chave ao Croqui. O desenho manual funciona sem conexão.
+
+1. Comece em **Novo** ou abra o projeto. Para modificar um objeto específico, selecione-o em **Editar**. Conclua ou cancele qualquer traço em andamento.
+2. Toque em **IA** e **Digitar**. Experimente “Desenhe um terreno de 12 por 20 m com uma sala de 4 por 5 m no centro”. **Usar exemplo** preenche o campo.
+3. Para ditar, toque em **Falar** e depois em **Parar**, ou aguarde dez segundos. **Descartar** apaga o áudio da sessão. **Transcrever** envia o áudio pelo STT do CelerOS ao OpenRouter. Revise o texto em português e use **Editar texto** para corrigir medidas.
+4. **Gerar** envia o pedido, a seleção e os objetos da planta, incluindo nomes e coordenadas em metros, ao modelo `~deepseek/deepseek-flash-latest` pelo OpenRouter. O serviço pode cobrar pelas duas chamadas. O app não grava o áudio nem os pedidos no projeto.
+5. Confira a prévia e a contagem de inclusões, alterações e exclusões. Use **Ver original** para comparar e **Ver prévia** para retornar. **Revisar pedido** permite gerar outra proposta a partir da planta original.
+6. Toque em **Aplicar** ou **Descartar**. Depois de aplicar, experimente “Amplie a sala para 6 por 5 metros” ou “Cote o recuo entre a sala e a lateral esquerda do terreno”. **Desfazer** reverte a proposta inteira. Salve o projeto quando quiser manter o resultado.
+
+O Croqui só aceita operações de desenho válidas. Confira também se a distribuição atende ao que você pediu. Os testes de geometria não garantem que os ambientes caibam dentro do terreno ou que respeitem recuos e normas.
+
 ## Desenhar um lote de 12,50 × 20 m
 
 1. Toque em **Novo** e mantenha **Terreno** selecionado.
@@ -23,6 +36,6 @@ O Croqui abre com uma planta de exemplo editável. Toque em **Novo** para começ
 
 ## Arquivos e instalação
 
-O app usa apenas a permissão de arquivos. O projeto editável fica em `/local/data/celeros.croqui/<nome>.json`. **DXF** cria uma cópia para CAD em formato ASCII R12, com uma unidade por metro. Os nomes saem sem acentos na camada NOMES. As cotas são linhas e textos, sem vínculos paramétricos. A visibilidade das cotas do lote também controla sua inclusão no DXF. Para copiar um arquivo chamado Lote para o computador, use `python3 tools/celerctl.py pull /local/data/celeros.croqui/Lote.dxf Lote.dxf`.
+O app solicita acesso aos arquivos, à rede e ao microfone. O projeto editável fica em `/local/data/celeros.croqui/<nome>.json`. **DXF** cria uma cópia para CAD em formato ASCII R12, com uma unidade por metro. Os nomes saem sem acentos na camada NOMES. As cotas são linhas e textos, sem vínculos paramétricos. A visibilidade das cotas do lote também controla sua inclusão no DXF. Para copiar um arquivo chamado Lote para o computador, use `python3 tools/celerctl.py pull /local/data/celeros.croqui/Lote.dxf Lote.dxf`.
 
 Instale pela loja do CelerOS ou a partir da raiz deste repositório com `python3 tools/celerctl.py apps install hub_apps/Croqui`. O app dispensa o carregador de código nativo. Para visualizar a tela inicial no emulador, execute `node tools/sdk/celer.js emu hub_apps/Croqui --out /tmp/croqui.png`.

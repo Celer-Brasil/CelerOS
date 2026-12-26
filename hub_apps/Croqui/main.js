@@ -157,7 +157,7 @@
     }
     // O teclado numerico do sistema nao tem virgula. Este editor mantem
     // os dois campos e a previa na tela ate o usuario aplicar a medida.
-    var pad = null;
+    var pad = null, designer = null;
     function rectangular(e) {
         return e.kind === 'lot' && e.p.length === 4 && e.p.every(function(a, i) {
             var b = e.p[(i + 1) % 4];
@@ -426,8 +426,8 @@
         icon('ruler', 34, 32, T.onAccent);
         label('Croqui', 64, 32, T.text, 4, 2);
         System.drawFastVLine(164, 17, 30, T.stroke);
-        label((file || 'Sem título').slice(0, 16) +
-              (draft.length || JSON.stringify(items) !== saved ? ' *' : ''), 181, 32, T.text);
+        label((file || 'Sem título').slice(0, 10) +
+              (draft.length || JSON.stringify(items) !== saved ? ' *' : ''), 173, 32, T.text);
         System.fillCircle(18, Y + 16, 4, message ? T.warn : aqua);
         label(hint(), 32, Y + 16, message ? T.warn : T.text);
     }
@@ -479,7 +479,23 @@
             if (button('Cancelar', x + 112, 321, 108, 48, false, !draft.length)) draft = [];
         }
     }
+    function finishDesign(plan) {
+        designer = null;
+        if (plan) {
+            commit(plan.items, plan.index);
+            pan = false; tool = 'edit';
+            P.fit(items, draft);
+            message = 'Alterações aplicadas. Use Desfazer para voltar à planta anterior.';
+        }
+        UI.invalidate();
+    }
     function controls() {
+        if (pict('ai', 'IA', 273, 5, 71, 54, false, false, true)) {
+            if (draft.length) return warn('Conclua ou cancele o traço antes de usar a IA.');
+            designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign);
+            UI.invalidate();
+            return;
+        }
         if (pict('newFile', 'Novo', 352, 5, 78, 54, false, false, true) && discard()) return reset([], '');
         if (pict('folder', 'Abrir', 438, 5, 78, 54, false, false, true)) return openList();
         if (pict('save', 'Salvar', 524, 5, 88, 54, true, false, true)) return save(false);
@@ -511,7 +527,8 @@
     reset(example(), 'Exemplo');
     while (true) {
         var full = UI.begin(T.card), touch = UI.touch();
-        if (pad) padScreen();
+        if (designer) designer(full);
+        else if (pad) padScreen();
         else if (files) picker(full);
         else {
             input(touch);

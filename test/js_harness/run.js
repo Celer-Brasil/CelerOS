@@ -5980,6 +5980,43 @@ function holdFrames(x, y, n) {
     check('sem config heartbeat e null', cloud.heartbeat(null, true) === null);
 })();
 
+// --- Servicos preguicosos: o motor so entra no heap quando ha trabalho -----
+(function() {
+    console.log('Servicos preguicosos (Celer Agent e App Store):');
+    var r = runApp('data/apps/Celer Agent/service.js', function() {});
+    check('agente sem config sobe sem erro', r.err === null, r.err || '');
+    check('agente sem config registra o motivo',
+          String(r.env.Storage.get('last_error', '')).indexOf('config ausente') === 0);
+    check('agente sem config nao carrega frota.js',
+          r.env.FS.exists('/local/cloud_outbox.json') === false && !r.env.Storage.get('last_beat', ''));
+
+    function loja(time, day, last, cfg) {
+        var asked = 0;
+        var res = runApp('data/apps/App Store/service.js', function(env) {
+            env.System.timeValid = function() { return true; };
+            env.System.getTime = function() { return time; };
+            env.System.getDate = function() { return day; };
+            env.Net.isConnected = function() { return true; };
+            env.Net.get = function() { asked++; return null; };
+            if (last) env.Storage.set('auto_day', last);
+            if (cfg) env.FS.writeTextFile('/local/appstore_auto.json', cfg);
+        });
+        return { err: res.err, asked: asked, day: String(res.env.Storage.get('auto_day', '')) };
+    }
+    var a = loja('01:30', '02/01/2027', '01/01/2027');
+    check('loja antes da hora nao consulta o hub', a.err === null && a.asked === 0, a.err || String(a.asked));
+    a = loja('02:10', '02/01/2027', '01/01/2027');
+    check('loja na hora consulta o hub', a.err === null && a.asked > 0, a.err || String(a.asked));
+    a = loja('02:10 PM', '02/01/2027', '02/01/2027');
+    check('loja ja rodou hoje: nada', a.err === null && a.asked === 0, a.err || String(a.asked));
+    a = loja('15:00', '02/01/2027', '');
+    check('primeira vez depois da hora so marca o dia', a.asked === 0 && a.day === '02/01/2027', a.day);
+    a = loja('05:00', '02/01/2027', '01/01/2027', '{"auto":true,"hour":6}');
+    check('loja respeita a hora configurada', a.asked === 0, String(a.asked));
+    a = loja('05:00', '02/01/2027', '01/01/2027', '{"auto":false}');
+    check('loja com automatico desligado: nada', a.asked === 0, String(a.asked));
+})();
+
 // --- Celer Agent (service.js): update_apps, os_update e self_update -------
 (function() {
     console.log('Celer Agent (service.js):');

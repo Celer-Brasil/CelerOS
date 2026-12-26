@@ -21,7 +21,9 @@
 // tiver System.wifiWake (API 53) o radio e acordado para a janela; sem ele a
 // rodada cai no catch-up do dia (primeira vez com rede e sem app aberto).
 
-var U = require("store");
+// O motor da loja (store.js) so entra no heap quando uma rodada vai mesmo
+// rodar: nos outros giros bastam a politica e a hora, lidas aqui.
+var CFG_PATH = "/local/appstore_auto.json";
 
 var DAY_KEY = "auto_day";        // dd/mm/yyyy da ultima rodada concluida
 var AT_KEY = "auto_at";          // quando foi a ultima rodada (diagnostico)
@@ -68,6 +70,26 @@ function wifiWake() {
     return false;
 }
 
+function cfg() {
+    var c = { auto: true, hour: 2 }, j = null;
+    try { j = JSON.parse(FS.readTextFile(CFG_PATH) || "null"); } catch (e) { j = null; }
+    if (j && typeof j === "object") {
+        if (j.auto === false) c.auto = false;
+        var h = parseInt(j.hour, 10);
+        if (!isNaN(h) && h >= 0 && h <= 23) c.hour = h;
+    }
+    return c;
+}
+
+// Mesma regra do store.js (hourOf): aceita "14:00" e "02:00 PM".
+function hourOf(s) {
+    var h = parseInt(s.substring(0, 2), 10);
+    if (isNaN(h)) return -1;
+    if (s.indexOf("PM") >= 0 && h < 12) h += 12;
+    if (s.indexOf("AM") >= 0 && h === 12) h = 0;
+    return h;
+}
+
 function summary(done, fail) {
     var s = "";
     if (done.length) { s = done.length + (done.length === 1 ? " app atualizado: " : " apps atualizados: ");
@@ -80,27 +102,29 @@ function summary(done, fail) {
 }
 
 function run() {
-    var c = U.cfgLoad();
+    var c = cfg();
     if (!c.auto) return;                                   // rotina desligada na loja
     var timeValid = true;
     try { if (System.timeValid) timeValid = System.timeValid() === true; } catch (e) { timeValid = false; }
     if (!timeValid) return;                                // sem hora certa nao existe 02:00
     var day = txt(System.getDate, ""), time = txt(System.getTime, "");
     if (!day) return;                                      // sem data nao ha "uma vez por dia"
-    var last = storeGet(DAY_KEY, "");
+    var last = storeGet(DAY_KEY, ""), h = hourOf(time);
+    if (h < 0 || h < c.hour || last === day) return;
     // Primeiro avistamento DEPOIS da hora configurada: marca o dia e nao roda
     // agora. Instalar a loja as 15h nao pode virar um lote de updates as 15h;
     // a primeira rodada automatica e a proxima 02:00. Antes da hora a rodada
-    // de hoje ainda vem (o marcador nasce vazio e dueNow decide).
-    if (!last) { var base0 = (c.hour === undefined || c.hour === null) ? 2 : c.hour, h0 = U.hourOf(time);
-        if (h0 >= 0 && h0 >= base0) { storeSet(DAY_KEY, day);
-            log("primeira rodada agendada para amanha as " + base0 + ":00"); return; } }
-    if (!U.dueNow(c, last, time, day)) return;
+    // de hoje ainda vem (o marcador nasce vazio).
+    if (!last) { storeSet(DAY_KEY, day);
+        log("primeira rodada agendada para amanha as " + c.hour + ":00"); return; }
     var g = gate();
     if (g) return;                                         // aparelho em uso: proximo giro
     if (!wifiUp()) { wifiWake(); return; }                  // sem rede: acorda o radio e volta
+    var U = require("store");
+    var full = U.cfgLoad();                                // com as travas de versao
+    if (!U.dueNow(full, last, time, day)) return;
     var inst = U.scanInstalled();
-    var list = U.planUpdates(inst, c, MAX_LIST);
+    var list = U.planUpdates(inst, full, MAX_LIST);
     if (list === null) { nextTry = nowMs() + RETRY_MS; log("catalogo indisponivel"); return; }
     var res = { done: [], fail: [] };
     if (list.length) { log("lote: " + list.length + " app(s)"); res = U.runBatch(list, null); }
@@ -124,7 +148,7 @@ function tick() {
     finally { busy = false; }
 }
 
-var startCfg = U.cfgLoad();
+var startCfg = cfg();
 log("no ar: auto=" + (startCfg.auto ? "on" : "off") + " hora=" + startCfg.hour + " ult=" + storeGet(AT_KEY, "-"));
 tick();
 setInterval(tick, TICK_MS);

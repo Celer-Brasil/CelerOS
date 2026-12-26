@@ -31,7 +31,10 @@ TouchState s_touch;
 // 800 ms e num touch resistivo (CYD) segurar firme antes de soltar e normal —
 // o alvo ficava morto no toque longo (mesmo motivo do fix do Keyboard.cpp).
 bool releasedInPlace(const TouchEvent& ev) {
-    return abs(ev.dx()) < TouchEvent::slopX() && abs(ev.dy()) < TouchEvent::slopY();
+    // No Press o delta e sempre zero. Fechar o dialogo ali entregava o
+    // Release ao icone debaixo do botao. Arrastar e voltar tambem cancela.
+    return ev.type == TouchEvent::Release && !s_touch.moved &&
+           abs(ev.dx()) < TouchEvent::slopX() && abs(ev.dy()) < TouchEvent::slopY();
 }
 }  // namespace
 

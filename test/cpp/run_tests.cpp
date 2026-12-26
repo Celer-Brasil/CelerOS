@@ -16,6 +16,8 @@
 #include "../../main/Utils/GbProto.h"
 #include "../../main/Kernel/DeviceStats.h"
 #include "../../main/Kernel/MemWatch.h"
+#include "../../main/Hardware/ServoAlloc.h"
+#include "../../main/Hardware/I2cRecover.h"
 #include "../../main/Utils/Settings.h"
 #include "../../main/Hardware/MusicEngine.h"
 #include "../../main/Display/DirtyRects.h"
@@ -4119,7 +4121,94 @@ static void testVolumeBar() {
     CHECK(!b.begin(220, 16));
 }
 
+static void testServoAlloc() {
+    uint8_t ch[kServoMax] = {};
+
+    // Placa de robo / headless sem backlight PWM, sem buzzer LEDC e sem LED RGB
+    // (devkit-s3, esp32-cam, spotpear-dog): todos os 8 canais LEDC disponiveis.
+    int n = buildServoChannels(false, false, false, ch);
+    CHECK(n == 8);
+    const uint8_t full[8] = {7, 6, 5, 4, 3, 0, 1, 2};
+    for (int i = 0; i < 8; i++) CHECK(ch[i] == full[i]);
+
+    // Placa com backlight PWM apenas (guition-s31, smartdisplay, waveshare-watch):
+    // 7 canais; canal 7 do backlight preservado.
+    n = buildServoChannels(true, false, false, ch);
+    CHECK(n == 7);
+    const uint8_t blOnly[7] = {6, 5, 4, 3, 0, 1, 2};
+    for (int i = 0; i < 7; i++) CHECK(ch[i] == blOnly[i]);
+
+    // CYD (backlight PWM + buzzer LEDC + LED RGB): somente 0..2; 3..7 protegidos.
+    n = buildServoChannels(true, true, true, ch);
+    CHECK(n == 3);
+    CHECK(ch[0] == 0 && ch[1] == 1 && ch[2] == 2);
+
+    // Duty de 14 bits arredondado ao inteiro mais proximo + clamp 400..2600 us.
+    CHECK(servoDuty(0) == servoDuty(400));
+    CHECK(servoDuty(400) == 328u);
+    CHECK(servoDuty(500) == 410u);
+    CHECK(servoDuty(1500) == 1229u);
+    CHECK(servoDuty(2500) == 2048u);
+    CHECK(servoDuty(2600) == 2130u);
+    CHECK(servoDuty(5000) == servoDuty(2600));
+
+    // Fase escalonada (hpoint): 8 slots distintos, espacados de 2048 (2,5 ms em 20 ms).
+    for (int s = 0; s < kServoMax; s++) {
+        CHECK(servoHpoint(s) == (uint32_t)s * 2048u);
+        CHECK(servoHpoint(s) < kServoDutyRes);
+    }
+
+    // analogWrite: 3 canais com LED RGB, 6 sem LED RGB; timers 0/1 sem tocar em 2/3.
+    CHECK(analogWriteChannelLimit(true) == 3);
+    CHECK(analogWriteChannelLimit(false) == 6);
+    CHECK(analogWriteTimer(0) == 0 && analogWriteTimer(1) == 0);
+    for (int c = 2; c < 6; c++) CHECK(analogWriteTimer(c) == 1);
+}
+
+static void testI2cRecover() {
+    using namespace celer;
+    I2cHealth h;
+    CHECK(h.resets == 0 && h.consecBusErrors == 0);
+
+    // NACK normal (endereco ausente) nunca dispara reset de barramento.
+    for (int i = 0; i < 5; i++) CHECK(!h.onError(false, i * 10000));
+    CHECK(h.resets == 0 && h.consecBusErrors == 0);
+
+    // Glitch isolado seguido de sucesso ou NACK zera o contador.
+    CHECK(!h.onError(true, 10000));
+    CHECK(h.consecBusErrors == 1);
+    h.onSuccess();
+    CHECK(h.consecBusErrors == 0);
+    CHECK(!h.onError(true, 20000));
+    CHECK(!h.onError(false, 30000));
+    CHECK(h.consecBusErrors == 0 && h.resets == 0);
+
+    // Duas falhas consecutivas de barramento disparam recuperacao (9 pulsos SCL).
+    CHECK(!h.onError(true, 100000));
+    CHECK(h.onError(true, 105000));
+    CHECK(h.resets == 1 && h.consecBusErrors == 0);
+
+    // Dentro do cooldown (500 ms): segura tempestade de resets.
+    CHECK(!h.onError(true, 200000));
+    CHECK(!h.onError(true, 300000));
+    CHECK(!h.onError(true, 604999));
+    CHECK(h.resets == 1);
+
+    // Passado o cooldown (>= 500 ms desde 105000 = 605000): libera novo reset.
+    CHECK(h.onError(true, 605000));
+    CHECK(h.resets == 2 && h.consecBusErrors == 0);
+
+    // reset() (ex.: begin/end) zera estado e permite recuperacao ja em t=0.
+    h.reset();
+    CHECK(h.resets == 0 && h.consecBusErrors == 0);
+    CHECK(!h.onError(true, 0));
+    CHECK(h.onError(true, 1000));
+    CHECK(h.resets == 1);
+}
+
 int main() {
+    testServoAlloc();
+    testI2cRecover();
     testVolumeBar();
     testBtPcm();
     testSemVer();

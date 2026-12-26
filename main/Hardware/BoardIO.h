@@ -13,16 +13,15 @@
 // (Boards/<placa>/Board.cpp); placa sem o periferico = chamadas viram no-op.
 //
 // Mapa de canais LEDC (baixa velocidade), unico no firmware:
-//   0..2  analogWrite dos apps (Compat)       timers 0/1
-//   servos do System.gpio.servo: ver abaixo (50 Hz; ate 5 canais)
-//   3..5  LED RGB                              timer 1 (5 kHz, 8 bits)
+//   0..2  analogWrite dos apps (Compat)       timers 0/1 (5 kHz, 8 bits)
+//   3..5  LED RGB (ou analogWrite extra em placas sem LED RGB) timer 1
 //   6     tom (System.beep na CYD, LEDC)       timer 2
 //   7     backlight (LovyanGFX Light_PWM)      timer 3 (no ESP32 fica no
 //                                              bloco de alta velocidade)
-//   servos: os canais acima que a placa NAO usa (7, 6, 5..3), depois 0..2
-//           (reservados no Compat: celerLedcClaim); timer 2, ou timer 3 em
-//           placa com buzzer LEDC (ESP32: o backlight fica na alta
-//           velocidade). Ver servoWrite/servoTimer.
+//   servos do System.gpio.servo: 50 Hz, fase escalonada (hpoint), ate 8
+//           canais (3..8 conforme os perifericos LEDC da placa): 7, 6, 5..3,
+//           depois 0..2 (coordenados via celerLedcClaim); timer 2, ou timer 3
+//           em placa com buzzer LEDC. Ver ServoAlloc.h e servoWrite.
 // A SmartDisplay nao usa LEDC para som: o amplificador NS4168 e digital,
 // alimentado por I2S (canal TX persistente — ver speakerChannel).
 // ============================================================================
@@ -73,17 +72,20 @@ int batteryMv();
 // pela curva de descarga LiPo a partir de batteryMv(). -1 = sem bateria.
 int batteryPct();
 // Estado de energia (cache ~2 s): bit0 carregando, bit1 USB/VBUS presente,
-// bit2 carga completa. 0 em placa sem PMU; -1 = leitura falhou.
+// bit2 carga completa, bit3 fonte externa possivel (so UI).
+// 0 sem indicacao; -1 = leitura falhou.
 int chargeState();
 
-// ---- servos (PWM 50 Hz, LEDC) ----
+// ---- servos (PWM 50 Hz, LEDC, fase escalonada) ----
 // Pulso em us (clamp 400..2600) no pino; o canal e alocado na primeira
-// escrita. false = pino invalido ou canais esgotados (ate 5).
+// escrita. false = pino invalido ou canais esgotados (3..8 conforme a placa).
 bool servoWrite(int pin, int us);
 // Para o PWM e libera o canal (servo sem forca); false se o pino nao e servo.
 bool servoOff(int pin);
 // Solta todos (fim de app JS: servo nao fica segurando forca sem dono).
 void servosOff();
+// true se ha ao menos um servo com PWM 50 Hz ativo (PowerPolicy evita light sleep).
+bool servosActive();
 
 // ---- fitas WS2812 (RMT, sem DMA) ----
 bool hasStrips();

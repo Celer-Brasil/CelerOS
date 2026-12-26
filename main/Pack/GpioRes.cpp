@@ -130,11 +130,14 @@ void serveStop(uint16_t sid, bool autoOff) {
     if (s == nullptr) return;
     s->pulse = false;  // sessao morta nao aciona mais tarde
     if (autoOff) {  // o fim do lease desliga o atuador (oraculo do bench)
+        // digitalWrite desliga eventual PWM (LEDC) antes de baixar o pino.
         writeOut(*s, false);
         ESP_LOGI(TAG, "\"%s\": auto-off do fim da sessao (estado %d)", s->relay ? "rele" : "gpio",
                  readBack(*s));
     }
     if (!s->relay) {
+        // Garante liberacao do canal LEDC mesmo quando autoOff=false.
+        celerAnalogWriteOff(s->idx);
         s_myPins &= ~(1ULL << s->idx);
         pinMode(s->idx, INPUT);  // para de dirigir o pino (rele nao solta, BoardIO cuida)
     }

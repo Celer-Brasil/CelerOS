@@ -34,4 +34,7 @@ void free(int id);
 // Fim do app: libera todas as unidades (JSBindings::init/appExitCleanup).
 void resetAll();
 
+// true se ha ao menos uma unidade PCNT ativa (PowerPolicy evita light sleep).
+bool active();
+
 }  // namespace Encoder

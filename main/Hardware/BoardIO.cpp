@@ -1,6 +1,7 @@
 #include "BoardIO.h"
 #include "AudioPlayer.h"
 #include "PowerPolicy.h"  // gravacao de mic segura o light sleep
+#include "ServoAlloc.h"
 
 #include <Arduino.h>
 #include <atomic>
@@ -42,13 +43,8 @@ bool ledInit() {
     if (s_ledReady) return true;
     const RgbLedPins& p = Board::profile().led;
     if (p.r < 0) return false;
-    ledc_timer_config_t tim = {};
-    tim.speed_mode = kMode;
-    tim.timer_num = kLedTimer;
-    tim.duty_resolution = LEDC_TIMER_8_BIT;
-    tim.freq_hz = 5000;  // mesmo do timer 1 do analogWrite (canais 2..3 compartilham)
-    tim.clk_cfg = LEDC_AUTO_CLK;
-    if (ledc_timer_config(&tim) != ESP_OK) return false;
+    // mesmo timer 1 do analogWrite (5 kHz / 8 bits); XTAL quando possivel
+    if (!celerLedcConfigTimer((int)kLedTimer, LEDC_TIMER_8_BIT, 5000)) return false;
     const int pins[3] = {p.r, p.g, p.b};
     int configured = 0;
     for (int i = 0; i < 3; i++) {
@@ -559,12 +555,11 @@ int chargeState() {
 // timer 2 — isolados do analogWrite e das fitas (RMT).
 
 namespace {
-constexpr int kServoMax = 5;
-constexpr int kServoPeriodUs = 20000;       // 50 Hz
-constexpr uint32_t kServoDutyMax = 16383;   // 14 bits
+constexpr int kServoMax = celer::kServoMax;
 ledc_channel_t s_servoCh[kServoMax];
-int s_servoChCount = -1;                    // -1 = lista ainda nao montada
-int8_t s_servoPin[kServoMax] = {-1, -1, -1, -1, -1};  // -1 = canal livre
+int s_servoChCount = -1;                                             // -1 = lista ainda nao montada
+int8_t s_servoPin[kServoMax] = {-1, -1, -1, -1, -1, -1, -1, -1};     // -1 = canal livre
+uint16_t s_servoDuty[kServoMax] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 bool s_servoTimerOk = false;
 
 // Timer so dos servos (50 Hz/14 bits). O timer 0 de antes (placas com
@@ -584,16 +579,9 @@ ledc_timer_t servoTimer() {
 void servoChannels() {
     if (s_servoChCount >= 0) return;
     const BoardProfile& bp = Board::profile();
-    int n = 0;
-    auto add = [&](int ch) { if (n < kServoMax) s_servoCh[n++] = (ledc_channel_t)ch; };
-    if (!bp.backlightPwm) add(7);
-    if (bp.speakerPin < 0) add(6);
-    if (bp.led.r < 0) { add(5); add(4); add(3); }
-    add(0); add(1); add(2);  // compartilhados com o analogWrite (ultimo recurso)
-    if (n > kServoMax) n = kServoMax;  // add() cerca o array, mas o COUNT nao:
-    // sem o clamp o servoWrite varre alem de s_servoCh/s_servoPin (le canal
-    // lixo no ledc_channel_config e escreve s_servoPin fora do array —
-    // corrupcao que derruba o heap do runtime JS depois)
+    uint8_t chs[kServoMax];
+    const int n = celer::buildServoChannels(bp.backlightPwm, bp.speakerPin >= 0, bp.led.r >= 0, chs);
+    for (int i = 0; i < n; i++) s_servoCh[i] = (ledc_channel_t)chs[i];
     s_servoChCount = n;
 }
 }  // namespace
@@ -606,25 +594,23 @@ bool servoWrite(int pin, int us) {
         if (s_servoPin[i] == pin) { slot = i; break; }  // ja esta neste pino
     }
     if (slot < 0) {
+        // Se o pino estava sob analogWrite, libera o canal antes de alocar o
+        // servo: evita dois canais LEDC disputando o mesmo pad e devolve o canal.
+        celerAnalogWriteOff(pin);
         // primeiro canal livre que o analogWrite tambem nao esteja usando
-        // (0..2 sao dele; a reserva impede que ele os tome depois)
+        // (0..5 sao coordenados; a reserva impede que ele os tome depois)
         for (int i = 0; i < s_servoChCount && slot < 0; i++) {
             if (s_servoPin[i] < 0 && celerLedcClaim((int)s_servoCh[i])) slot = i;
         }
     }
     if (slot < 0) return false;  // canais esgotados: servoOff libera um
-    if (us < 400) us = 400;
-    if (us > 2600) us = 2600;
-    const uint32_t duty = (uint32_t)(((int64_t)us * (kServoDutyMax + 1)) / kServoPeriodUs);
+    const uint32_t duty = celer::servoDuty(us);
     if (s_servoPin[slot] != pin) {
         if (!s_servoTimerOk) {
-            ledc_timer_config_t tim = {};
-            tim.speed_mode = kMode;
-            tim.timer_num = servoTimer();
-            tim.duty_resolution = LEDC_TIMER_14_BIT;
-            tim.freq_hz = 50;
-            tim.clk_cfg = LEDC_AUTO_CLK;
-            if (ledc_timer_config(&tim) != ESP_OK) return false;
+            if (!celerLedcConfigTimer((int)servoTimer(), LEDC_TIMER_14_BIT, 50)) {
+                celerLedcRelease((int)s_servoCh[slot]);
+                return false;
+            }
             s_servoTimerOk = true;  // reconfigurar a cada pino glitchava os outros
         }
         ledc_channel_config_t ch = {};
@@ -633,15 +619,21 @@ bool servoWrite(int pin, int us) {
         ch.timer_sel = servoTimer();
         ch.gpio_num = pin;
         ch.duty = duty;  // ja nasce no angulo pedido (sem pulso 0 no meio)
+        ch.hpoint = celer::servoHpoint(slot);  // fase escalonada: derruba pico de corrente
         if (ledc_channel_config(&ch) != ESP_OK) {
             celerLedcRelease((int)s_servoCh[slot]);
             return false;
         }
+        // Pull-down na linha do servo: evita pino flutuando ao parar o PWM.
+        gpio_set_pull_mode((gpio_num_t)pin, GPIO_PULLDOWN_ONLY);
         s_servoPin[slot] = (int8_t)pin;
+        s_servoDuty[slot] = (uint16_t)duty;
         return true;
     }
+    if (s_servoDuty[slot] == (uint16_t)duty) return true;  // mesmo pulso: poupa o driver
     ledc_set_duty(kMode, s_servoCh[slot], duty);
     ledc_update_duty(kMode, s_servoCh[slot]);
+    s_servoDuty[slot] = (uint16_t)duty;
     return true;
 }
 
@@ -650,6 +642,7 @@ bool servoOff(int pin) {
         if (s_servoPin[i] == pin) {
             ledc_stop(kMode, s_servoCh[i], 0);
             s_servoPin[i] = -1;
+            s_servoDuty[i] = 0xFFFF;
             celerLedcRelease((int)s_servoCh[i]);
             return true;
         }
@@ -662,9 +655,17 @@ void servosOff() {
         if (s_servoPin[i] >= 0) {
             ledc_stop(kMode, s_servoCh[i], 0);
             s_servoPin[i] = -1;
+            s_servoDuty[i] = 0xFFFF;
             celerLedcRelease((int)s_servoCh[i]);
         }
     }
+}
+
+bool servosActive() {
+    for (int i = 0; i < s_servoChCount; i++) {
+        if (s_servoPin[i] >= 0) return true;
+    }
+    return false;
 }
 
 // ---- fitas WS2812 (RMT sem DMA) ----

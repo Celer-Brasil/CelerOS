@@ -1,6 +1,9 @@
 #include "I2cBus.h"
+#include "I2cRecover.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
+#include <string.h>
 
 #include "../Boards/Board.h"
 
@@ -26,6 +29,24 @@ struct Dev {
 Dev s_devs[kMaxDev];
 int s_devCount = 0;
 uint32_t s_useTick = 0;  // relogio LRU monotonico
+celer::I2cHealth s_health;
+
+// Apos 2 timeouts/estados invalidos consecutivos (ex.: slave segurando SDA em
+// LOW apos pico de corrente de servo), dispara 9 pulsos de clock SCL para
+// destravar o barramento sem precisar reiniciar o robo. NACK comum nao entra.
+bool finishXfer(esp_err_t err) {
+    if (err == ESP_OK) {
+        s_health.onSuccess();
+        return true;
+    }
+    const bool busFault = (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_STATE);
+    if (s_bus != nullptr && s_health.onError(busFault, esp_timer_get_time())) {
+        const esp_err_t r = i2c_master_bus_reset(s_bus);
+        ESP_LOGW("celer.i2c", "barramento travado (%s): reset #%lu -> %s",
+                 esp_err_to_name(err), (unsigned long)s_health.resets, esp_err_to_name(r));
+    }
+    return false;
+}
 
 bool busExists(int port, i2c_master_bus_handle_t* out) {
     i2c_master_bus_handle_t h = nullptr;
@@ -169,6 +190,7 @@ bool begin(int sda, int scl, uint32_t hz, Info* out) {
         s_info.scl = scl;
         s_info.hz = hz;
         s_devCount = 0;
+        s_health.reset();
         if (out) *out = s_info;
         return true;
     }
@@ -181,6 +203,7 @@ void end() {
         s_devs[i].handle = nullptr;
     }
     s_devCount = 0;
+    s_health.reset();
     if (s_ownsBus && s_bus) {
         i2c_del_master_bus(s_bus);
         ESP_LOGI("celer.i2c", "fechou o bus I2C%d do app", s_info.port);
@@ -203,21 +226,21 @@ bool write(uint8_t addr, const uint8_t* data, size_t n) {
     if (n == 0 || n > kMaxXfer) return false;
     i2c_master_dev_handle_t dev = devFor(addr);
     if (dev == nullptr) return false;
-    return i2c_master_transmit(dev, data, n, kTimeoutMs) == ESP_OK;
+    return finishXfer(i2c_master_transmit(dev, data, n, kTimeoutMs));
 }
 
 bool read(uint8_t addr, uint8_t* data, size_t n) {
     if (n == 0 || n > kMaxXfer) return false;
     i2c_master_dev_handle_t dev = devFor(addr);
     if (dev == nullptr) return false;
-    return i2c_master_receive(dev, data, n, kTimeoutMs) == ESP_OK;
+    return finishXfer(i2c_master_receive(dev, data, n, kTimeoutMs));
 }
 
 bool writeReg(uint8_t addr, uint8_t reg, const uint8_t* data, size_t n) {
     if (n > kMaxXfer) return false;
     uint8_t buf[kMaxXfer + 1];
     buf[0] = reg;
-    for (size_t i = 0; i < n; i++) buf[i + 1] = data[i];
+    if (n > 0) memcpy(buf + 1, data, n);
     return write(addr, buf, n + 1);
 }
 
@@ -225,7 +248,7 @@ bool readReg(uint8_t addr, uint8_t reg, uint8_t* data, size_t n) {
     if (n == 0 || n > kMaxXfer) return false;
     i2c_master_dev_handle_t dev = devFor(addr);
     if (dev == nullptr) return false;
-    return i2c_master_transmit_receive(dev, &reg, 1, data, n, kTimeoutMs) == ESP_OK;
+    return finishXfer(i2c_master_transmit_receive(dev, &reg, 1, data, n, kTimeoutMs));
 }
 
 }  // namespace I2cBus

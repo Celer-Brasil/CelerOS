@@ -4,6 +4,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "soc/soc_caps.h"
 #include "esp_adc/adc_oneshot.h"
 #if CONFIG_IDF_TARGET_ESP32S3
   #include "driver/temperature_sensor.h"
@@ -40,10 +41,33 @@ void delayMicroseconds(uint32_t us) {
     }
 }
 
-// --- GPIO -------------------------------------------------------------------
+// --- GPIO + cache de canais ADC ---------------------------------------------
+
+static adc_oneshot_unit_handle_t s_adc_unit[2] = {nullptr, nullptr};
+// Cache da ultima atenuacao configurada por (unit, channel): evita chamar
+// adc_oneshot_config_channel() em cada analogRead() de sensores a 50-100 Hz.
+// Invalidado por pinMode() quando o pino volta para funcao digital.
+static constexpr int kAdcCacheCh = 10;
+static int8_t s_adc_atten[2][kAdcCacheCh] = {
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
+};
+
+static bool adc_io_to_unit_channel(int pin, adc_unit_t* unit, adc_channel_t* chan) {
+    // API oficial: valida o GPIO para o alvo corrente (mapa ADC difere por chip)
+    return adc_oneshot_io_to_channel(pin, unit, chan) == ESP_OK;
+}
 
 void pinMode(int pin, uint8_t mode) {
     if (!GPIO_IS_VALID_GPIO(pin)) return;  // 1ULL << pin com pin < 0 ou >= 64 e UB
+    // Se o pino estava sob LEDC (analogWrite), libera o canal antes de
+    // reconfigurar o pad (evita vazamento e cache obsoleto num futuro analogWrite).
+    celerAnalogWriteOff(pin);
+    adc_unit_t unit;
+    adc_channel_t chan;
+    if (adc_io_to_unit_channel(pin, &unit, &chan) && (unsigned)chan < (unsigned)kAdcCacheCh) {
+        s_adc_atten[unit == ADC_UNIT_1 ? 0 : 1][(unsigned)chan] = -1;
+    }
     gpio_config_t cfg = {};
     cfg.pin_bit_mask = 1ULL << pin;
     switch (mode) {
@@ -74,6 +98,11 @@ void pinMode(int pin, uint8_t mode) {
 }
 
 void digitalWrite(int pin, uint8_t val) {
+    if (celerAnalogWriteOff(pin)) {
+        // O pino estava sob LEDC (analogWrite): devolve o roteamento da matriz
+        // GPIO para saida digital simples, senao gpio_set_level nao atua no pad.
+        gpio_set_direction((gpio_num_t)pin, GPIO_MODE_INPUT_OUTPUT);
+    }
     gpio_set_level((gpio_num_t)pin, val ? 1 : 0);
 }
 
@@ -82,13 +111,6 @@ int digitalRead(int pin) {
 }
 
 // --- analogRead: adc_oneshot com canais criados sob demanda ------------------
-
-static adc_oneshot_unit_handle_t s_adc_unit[2] = {nullptr, nullptr};
-
-static bool adc_io_to_unit_channel(int pin, adc_unit_t* unit, adc_channel_t* chan) {
-    // API oficial: valida o GPIO para o alvo corrente (mapa ADC difere por chip)
-    return adc_oneshot_io_to_channel(pin, unit, chan) == ESP_OK;
-}
 
 int analogRead(int pin) { return analogReadAtten(pin, ADC_ATTEN_DB_12); }
 
@@ -105,10 +127,15 @@ int analogReadAtten(int pin, int atten) {
         init.unit_id = unit;
         if (adc_oneshot_new_unit(&init, &s_adc_unit[idx]) != ESP_OK) return 0;
     }
-    adc_oneshot_chan_cfg_t cfg = {};
-    cfg.bitwidth = ADC_BITWIDTH_12;
-    cfg.atten = (adc_atten_t)atten;
-    adc_oneshot_config_channel(s_adc_unit[idx], chan, &cfg);
+    const bool cacheable = (unsigned)chan < (unsigned)kAdcCacheCh;
+    if (!cacheable || s_adc_atten[idx][(unsigned)chan] != (int8_t)atten) {
+        adc_oneshot_chan_cfg_t cfg = {};
+        cfg.bitwidth = ADC_BITWIDTH_12;
+        cfg.atten = (adc_atten_t)atten;
+        if (adc_oneshot_config_channel(s_adc_unit[idx], chan, &cfg) == ESP_OK && cacheable) {
+            s_adc_atten[idx][(unsigned)chan] = (int8_t)atten;
+        }
+    }
 
     int raw = 0;
     adc_oneshot_read(s_adc_unit[idx], chan, &raw);
@@ -117,21 +144,79 @@ int analogReadAtten(int pin, int atten) {
 
 // --- analogWrite: LEDC com alocacao simples de canal -------------------------
 
-// So os canais LEDC 0..2 (timers 0/1): 3..5 sao do LED RGB, 6 do tom e 7 do
-// backlight (mapa em Hardware/BoardIO.h). Antes eram os 8 — um app com
-// PWM podia roubar o canal do beep ou reconfigurar o timer do backlight.
-#define CELER_LEDC_MAX_CH 3
-static int s_ledc_pin[CELER_LEDC_MAX_CH] = {-1, -1, -1};  // -1 livre, -2 reservado (servo)
+// Canais 0..2 (timers 0/1) sempre disponiveis; 3..5 (timer 1, 5 kHz/8 bits)
+// tambem entram em placas sem LED RGB via celerLedcSetAnalogLimit(6).
+// 6 e do tom e 7 do backlight (mapa em Hardware/BoardIO.h). Servos coordenam
+// os canais 0..5 por celerLedcClaim/celerLedcRelease sem conflito.
+#define CELER_LEDC_MAX_CH 6
+static int s_ledc_limit = 3;  // conservador ate o boot confirmar !BoardIO::hasLed()
+static int s_ledc_pin[CELER_LEDC_MAX_CH] = {-1, -1, -1, -1, -1, -1};  // -1 livre, -2 reservado (servo)
+static int16_t s_ledc_duty[CELER_LEDC_MAX_CH] = {-1, -1, -1, -1, -1, -1};
+static uint64_t s_ledc_pin_mask = 0;  // pinos atualmente sob analogWrite (atalho O(1))
+static bool s_ledc_timer_ok[2] = {false, false};
+
+bool celerLedcConfigTimer(int timerNum, int dutyBits, uint32_t freqHz) {
+    ledc_timer_config_t tim = {};
+    tim.speed_mode = LEDC_LOW_SPEED_MODE;
+    tim.timer_num = (ledc_timer_t)timerNum;
+    tim.duty_resolution = (ledc_timer_bit_t)dutyBits;
+    tim.freq_hz = freqHz;
+#if SOC_LEDC_SUPPORT_XTAL_CLOCK
+    // Prefere XTAL (40 MHz): clock fixo, imune ao DFS (APB cai com a CPU em
+    // placas com CONFIG_PM_ENABLE, distorcendo servos 50 Hz e PWM de motor).
+    // Se outro dono (ex.: Light_PWM no SmartDisplay sem DFS) ja fixou o clock
+    // global em APB no boot, memoriza o conflito e cai limpo em LEDC_AUTO_CLK.
+    static bool s_xtalBlocked = false;
+    if (!s_xtalBlocked) {
+        tim.clk_cfg = LEDC_USE_XTAL_CLK;
+        if (ledc_timer_config(&tim) == ESP_OK) return true;
+        s_xtalBlocked = true;
+    }
+#endif
+    tim.clk_cfg = LEDC_AUTO_CLK;
+    return ledc_timer_config(&tim) == ESP_OK;
+}
+
+void celerLedcSetAnalogLimit(int maxCh) {
+    if (maxCh < 3) maxCh = 3;
+    if (maxCh > CELER_LEDC_MAX_CH) maxCh = CELER_LEDC_MAX_CH;
+    s_ledc_limit = maxCh;
+}
 
 bool celerLedcClaim(int ch) {
     if (ch < 0 || ch >= CELER_LEDC_MAX_CH) return true;  // fora da faixa do analogWrite
     if (s_ledc_pin[ch] != -1) return false;
     s_ledc_pin[ch] = -2;
+    s_ledc_duty[ch] = -1;
     return true;
 }
 
 void celerLedcRelease(int ch) {
-    if (ch >= 0 && ch < CELER_LEDC_MAX_CH && s_ledc_pin[ch] == -2) s_ledc_pin[ch] = -1;
+    if (ch >= 0 && ch < CELER_LEDC_MAX_CH && s_ledc_pin[ch] == -2) {
+        s_ledc_pin[ch] = -1;
+        s_ledc_duty[ch] = -1;
+    }
+}
+
+bool celerAnalogWriteOff(int pin) {
+    if (s_ledc_pin_mask == 0 || pin < 0 || pin >= 64) return false;
+    const uint64_t bit = 1ULL << pin;
+    if ((s_ledc_pin_mask & bit) == 0) return false;
+    bool found = false;
+    for (int ch = 0; ch < CELER_LEDC_MAX_CH; ch++) {
+        if (s_ledc_pin[ch] == pin) {
+            ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, 0);
+            s_ledc_pin[ch] = -1;
+            s_ledc_duty[ch] = -1;
+            found = true;
+        }
+    }
+    s_ledc_pin_mask &= ~bit;
+    return found;
+}
+
+bool celerAnalogWriteActive() {
+    return s_ledc_pin_mask != 0;
 }
 
 void celerAnalogWriteReset() {
@@ -139,30 +224,33 @@ void celerAnalogWriteReset() {
         if (s_ledc_pin[ch] >= 0) {
             ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)ch, 0);  // pino em 0
             s_ledc_pin[ch] = -1;
+            s_ledc_duty[ch] = -1;
         }
         // reservas de servo (-2) intocadas: o servosOff do kernel e dono delas
     }
+    s_ledc_pin_mask = 0;
+    s_ledc_timer_ok[0] = false;
+    s_ledc_timer_ok[1] = false;
 }
 
 void analogWrite(int pin, int val) {
+    if (pin < 0 || pin >= 64) return;
     int ch = -1;
-    for (int i = 0; i < CELER_LEDC_MAX_CH; i++) {
+    for (int i = 0; i < s_ledc_limit; i++) {
         if (s_ledc_pin[i] == pin) { ch = i; break; }
         if (s_ledc_pin[i] == -1 && ch < 0) ch = i;
     }
     if (ch < 0) return;
 
-    ledc_timer_t timer = (ledc_timer_t)(ch / 2);  // timers 0-3, 2 canais cada
+    const int timIdx = ch < 2 ? 0 : 1;  // 0..1 no timer 0; 2..5 no timer 1 (5 kHz/8 bits)
+    ledc_timer_t timer = (ledc_timer_t)timIdx;
     ledc_channel_t channel = (ledc_channel_t)ch;
 
     if (s_ledc_pin[ch] != pin) {
-        ledc_timer_config_t tim = {};
-        tim.speed_mode = LEDC_LOW_SPEED_MODE;
-        tim.timer_num = timer;
-        tim.duty_resolution = LEDC_TIMER_8_BIT;
-        tim.freq_hz = 5000;
-        tim.clk_cfg = LEDC_AUTO_CLK;
-        if (ledc_timer_config(&tim) != ESP_OK) return;
+        if (!s_ledc_timer_ok[timIdx]) {
+            if (!celerLedcConfigTimer(timIdx, LEDC_TIMER_8_BIT, 5000)) return;
+            s_ledc_timer_ok[timIdx] = true;
+        }
 
         ledc_channel_config_t cfg = {};
         cfg.speed_mode = LEDC_LOW_SPEED_MODE;
@@ -174,12 +262,16 @@ void analogWrite(int pin, int val) {
         cfg.hpoint = 0;
         if (ledc_channel_config(&cfg) != ESP_OK) return;
         s_ledc_pin[ch] = pin;
+        s_ledc_duty[ch] = 0;
+        s_ledc_pin_mask |= (1ULL << pin);
     }
 
     if (val < 0) val = 0;
     if (val > 255) val = 255;
+    if (s_ledc_duty[ch] == (int16_t)val) return;  // mesmo duty: poupa o driver
     ledc_set_duty(LEDC_LOW_SPEED_MODE, channel, (uint32_t)val);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, channel);
+    s_ledc_duty[ch] = (int16_t)val;
 }
 
 // --- pulseIn: polling com timeout -------------------------------------------

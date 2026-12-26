@@ -41,6 +41,14 @@ namespace Encoder {
 
 int create(int pinA, int pinB, bool pullup) {
     if (pinA < 0 || pinB < 0 || pinA == pinB) return -1;
+    for (int i = 0; i < kMax; i++) {
+        if (s_slots[i].unit == nullptr) continue;
+        if (s_slots[i].pinA == pinA || s_slots[i].pinB == pinA ||
+            s_slots[i].pinA == pinB || s_slots[i].pinB == pinB) {
+            ESP_LOGW("celer.enc", "pino %d/%d ja em uso pelo encoder %d", pinA, pinB, i);
+            return -1;
+        }
+    }
     const int id = findFree();
     if (id < 0) {
         ESP_LOGW("celer.enc", "sem unidade PCNT livre (max %d)", kMax);
@@ -87,10 +95,11 @@ int create(int pinA, int pinB, bool pullup) {
     pcnt_channel_set_level_action(chan, PCNT_CHANNEL_LEVEL_ACTION_KEEP,
                                   PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
 
-    if (pullup) {
-        gpio_set_pull_mode((gpio_num_t)pinA, GPIO_PULLUP_ONLY);
-        gpio_set_pull_mode((gpio_num_t)pinB, GPIO_PULLUP_ONLY);
-    }
+    // Pull explicito em ambos os casos: limpa pull-down residual de um servo ou
+    // app anterior quando pullup=false, evitando carregar sinais de alta impedancia.
+    const gpio_pull_mode_t pull = pullup ? GPIO_PULLUP_ONLY : GPIO_FLOATING;
+    gpio_set_pull_mode((gpio_num_t)pinA, pull);
+    gpio_set_pull_mode((gpio_num_t)pinB, pull);
     // Entrada EXPLICITA: o pcnt_new_channel so liga o input-enable (FUN_IE) —
     // o driver de saida de um pino que o app anterior deixou em OUTPUT
     // (pinMode/digitalWrite do JS; jsGpioReleaseOutputs baixa o nivel, nao o
@@ -141,6 +150,13 @@ void free(int id) {
 
 void resetAll() {
     for (int i = 0; i < kMax; i++) releaseSlot(i);
+}
+
+bool active() {
+    for (int i = 0; i < kMax; i++) {
+        if (s_slots[i].unit != nullptr) return true;
+    }
+    return false;
 }
 
 }  // namespace Encoder

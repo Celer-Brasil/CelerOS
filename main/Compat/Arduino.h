@@ -52,14 +52,23 @@ int digitalRead(int pin);
 int analogRead(int pin);          // adc_oneshot, 12 bits
 int analogReadAtten(int pin, int atten);  // atenuacao adc_atten_t (0 = 0dB, sinais fracos)
 void analogWrite(int pin, int val); // LEDC 8 bits (0-255)
-// Canais LEDC 0..2 sao do analogWrite; os servos (BoardIO) os pegam como
-// ultimo recurso. Reserva/libera o canal para os dois nao brigarem
-// (analogWrite pula canal reservado; o servo so reserva canal livre).
+// Canais LEDC 0..2 (ou 0..5 em placas sem LED RGB) sao do analogWrite; os
+// servos (BoardIO) tambem coordenam 0..5 via celerLedcClaim para os dois
+// nao brigarem (analogWrite pula canal reservado; servo so reserva canal livre).
+void celerLedcSetAnalogLimit(int maxCh);  // 3 com LED RGB, 6 sem LED RGB
 bool celerLedcClaim(int ch);    // false = canal ja usado pelo analogWrite
 void celerLedcRelease(int ch);
+// Configura timer LEDC (baixa velocidade) preferindo XTAL 40 MHz quando o SoC
+// suporta (imune ao DFS); cai para LEDC_AUTO_CLK se outro dono ja fixou APB.
+bool celerLedcConfigTimer(int timerNum, int dutyBits, uint32_t freqHz);
+// Desliga e libera apenas o canal LEDC de um pino (troca PWM -> digital/servo
+// ou fim de sessao remota do Pack sem vazar canal). true se o pino tinha PWM.
+bool celerAnalogWriteOff(int pin);
+// true se ha ao menos um canal analogWrite ativo (impede light sleep de parar PWM).
+bool celerAnalogWriteActive();
 // Fim de app JS (kernel): para o PWM e solta os canais bindados pelo
 // analogWrite — sem isso o bind pin->canal era definitivo e apps
-// sucessivos exauriam os 3 canais (o analogWrite falhava em silencio),
+// sucessivos exauriam os canais (o analogWrite falhava em silencio),
 // alem de deixar o ultimo pino no ultimo duty para sempre.
 void celerAnalogWriteReset();
 unsigned long pulseIn(int pin, uint8_t state, unsigned long timeout_us);

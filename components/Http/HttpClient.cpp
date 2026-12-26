@@ -471,14 +471,21 @@ HttpResponse HttpClient::performRequest(HttpMethod method,
     response.connectMs = _connectMs;
     response.firstByteMs = _firstByteMs;
 
-    // Handle reusado limpo para o proximo pedido: o esp_http_client guarda os
-    // headers do pedido ANTERIOR no handle (so morrem no cleanup) e o
-    // armRequest so sobrescreve nomes iguais — o "Content-Type" de um POST
-    // anterior vazava no GET seguinte (TTS apos chat do AI worker) e header
-    // removido da tabela (removeHeader/clearHeaders) continuaria indo.
-    // O proximo armRequest repoe exatamente a tabela atual.
+    // Limpar o corpo e os headers da aplicacao, preservando o Host do IDF.
+    // set_url so o recria na troca de dominio: delete_all_headers fazia
+    // o segundo POST (chat depois do STT) voltar HTTP 400 no OpenRouter.
     if (_keepHandle) {
-        esp_http_client_delete_all_headers(client);
+        esp_http_client_set_post_field(client, nullptr, 0);
+        for (size_t i = 0; i < _headerCount; i++) {
+            esp_http_client_delete_header(client, _headers[i].name.c_str());
+        }
+        esp_http_client_delete_header(client, "Authorization");
+        // Host explicito removido acima: reinicializar pela URL no proximo pedido.
+        char* host = nullptr;
+        if (esp_http_client_get_header(client, "Host", &host) != ESP_OK || !host) {
+            esp_http_client_cleanup(client);
+            _handle = nullptr;
+        }
     }
 
     if (err == ESP_OK) {

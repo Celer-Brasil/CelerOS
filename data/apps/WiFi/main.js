@@ -21,6 +21,7 @@ require("celeros.app.layout");
 A.init();
 var T = A.style.preset("soft");
 var C = A.caps.probe();
+var compact = C.w > C.h && C.h <= 240;
 var area = A.layout.bounds({ top: 40 });
 var wide = A.layout.columns(area, 320, 6) >= 2;
 var info = wide ? A.layout.cell(area, 2, 1, 0, 6) : area;
@@ -37,6 +38,7 @@ var nets = null;                  // null = ainda nao escaneou nesta sessao
 var fail = false;
 var msg = "";
 var scanAt = 0;                   // inicio da animacao que antecede o scan
+var retryAt = 0, retries = 0;
 var sel = -1;
 var sheet = false;
 var st = { connected: false, ip: "", savedNetworks: false };
@@ -58,12 +60,15 @@ function refresh() {
     var p = conn;
     st = System.wifiStatus();
     conn = st.connected === true;
+    if (compact && conn !== p) UI.invalidate();
     if (conn && !p && wasConn) UI.toast("Wi-Fi reconectado");
     if (conn) wasConn = true;
 }
 
 // ---- varredura --------------------------------------------------------------
-function startScan() {
+function startScan(retry) {
+    if (!retry) retries = 0;
+    retryAt = 0;
     scanAt = A.now();
     if (scanAt < 1) scanAt = 1;   // 0 = ocioso
     nets = null;
@@ -93,16 +98,23 @@ function doScan() {
     if (fail) msg = "Falha ao buscar redes. Toque em Buscar.";
     else if (!nets.length) msg = "Nenhuma rede por perto.";
     else msg = nets.length + (nets.length === 1 ? " rede encontrada" : " redes encontradas");
+    // Durante a reconexao do boot o radio ocupado tambem devolve [].
+    if (compact && !nets.length && !conn && st.savedNetworks && retries < 3) {
+        retryAt = A.now() + 3500;
+        retries++;
+        msg = "Nenhuma rede na busca. Tentando de novo...";
+    }
     rows.drop();          // SSIDs/RSSI novos: o cache por carimbo nao adivinha
     UI.invalidate();
 }
 
 // ---- conexao ---------------------------------------------------------------
 function connect(n) {
+    retryAt = 0;
     var pass = "";
     if (n.secure) {
         var p = System.prompt("Senha: " + n.ssid, "", { mask: true, nullOnCancel: true });
-        if (p === null) return;                   // cancelou: volta a lista
+        if (p === null) { UI.invalidate(); return; }
         pass = p;
     }
     A.progress(-1, "Conectando em " + n.ssid);
@@ -122,6 +134,7 @@ function connect(n) {
 
 function hidden() {
     var ssid = System.prompt("Nome da rede (SSID)", "", { nullOnCancel: true });
+    UI.invalidate();
     if (ssid === null) return;
     ssid = String(ssid).replace(/^\s+|\s+$/g, "");
     if (!ssid) return;
@@ -207,12 +220,13 @@ var rows = A.list.make(function () {
         for (var i = 0; i < nets.length; i++) {
             var n = nets[i];
             r.push({ label: n.ssid,
-                     sub: (n.secure ? "protegida" : "aberta") + " · " + n.rssi + " dBm",
+                     sub: compact ? "" : (n.secure ? "protegida" : "aberta") + " · " + n.rssi + " dBm",
+                     right: compact ? (n.secure ? "Senha" : "Aberta") : "",
                      icon: n.secure ? "lock" : "wifi",
                      bars: A.list.bars(n.rssi), value: i });
         }
     }
-    r.push({ label: "Rede oculta...", icon: "search", value: -1 });
+    if (!compact) r.push({ label: "Rede oculta...", icon: "search", value: -1 });
     return r;
 });
 
@@ -261,9 +275,52 @@ function netSheet(c) {
     if (t.tap && t.y < Y) { sheet = false; UI.invalidate(); }
 }
 
+// Em paisagem baixa a barra do sistema ja mostra o titulo e o X. Sobram
+// quatro linhas inteiras de rede e alvos de pelo menos 32 px no CYD.
+function compactHome() {
+    var y = BOT - 50, gap = 5, h = 192, top = y - gap - h;
+    if (sheet) {
+        var n = nets[sel];
+        UI.card(X, 6, W, y - 12);
+        UI.text("Rede Wi-Fi", X + 10, 22, { role: "caption", color: T.textDim });
+        UI.text(n.ssid, X + 10, 50, { role: "title", w: W - 20, lines: 3 });
+        UI.text(n.secure ? "Protegida por senha" : "Rede aberta", X + 10, y - 88,
+                { color: n.secure ? T.warn : T.ok });
+        UI.text("Sinal: " + n.rssi + " dBm", X + 10, y - 52, { color: T.textDim });
+        UI.cardEnd();
+        if (UI.button("Voltar", searchButton.x, y, searchButton.w, 50, { style: "ghost" })) {
+            sheet = false;
+            UI.invalidate();
+        } else if (UI.button(n.secure ? "Digitar senha" : "Conectar", portalButton.x, y, portalButton.w, 50)) {
+            sheet = false;
+            connect(n);
+        }
+        return;
+    }
+    var w = W - (conn ? 96 : 12);
+    UI.text(conn ? "Conectado" : "Desconectado", X + 5, 8, { color: conn ? T.ok : T.warn, w: w });
+    UI.text(conn ? st.ip : (fail ? "Tente novamente" : "Escolha uma rede"), X + 5, 37,
+            { role: "caption", color: T.textDim, w: w });
+    if (conn && UI.button("Desconectar", X + W - 90, 7, 90, 48, { style: "ghost" })) {
+        try { Net.wifiDisconnect(); } catch (e) {}
+        refresh();
+        UI.invalidate();
+        return;
+    }
+    if (nets && nets.length) {
+        var i = UI.list("nets", X, top, W, h, rows.rows(), { rowH: 48 });
+        if (i >= 0) { sel = i; sheet = true; UI.invalidate(); return; }
+    } else UI.text(msg, X + W / 2, top + 60, { align: "center", w: W - 16, lines: 3 });
+    var col = Math.floor((W - gap * 2) / 3);
+    if (UI.button("Buscar", X, y, col, 50)) startScan();
+    else if (UI.button("Oculta", X + col + gap, y, col, 50, { style: "ghost" })) hidden();
+    else if (UI.button("Portal", X + 2 * (col + gap), y, col, 50,
+                       { style: "ghost", disabled: !portalAvail })) return startPortal();
+}
+
 // ---- telas -----------------------------------------------------------------
 function home(c) {
-    if (A.header("WiFi")) {
+    if (!compact && A.header("WiFi")) {
         if (!sheet) return A.BACK;
         sheet = false;
         UI.invalidate();
@@ -271,14 +328,17 @@ function home(c) {
     }
     if (c.entered) refresh();
     else if (A.every(900, "wifi")) refresh();
+    if (retryAt && (conn || A.now() >= retryAt) && !sheet) startScan(true);
     if (!sheet && !scanAt && (rescan || (c.entered && nets === null))) {
         rescan = false;
         startScan();
     }
     if (scanAt) {
-        if (A.now() - scanAt < 360) { statusCard(c); return; }
+        if (!compact && A.now() - scanAt < 360) { statusCard(c); return; }
         doScan();
+        if (compact) return;  // novo frame depois da tela de progresso
     }
+    if (compact) return compactHome();
     var showing = sheet;
     if (showing) {
         netSheet(c);

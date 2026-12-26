@@ -5190,6 +5190,33 @@ function holdFrames(x, y, n) {
     check('playWav chama o player com o caminho', joinLog(env.__harness.log).indexOf('[wav] /local/t.wav') >= 0);
 })();
 
+// WiFi no CYD: selecao, cancelamento da senha e rede aberta.
+(function() {
+    console.log('WiFi (320x240):');
+    var prompts = [], connects = [];
+    var r = runApp('data/apps/WiFi/main.js', function(env) {
+        env.System.getInfo = function() { return { screenW: 320, screenH: 240, totalPSRAM: 0 }; };
+        env.System.prompt = function(label, init, opts) {
+            prompts.push([label, opts.mask, opts.nullOnCancel]);
+            return null;
+        };
+        env.Net.wifiConnect = function(name, pass) { connects.push([name, pass]); return true; };
+        var end = env.UI.end, frame = 0;
+        env.UI.end = function(fps) {
+            end(fps);
+            frame++;
+            if (frame === 4) env.__harness.tap(50, 90);
+            if (frame === 8 || frame === 16) env.__harness.tap(180, 285);
+            if (frame === 12) env.__harness.tap(50, 138);
+            if (frame === 22) throw { harnessStop: true };
+        };
+    });
+    check('abre a lista compacta com atalho para rede oculta', !r.err && joinLog(r.log).indexOf('Oculta') >= 0, r.err || '');
+    check('rede protegida pede senha mascarada e aceita cancelar',
+          JSON.stringify(prompts) === JSON.stringify([['Senha: CasaNet', true, true]]));
+    check('so conecta na rede aberta confirmada', JSON.stringify(connects) === JSON.stringify([['Vizinho', '']]));
+})();
+
 // Smoke dos apps de sistema sem cobertura (Installer/Help/WebServer/TouchTest/HTTPDemo)
 (function() {
     console.log('Apps de sistema (smoke):');

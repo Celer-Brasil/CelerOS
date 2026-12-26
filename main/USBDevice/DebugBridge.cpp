@@ -489,14 +489,19 @@ void DebugBridge::tick(bool) {
     // Stack em RAM INTERNA, sem excecao: o dispatch roda na propria task e
     // os handlers tocam flash (esp_ota_*, LittleFS) — na janela de cache
     // desativado da operacao SPI, stack na PSRAM derruba o device (bancada
-    // 2026-10-05: o OTA_BEGIN por WiFi reiniciava o cao). 6144 cobre o pico
-    // medido do dispatch (~3,4 KB, watermark do dbg_link); 5120 e o plano B
-    // para o heap interno apertado do cao com wakeword (~8 KB livres).
+    // 2026-10-05: o OTA_BEGIN por WiFi reiniciava o cao).
     TaskHandle_t h = nullptr;
+#if CONFIG_IDF_TARGET_ARCH_RISCV
+    // No S31, so o caminho EXEC -> ls -> lfs_stat ja aciona a guarda
+    // com 6 KiB. Reservar margem para installzip e nunca cair para 5 KiB.
+    BaseType_t ok = xTaskCreate(bridgeTask, "dbg_bridge", 12288, nullptr, 4, &h);
+#else
+    // Xtensa: manter o plano B do cao com wakeword (~8 KB livres).
     BaseType_t ok = xTaskCreate(bridgeTask, "dbg_bridge", 6144, nullptr, 4, &h);
     if (ok != pdPASS) {
         ok = xTaskCreate(bridgeTask, "dbg_bridge", 5120, nullptr, 4, &h);
     }
+#endif
     if (ok == pdPASS) {
         s_task = h;
     } else {

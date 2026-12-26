@@ -88,7 +88,7 @@ def build_data_image(board: str, out: Path) -> None:
                     alvo.unlink()
                 print(f"  excluido: {rel}")
         # Mesma minificacao da bancada. Sem ela a particao da CYD transborda.
-        subprocess.run(["node", str(ROOT / "tools/sdk/lib/minify_apps.js"), str(stage)],
+        subprocess.run(["node", str(ROOT / "tools/sdk/lib/minify_apps.js"), str(stage), board],
                        check=True)
         mklfs = ROOT / "tools" / "bin" / "mklittlefs.bin"
         if not mklfs.is_file():

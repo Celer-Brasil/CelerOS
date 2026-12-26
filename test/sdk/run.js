@@ -16,6 +16,33 @@ function check(name, ok, detail) {
     if (!ok) failures++;
 }
 
+(function () {
+    var tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'celer-fabrica-'));
+    try {
+        for (const name of ['A', 'B']) {
+            const dir = path.join(tmp, 'apps', name);
+            fs.mkdirSync(dir, { recursive: true });
+            const deps = { comum: '1.0.0' };
+            if (name === 'A') deps.exclusivo = '1.0.0';
+            fs.writeFileSync(path.join(dir, 'deps.json'), JSON.stringify(deps));
+        }
+        for (const mod of ['comum', 'exclusivo']) {
+            const dir = path.join(tmp, 'modules', mod, '1.0.0');
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, mod + '.js'), 'module.exports = 1;');
+        }
+        for (const board of ['smartdisplay', 'cyd']) {
+            require('child_process').execFileSync(process.execPath,
+                ['tools/sdk/lib/minify_apps.js', tmp, board], { cwd: ROOT });
+            check(board + ' mantem a dependencia compartilhada no cache',
+                  fs.existsSync(path.join(tmp, 'modules/comum/1.0.0/comum.js')));
+            check(board + ' coloca a dependencia exclusiva no local esperado',
+                  fs.existsSync(path.join(tmp, 'apps/A/exclusivo.js')) === (board === 'cyd') &&
+                  fs.existsSync(path.join(tmp, 'modules/exclusivo')) === (board !== 'cyd'));
+        }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+})();
+
 // ---------------------------------------------------------------- scaffold --
 (function () {
     console.log('SDK scaffold:');

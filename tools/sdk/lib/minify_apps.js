@@ -6,7 +6,7 @@
 // sai da imagem. Linhas sao preservadas, entao o "line N" do Duktape
 // continua igual ao fonte do repo.
 //
-//   node tools/sdk/lib/minify_apps.js build/littlefs-stage-XXXX
+//   node tools/sdk/lib/minify_apps.js build/littlefs-stage-XXXX [placa]
 //
 // Nasceu do orcamento de blocos da CYD: a imagem de fabrica (768 KB) passou
 // a nao caber quando os apps adotaram o CelerKit 2.0; o LittleFS gasta um
@@ -80,6 +80,32 @@ for (const name of fs.readdirSync(apps).sort()) {
         n++;
     }
 }
+
+// No CYD cada par de diretorios modulo/versao custa 16 KB no LittleFS.
+// Quando so um app usa a versao, o require local consegue le-la na propria
+// pasta do app. Manter deps.json intacto para os proximos updates da Loja.
+function compactModules() {
+    const users = new Map();
+    for (const name of fs.readdirSync(apps)) {
+        const dir = path.join(apps, name);
+        const manifest = path.join(dir, 'deps.json');
+        if (!fs.existsSync(manifest)) continue;
+        for (const [mod, ver] of Object.entries(JSON.parse(fs.readFileSync(manifest, 'utf8')))) {
+            if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(mod) || !/^\d+\.\d+\.\d+$/.test(ver)) continue;
+            const file = path.join(stage, 'modules', mod, ver, mod + '.js');
+            users.set(file, users.has(file) ? null : path.join(dir, mod + '.js'));
+        }
+    }
+    for (const [src, dst] of users) {
+        if (!dst || !fs.existsSync(src) || fs.existsSync(dst)) continue;
+        fs.renameSync(src, dst);
+        const version = path.dirname(src);
+        for (const dir of [version, path.dirname(version)]) {
+            if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+        }
+    }
+}
+if (['cyd', 'cyd-vspi'].includes(process.argv[3])) compactModules();
 
 console.log('factory js: ' + n + ' arquivo(s) minificado(s), test.js removidos: ' + removed +
             ', ' + (before / 1024).toFixed(1) + 'K -> ' + (after / 1024).toFixed(1) + 'K');

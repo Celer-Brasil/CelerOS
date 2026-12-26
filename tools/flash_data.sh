@@ -37,12 +37,14 @@ if [ -z "$SIZE" ]; then echo "littlefs nao encontrada em $PART_CSV"; exit 1; fi
 # Overlay opcional da placa: boards/<placa>/data/ soma por cima de data/
 # (apps exclusivos de uma placa — ex.: Dog Face do cao robotico).
 STAGE="$ROOT/build/littlefs-stage-$$"
+VERIFY=""
 IMG=""
 # Falha no meio (data-exclude inexistente, mklittlefs, parttool, Ctrl-C)
 # deixava o stage de ~1 MB (e a .img parcial) para sempre no build/ — cada
 # tentativa malsucedida somava um littlefs-stage-<pid> novo.
 cleanup() {
     rm -rf "$STAGE"
+    if [ -n "$VERIFY" ]; then rm -rf "$VERIFY"; fi
     if [ -n "$IMG" ]; then rm -f "$IMG"; fi
 }
 trap cleanup EXIT
@@ -87,13 +89,19 @@ fi
 # compila o mesmo codigo; aqui o ganho e de BLOCOS do LittleFS (um bloco de
 # 4 KB por arquivo). Sem isso a CYD (768 KB) nao cabe desde o CelerKit 2.0.
 if command -v node >/dev/null 2>&1; then
-    node "$ROOT/tools/sdk/lib/minify_apps.js" "$STAGE"
+    node "$ROOT/tools/sdk/lib/minify_apps.js" "$STAGE" "$BOARD"
 else
     echo "aviso: node ausente; JS da imagem sem minificar (a CYD pode nao caber)"
 fi
 
 IMG="$ROOT/build/littlefs-$(date +%s).img"
 "$ROOT/tools/bin/mklittlefs.bin" -c "$STAGE" -s "$SIZE" "$IMG"
+# O mklittlefs pode retornar sucesso quando falta espaco. Conferir todos
+# os arquivos antes de substituir a particao da placa.
+VERIFY=$(mktemp -d "$STAGE.verify.XXXXXX")
+"$ROOT/tools/bin/mklittlefs.bin" -u "$VERIFY" -s "$SIZE" "$IMG" >/dev/null
+diff -qr "$STAGE" "$VERIFY"
+rm -rf "$VERIFY"; VERIFY=""
 rm -rf "$STAGE"
 python "$IDF_PATH/components/partition_table/parttool.py" \
     --port "$PORT" \

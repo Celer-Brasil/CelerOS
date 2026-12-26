@@ -1492,10 +1492,11 @@ function makeEnv() {
     // curso deixa chat/speak devolvendo false, como no firmware.
     var aiCb = null, aiResponse = null, aiSpeakResult = null;
     var aiChats = [];
-    var aiSpeaks = [];
+    var aiSpeaks = [], aiTranscriptions = [], aiTranscript = null;
     var AI_MODELS = { deepseek: 'deepseek-flash', openrouter: '~deepseek/deepseek-flash-latest' };
     env.AI = {
     chat: function(opts, cb) {
+        if (aiCb !== null) return false;
         // mesmos defaults do JsAi.cpp: o app pode confiar neles (o
         // provider e consumido aqui e sai do payload, como no firmware)
         var prov = opts.provider || (env.Net.hasToken('openrouter') ? 'openrouter' : 'deepseek');
@@ -1513,11 +1514,35 @@ function makeEnv() {
         // timer do harness (NAO o setTimeout do Node): dispara num yield
         // do app, o mesmo contrato do aiTick no present() do firmware
         env.setTimeout(function() {
+            if (aiCb !== cb) return;
             var f = aiCb;
             aiCb = null;
-            if (!f) return;
             var r = typeof aiResponse === 'function' ? aiResponse(opts) : aiResponse;
             f(r || { ok: false, status: 0, error: 'sem resposta no harness', raw: '', content: null });
+        }, 0);
+        return true;
+    },
+    transcribe: function(opts, cb) {
+        var data = opts && opts.audio;
+        if (typeof data !== 'string' || data.length < 60 || data.length > 426728 || data.length % 4 ||
+            !/^UklGR[A-Za-z0-9+/]{7}QVZF[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+            throw new TypeError('AI.transcribe: use o WAV em base64 de Mic.stop() (ate 10 s)');
+        }
+        if (opts.language !== undefined && (typeof opts.language !== 'string' || !/^[a-z]{2}$/.test(opts.language))) {
+            throw new TypeError('AI.transcribe: language deve ter duas letras minusculas');
+        }
+        if (typeof cb !== 'function') throw new TypeError('AI.transcribe: callback obrigatorio');
+        if (!env.Net.isConnected() || !env.AI.configured('openrouter')) throw new Error('AI: sem rede ou chave');
+        if (aiCb !== null) return false;
+        var req = {model:'openai/whisper-large-v3-turbo', input_audio:{data:data, format:'wav'}};
+        if (opts.language) req.language = opts.language;
+        aiTranscriptions.push(req);
+        var pending = aiCb = {cb:cb};
+        env.setTimeout(function() {
+            if (aiCb !== pending) return;
+            aiCb = null;
+            var r = typeof aiTranscript === 'function' ? aiTranscript(req) : aiTranscript;
+            cb(r || {ok:false, status:0, text:'', error:'sem resposta no harness'});
         }, 0);
         return true;
     },
@@ -1525,17 +1550,19 @@ function makeEnv() {
         if (!opts || typeof opts.text !== 'string' || !opts.text.length) {
             throw new TypeError('AI.speak: opts.text (string) e obrigatorio');
         }
-        if (opts.text.length > 300) {
-            throw new Error('AI.speak: texto passa o teto de 300 chars');
-        }
-        aiSpeaks.push(JSON.stringify(opts));
         if (typeof cb !== 'function') return false;
-        if (aiCb !== null) return false;  // slot serial (mesma regra do firmware)
+        if (aiCb !== null) return false;
+        opts = Object.assign({}, opts);
+        if (opts.text.length > 300) opts.text = opts.text.slice(0, 300).replace(/[\ud800-\udbff]$/, '');
+        if (typeof opts.model !== 'string') opts.model = env.System.getInfo().board === 'guition-s31' ?
+            'hexgrad/kokoro-82m' : 'google/gemini-3.8-flash-lite-tts';
+        if (typeof opts.voice !== 'string') opts.voice = opts.model === 'hexgrad/kokoro-82m' ? 'pf_dora' : 'Charon';
+        aiSpeaks.push(JSON.stringify(opts));
         aiCb = cb;
         env.setTimeout(function() {
+            if (aiCb !== cb) return;
             var f = aiCb;
             aiCb = null;
-            if (!f) return;
             var r = typeof aiSpeakResult === 'function' ? aiSpeakResult(opts) : aiSpeakResult;
             // path so vem quando ha .wav salvo (save:true ou play:false)
             var saved = opts.save === true || opts.play === false;
@@ -1564,11 +1591,44 @@ function makeEnv() {
     // PCM 16 kHz minimo); __harness.mic expoe {on,level} para assercoes.
     var micB64 = 'UklGRkQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
     var micState = { on: false, level: 20, ms: 0 };
+    // A captura pode terminar antes de stop(), que ainda entrega o WAV.
+    function micRecording() {
+        var m = micState;
+        if (!m.on || m.done) return false;
+        if (clock - m.start >= m.ms) m.done = true;
+        // O nivel simulado ja representa a banda de fala de SpeechEnd.
+        while (m.silenceMs && !m.done && m.last + 16 <= clock) {
+            m.last += 16;
+            m.history.push(m.level);
+            if (m.history.length > 64) m.history.shift();
+            var levels = m.history.slice().sort(function(a,b) { return a-b; });
+            if (!m.voice) {
+                var peak = levels[levels.length - 6] || 0;
+                m.quiet = peak >= 7 && peak * 4 >= m.level * 9 ? m.quiet + 16 : 0;
+                m.voice = m.quiet >= 64;
+            } else {
+                var floor = levels[Math.floor((levels.length - 1) / 4)];
+                m.quiet += 16;
+                if (m.quiet <= 160 && m.level >= Math.max(4, floor * 1.25)) m.tail = m.quiet;
+                m.active = m.level >= Math.max(4, floor + 3, floor * 2) ? m.active + 16 : 0;
+                if (m.active >= 48) m.quiet = m.tail = 0;
+                m.done = !m.active && m.quiet - m.tail >= m.silenceMs;
+            }
+        }
+        return !m.done;
+    }
     env.Mic = {
     start: function(o) {
         if (micState.on) return false;
         micState.on = true;
-        micState.ms = (o && o.ms) || 6000;
+        micState.ms = Math.max(200, Math.min(10000, o && typeof o.ms === 'number' ? o.ms : 6000));
+        micState.silenceMs = o && o.silenceMs > 0 ? Math.max(300, Math.min(5000, o.silenceMs)) : 0;
+        micState.done = false;
+        micState.start = clock;
+        micState.last = clock + 48;
+        micState.history = [];
+        micState.voice = false;
+        micState.quiet = micState.tail = micState.active = 0;
         return true;
     },
     stop: function(o) {
@@ -1576,8 +1636,8 @@ function makeEnv() {
         micState.on = false;
         return micB64;  // stub: mesmo conteudo cru e codificado
     },
-    recording: function() { return micState.on; },
-    level: function() { return micState.on ? micState.level : -1; }
+    recording: micRecording,
+    level: function() { return micRecording() ? micState.level : -1; }
     };
 
     // WakeWord (API 20): deteccao "hi celer" simulada — __harness.wake()
@@ -2131,6 +2191,8 @@ function makeEnv() {
     aiChats: aiChats,
     setAiSpeakResult: function(r) { aiSpeakResult = r; },
     aiSpeaks: aiSpeaks,
+    setAiTranscript: function(r) { aiTranscript = r; },
+    aiTranscriptions: aiTranscriptions,
     setMicB64: function(s) { micB64 = s; },
     mic: micState,
     music: musicState,
@@ -5520,6 +5582,8 @@ function holdFrames(x, y, n) {
     check('remocao revoga', e.System.keyringRemove('tempo') && refused({url:url, token:'tempo'}));
     e.System.keyringEdit('openrouter', '');
     e.AI.chat({messages:[{content:[{input_audio:{}}]}]}, function() {});
+    e.System.delay(10);
+    e.System.present();  // entrega o primeiro callback antes de reutilizar a vaga
     e.AI.chat({messages:[], model:'outro'}, function() {});
     check('audio e modelo explicito', JSON.parse(e.__harness.aiChats[0]).model === 'qwen/qwen3.8-omni-flash' &&
         JSON.parse(e.__harness.aiChats[1]).model === 'outro');
@@ -5532,6 +5596,119 @@ function holdFrames(x, y, n) {
     });
     check('Chat IA usa o alias do OpenRouter', !r.err && r.env.__harness.aiChats.length > 0 &&
         JSON.parse(r.env.__harness.aiChats[0]).model === '~deepseek/deepseek-flash-latest', r.err || '');
+})();
+
+(function() {
+    console.log('Teste STT (Guition S31):');
+    var app = 'boards/guition-s31/data/apps/Teste STT/main.js';
+    function teste(taps, setup) {
+        return runApp(app, function(e) {
+            var h = e.__harness;
+            e.Net.isConnected = function() { return true; };
+            h.setAiTranscript({ok:true, status:200, text:'Bom dia!'});
+            if (setup) setup(e);
+            taps.forEach(function(x) { h.tap(x, 284); });
+        });
+    }
+    var r = teste([]), h = r.env.__harness;
+    check('abrir nao grava nem envia', !r.err && !h.mic.on && !h.aiTranscriptions.length, r.err);
+    var fim = 0;
+    r = teste([150], function(e) {
+        var mic = e.__harness.mic, stop = e.Mic.stop, inicio = e.System.millis();
+        e.Mic.stop = function() { fim = e.System.millis() - inicio; return stop(); };
+        mic.level = 15;
+        e.setTimeout(function() { mic.level = 45; }, 1200);
+        e.setTimeout(function() { mic.level = 16; }, 1600);
+    });
+    check('espera a fala com ruido, para apos 900 ms e aguarda envio manual', !r.err && fim >= 2450 && fim <= 2600 &&
+          !r.env.__harness.mic.on && !r.env.__harness.aiTranscriptions.length &&
+          joinLog(r.log).includes('Gravação pronta'), r.err || fim);
+    r = teste([150,160]);
+    check('Parar aguarda envio manual', !r.err && !r.env.__harness.mic.on &&
+          !r.env.__harness.aiTranscriptions.length && joinLog(r.log).includes('Gravação pronta'), r.err || joinLog(r.log));
+    r = teste([150,160,160]);
+    var req = r.env.__harness.aiTranscriptions[0];
+    check('WAV de Mic.stop para Whisper em portugues', !r.err && req &&
+          req.model === 'openai/whisper-large-v3-turbo' && req.language === 'pt' &&
+          req.input_audio.format === 'wav' && req.input_audio.data.startsWith('UklGR') &&
+          joinLog(r.log).includes('Bom dia!'), r.err || joinLog(r.log));
+    r = teste([150,160,40]);
+    check('descartar nao envia', !r.err && !r.env.__harness.aiTranscriptions.length &&
+          joinLog(r.log).includes('descartada'), r.err || joinLog(r.log));
+    r = teste([150,160,160], function(e) { e.__aiKeys = {openrouter:false}; });
+    check('STT sem chave', !r.err && !r.env.__harness.aiTranscriptions.length &&
+          joinLog(r.log).includes('Cadastre openrouter'), r.err || joinLog(r.log));
+    r = teste([150,160,160], function(e) { e.__harness.setAiTranscript({ok:false, status:402}); });
+    check('STT mostra erro e permite tentar de novo', !r.err && joinLog(r.log).includes('HTTP 402'), r.err || joinLog(r.log));
+    var e = makeEnv(), chamadas = 0;
+    e.Net.isConnected = function() { return true; };
+    e.Mic.start();
+    var opts = {audio:e.Mic.stop()};
+    function cb() { chamadas++; }
+    check('STT compartilha a fila de IA', e.AI.transcribe(opts, cb) &&
+          !e.AI.chat({messages:[]}, cb) && !e.AI.speak({text:'Oi'}, cb) && !e.AI.transcribe(opts, cb));
+    e.AI.cancel();
+    e.System.delay(10);
+    e.System.present();
+    check('cancelar descarta o callback', chamadas === 0);
+})();
+
+(function() {
+    console.log('Teste TTS (Guition S31):');
+    var app = 'boards/guition-s31/data/apps/Teste TTS/main.js';
+    function s31(e) {
+        var info = e.System.getInfo();
+        info.board = 'guition-s31';
+        info.screenW = 1024;
+        info.screenH = 600;
+        e.System.getInfo = function() { return info; };
+        e.Net.isConnected = function() { return true; };
+    }
+    var e = makeEnv();
+    s31(e);
+    e.AI.speak({text:'Oi'}, function() {});
+    var padrao = JSON.parse(e.__harness.aiSpeaks[0]);
+    check('sem opcoes usa Kokoro e Dora', padrao.model === 'hexgrad/kokoro-82m' && padrao.voice === 'pf_dora');
+    var r = runApp(app, function(env) {
+        s31(env);
+        var h = env.__harness;
+        h.pushPrompt(['Olá, ação!']);
+        h.tap(50, 280);
+        h.tap(120, 190);
+        h.tap(160, 280);
+    });
+    var pedido = JSON.parse(r.env.__harness.aiSpeaks[0] || '{}'), log = joinLog(r.log);
+    check('edita frase e ouve Alex', !r.err && pedido.text === 'Olá, ação!' &&
+          pedido.voice === 'pm_alex' && pedido.model === 'hexgrad/kokoro-82m' &&
+          log.indexOf('1.0 s de áudio') >= 0, r.err || log);
+    r = runApp(app, function(env) {
+        s31(env);
+        env.__aiKeys = {openrouter:false};
+        env.__harness.tap(160, 280);
+    });
+    check('sem chave orienta e nao envia', !r.err && !r.env.__harness.aiSpeaks.length &&
+          joinLog(r.log).indexOf('Cadastre openrouter') >= 0, r.err || joinLog(r.log));
+    r = runApp(app, function(env) {
+        env.__harness.tap(160, 280);
+    });
+    check('sem rede nao envia', !r.err && !r.env.__harness.aiSpeaks.length &&
+          joinLog(r.log).indexOf('Conecte o Wi-Fi') >= 0, r.err || joinLog(r.log));
+    r = runApp(app, function(env) {
+        s31(env);
+        env.__harness.setAiSpeakResult({ok:false, status:402});
+        env.__harness.tap(160, 280);
+    });
+    check('mostra erro do OpenRouter', !r.err && joinLog(r.log).indexOf('HTTP 402') >= 0, r.err || joinLog(r.log));
+    var cancelou = false;
+    r = runApp(app, function(env) {
+        s31(env);
+        env.AI.speak = function() { return true; };
+        env.AI.cancel = function() { cancelou = true; return true; };
+        env.__harness.tap(160, 280);
+        env.__harness.tap(160, 280);
+    });
+    check('Parar cancela a fala', !r.err && cancelou &&
+          joinLog(r.log).indexOf('Fala interrompida') >= 0, r.err || joinLog(r.log));
 })();
 
 // --- Chat IA: arrasto rever a conversa (area rolavel do toolkit UI) -----------

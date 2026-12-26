@@ -287,6 +287,7 @@ static const BoardProfile board = {
     .audioPaPin = 42,
     .audioCodecWake = Guition::audioOn,
     .audioCodecSleep = Guition::audioOff,
+    .preferKokoro = true,
     .micCodecWake = []() { return Guition::audioOn(16000); },
     .micCodecSleep = Guition::audioOff,
     .watchGestures = true,

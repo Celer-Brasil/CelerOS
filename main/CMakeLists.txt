@@ -438,7 +438,7 @@ endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CELEROS_VERSION="1.21.0"
-    CELEROS_API_LEVEL=66
+    CELEROS_API_LEVEL=68
 )
 
 # F3: app JS em task propria ("celerapp") — opt-in via Kconfig

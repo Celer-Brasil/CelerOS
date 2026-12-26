@@ -1919,6 +1919,7 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     duk_push_object(ctx); // AI
     static const JsFn kFnsAI[] = {
         {"chat", js_aiChat, 2},              // cb({ok,content,raw,status,usage,toolCalls[{id,name,args}],finishReason}) 1x (API 20: toolCalls)
+        {"transcribe", js_aiTranscribe, 2},  // cb({ok,status,text,error?,detail?}) 1x (STT, API 67)
         {"speak", js_aiSpeak, 2},            // cb({ok,status,path,bytes,played,error?,detail?}) 1x (TTS, API 24)
         {"warm", js_aiWarm, 1},              // [provider]: abre o TLS antes do chat (API 24)
         {"configured", js_aiConfigured, 1},  // chave no aparelho? ([provider])

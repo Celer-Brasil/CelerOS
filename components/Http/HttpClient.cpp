@@ -151,8 +151,9 @@ HttpResponse HttpClient::post(const std::string& url,
     return request(HttpMethod::POST, url, body);
 }
 
-HttpResponse HttpClient::postJson(const std::string& url, const std::string& json) {
-    return post(url, json, "application/json");
+HttpResponse HttpClient::postJson(const std::string& url, std::string_view json) {
+    setHeader("Content-Type", "application/json");
+    return performRequest(HttpMethod::POST, url, json);
 }
 
 HttpResponse HttpClient::put(const std::string& url,
@@ -371,7 +372,7 @@ int HttpClient::toEspMethod(HttpMethod method) {
 
 HttpResponse HttpClient::performRequest(HttpMethod method,
                                           const std::string& url,
-                                          const std::string& body) {
+                                          std::string_view body) {
     HttpResponse response;
     std::string responseBody;
     _responseBody = &responseBody;
@@ -415,7 +416,7 @@ HttpResponse HttpClient::performRequest(HttpMethod method,
         if (!body.empty() && (method == HttpMethod::POST ||
                               method == HttpMethod::PUT ||
                               method == HttpMethod::PATCH)) {
-            esp_http_client_set_post_field(client, body.c_str(), static_cast<int>(body.length()));
+            esp_http_client_set_post_field(client, body.data(), static_cast<int>(body.length()));
         } else if (reuse) {
             // handle reusado: o post_field do pedido ANTERIOR (ponteiro para
             // um corpo ja destruido) iria junto de um GET/HEAD

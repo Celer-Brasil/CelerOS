@@ -1,0 +1,13 @@
+{
+  "name": "Teste TTS",
+  "packageName": "celeros.testetts",
+  "version": "1.0.0",
+  "author": "CelerOS",
+  "description": "Teste a fala da Guition S31 com uma frase e três vozes em português do Brasil.",
+  "type": "App",
+  "category": "Utility",
+  "icon": "qwen",
+  "api": 66,
+  "permissions": ["net"],
+  "changelog": "1.0.0 - Kokoro pelo OpenRouter com texto editável, seleção de voz e botão para parar."
+}

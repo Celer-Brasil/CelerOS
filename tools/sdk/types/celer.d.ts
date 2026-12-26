@@ -1,7 +1,7 @@
 // celer.d.ts — tipos da API JS do CelerOS para o editor (IntelliSense).
 // ARTEFATO GERADO por `node tools/sdk/celer.js types` (manifest do firmware
 // + guia pt-BR). Nao editar a mao; o `celer.js check` acusa drift.
-// API level 66 — 420 funcoes.
+// API level 68 — 421 funcoes.
 
 interface CelerTheme {
     bg: number; card: number; raised: number; stroke: number;
@@ -557,7 +557,10 @@ declare const AI: {
     /** Assíncrono: o POST HTTPS roda em task própria (timeout de 60 s) enquanto o app continua desenhando. (API 18) */
     /** @permission "net" */
     chat(opts: Record<string, any>, cb: (...args: any[]) => any): any;
-    /** o download toca ao vivo (o som sai no primeiro byte da resposta, não no fim do arquivo; corpo de erro nunca toca no alto-falante). (API 24) */
+    /** transcreve um WAV com openai/whisper-large-v3-turbo pelo [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt). (API 67) */
+    /** @permission "net" */
+    transcribe(opts: { audio: string; language?: string }, cb: (result: { ok: boolean; status: number; text: string; error?: string; detail?: string }) => void): boolean;
+    /** converte texto em fala pelo OpenRouter e reproduz o áudio em segundo plano. (API 24) */
     /** @permission "net" */
     speak(opts: Record<string, any>, cb: (...args: any[]) => any): any;
     /** abre a conexão TLS com o provider agora, para o próximo AI.chat/AI.speak pular DNS + TCP + handshake (~2 s no S3). (API 24) */
@@ -571,17 +574,17 @@ declare const AI: {
 };
 
 declare const Mic: {
-    /** Inicia a captura. No teto de ms o gravador para sozinho (Mic.recording() vira false; o buffer espera o Mic.stop()). (API 19) */
+    /** Inicia a captura. A gravação termina no limite de ms ou após uma pausa se silenceMs estiver ativo. (API 19) */
     /** @permission "mic" */
-    start(opts?: Record<string, any>): any;
+    start(opts?: { ms?: number; silenceMs?: number }): boolean;
     /** Encerra a captura e devolve o áudio. Uma gravação por vez. (API 19) */
     /** @permission "mic" */
     stop(opts?: Record<string, any>): any;
     /** @permission "mic" */
-    recording(): any;
+    recording(): boolean;
     /** Para o medidor VU ao vivo. Com gravação em curso, o System.micLevel() devolve o mesmo nível ao vivo (compartilham o canal I2S). (API 19) */
     /** @permission "mic" */
-    level(): any;
+    level(): number;
 };
 
 declare const Camera: {

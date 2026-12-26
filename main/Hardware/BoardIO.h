@@ -126,8 +126,9 @@ int rmsLevel100(const int16_t* samples, int n, int stride, int slot);
 // propria: o app segue desenhando enquanto grava. Sem microfone na placa
 // (mic.ws < 0) ou sem RAM: start devolve false. maxMs: 200..10000 (10 s
 // = 320 KB de PCM, que caem na PSRAM das placas com mic).
-bool micRecStart(int maxMs);
-// true enquanto a task captura (false no teto de maxMs, com buffer intacto)
+// silenceMs > 0: parar tambem por pausa depois da fala (API 68).
+bool micRecStart(int maxMs, int silenceMs = 0);
+// true enquanto a task captura (false no teto ou fim de fala, com buffer intacto)
 bool micRecActive();
 // Marca que o I2S0 (tom/playWav) emprestou os pinos bclk/ws/mclk do canal do
 // mic e os devolveu soltos no GPIO matrix — o proximo uso recria o I2S1 para
@@ -189,7 +190,7 @@ inline bool micChanLock(int) { return false; }
 inline void micChanUnlock() {}
 inline int micReadMonoLocked(int16_t*, int) { return -1; }
 inline int rmsLevel100(const int16_t*, int, int, int) { return 0; }
-inline bool micRecStart(int) { return false; }
+inline bool micRecStart(int, int) { return false; }
 inline bool micRecActive() { return false; }
 inline int micRecLevel() { return -1; }
 inline char* micRecStop(bool, size_t*, uint32_t*) { return nullptr; }

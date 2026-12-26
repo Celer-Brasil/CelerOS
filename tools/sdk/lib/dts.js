@@ -55,6 +55,10 @@ const RETURNS = {
     'UI.scrollBegin': 'number',
     'UI.badge': 'number',
     'UI.custom': 'boolean',   // API 52: desenhou neste frame?
+    'AI.transcribe': 'boolean',
+    'Mic.start': 'boolean',
+    'Mic.recording': 'boolean',
+    'Mic.level': 'number',
     // CelerNet (API 26): malha BLE por flood de advertising
     'CelerNet.start': 'boolean',
     'CelerNet.stop': 'boolean',
@@ -176,6 +180,9 @@ const PARAM_TYPES = {
     'UI.measure.role': 'UITextRole',
     'UI.lineHeight.role': 'UITextRole',
     'UI.measureWrap.role': 'UITextRole',
+    'AI.transcribe.opts': '{ audio: string; language?: string }',
+    'Mic.start.opts': '{ ms?: number; silenceMs?: number }',
+    'AI.transcribe.cb': '(result: { ok: boolean; status: number; text: string; error?: string; detail?: string }) => void',
     'CelerNet.start.opcoes': '{ name?: string; /** ignorado desde a API 37 */ net?: string; relay?: boolean }',
     'CelerNet.broadcast.mensagem': 'string | object',
     'CelerNet.broadcast.ttl': 'number',

@@ -27,6 +27,7 @@
 #include "../../main/Kernel/Core/JsHealth.h"
 #include "../../main/Hardware/PowerPolicy.h"
 #include "../../main/Hardware/ServoAlloc.h"
+#include "../../main/Hardware/SpeechEnd.h"
 #include "../../main/Hardware/I2cRecover.h"
 #include "../../main/Runtime/TimerDeadline.h"
 #include "../../main/Utils/Settings.h"
@@ -4834,7 +4835,53 @@ static void testScrollPhysics() {
     CHECK(offset == 150 && v > 0 && v < 3);
 }
 
+static void testSpeechEnd() {
+    // PCM sintetico a 16 kHz: voz na banda util, motor grave e chiado.
+    // Cortes assimetricos verificam a acumulacao de leituras I2S parciais.
+    uint32_t seed = 42;
+    auto feed = [&](celer::SpeechEnd& detector, int frames, int voice, int motor, int hiss) {
+        int16_t pcm[256];
+        for (int k = 1; k <= frames; ++k) {
+            for (int i = 0; i < 256; ++i) {
+                seed = 1664525u * seed + 1013904223u;
+                const double phase = 6.28318530718 * i / 256;
+                pcm[i] = (int16_t)(voice * std::sin(phase * 12) + motor * std::sin(phase * 2)
+                                   + hiss * ((int)(seed >> 16) - 32768) / 32768);
+            }
+            if (detector.capture(pcm, 73) || detector.capture(pcm + 73, 183)) return k;
+        }
+        return 0;
+    };
+    celer::SpeechEnd detector(900);
+    CHECK(!feed(detector, 3, 8000, 0, 0));  // estalo ao abrir
+    CHECK(!feed(detector, 100, 0, 0, 0));
+    CHECK(!feed(detector, 1, 8000, 0, 0));  // clique isolado
+    CHECK(!feed(detector, 100, 0, 0, 0));
+    CHECK(!feed(detector, 12, 5000, 0, 0));
+    CHECK(!feed(detector, 56, 0, 0, 0));  // pausa de 896 ms
+    CHECK(!feed(detector, 6, 700, 0, 0)); // retomada fraca
+    CHECK(feed(detector, 60, 0, 0, 0) == 57);
+
+    celer::SpeechEnd noisy(900);
+    CHECK(!feed(noisy, 160, 0, 3000, 1800));  // fundo forte antes de falar
+    CHECK(!feed(noisy, 24, 4200, 3000, 1800));
+    CHECK(!feed(noisy, 28, 0, 3300, 2000));
+    CHECK(!feed(noisy, 1, 9500, 3300, 2000)); // impacto durante a pausa
+    int end = feed(noisy, 64, 0, 3000, 1800);
+    CHECK(end >= 28 && end <= 38);
+    celer::SpeechEnd manual(0);
+    CHECK(!feed(manual, 20, 5000, 0, 0));
+    CHECK(!feed(manual, 550, 0, 0, 0));
+    celer::SpeechEnd curto(1);
+    CHECK(!feed(curto, 20, 3000, 0, 0));  // fala imediata
+    CHECK(feed(curto, 20, 0, 0, 0) == 19);
+    celer::SpeechEnd longo(8000);
+    CHECK(!feed(longo, 20, 3000, 0, 0));
+    CHECK(feed(longo, 320, 0, 0, 0) == 313);
+}
+
 int main() {
+    testSpeechEnd();
     testScrollPhysics();
     testManifestReader();
     testManifestFilter();

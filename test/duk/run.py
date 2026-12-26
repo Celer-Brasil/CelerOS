@@ -297,6 +297,11 @@ def main():
     duk_inputs = [duk_c, os.path.join(DUK, 'duktape.h'), os.path.join(DUK, 'duk_config.h')]
     if not os.path.exists(duk_o) or os.path.getmtime(duk_o) < max(map(os.path.getmtime, duk_inputs)):
         run(['gcc', '-c', '-O1', '-w', '-I', inc, '-I', DUK, '-o', duk_o, duk_c])
+    exe = os.path.join(BUILD, 'speech_test')
+    run(['g++', '-std=c++17', '-O2', '-I', inc, '-I', DUK, '-I', os.path.join(ROOT, 'main'),
+         os.path.join(ROOT, 'test', 'duk', 'speech.cpp'), duk_o, '-o', exe])
+    run([exe])
+    print('  PASS  AI.speak e AI.transcribe: voz, texto, idioma e limite do WAV')
     exe = os.path.join(BUILD, 'toint32')
     run(['gcc', '-O2', '-w', '-I', BUILD, '-I', inc, '-I', DUK,
          os.path.join(ROOT, 'test', 'duk', 'toint32.c'), '-o', exe, '-lm'])

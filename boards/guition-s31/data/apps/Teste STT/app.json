@@ -1,0 +1,12 @@
+{
+  "name": "Teste STT",
+  "packageName": "celeros.testestt",
+  "version": "1.1.0",
+  "author": "CelerOS",
+  "description": "Grave até 10 segundos e transcreva sua voz em português com Whisper.",
+  "type": "App",
+  "category": "Utility",
+  "api": 68,
+  "permissions": ["mic", "net"],
+  "changelog": "1.1.0 - Parada automática após 0,9 s de silêncio no fim da fala.\n1.0.0 - Gravação com medidor, envio manual ao OpenRouter e transcrição na tela."
+}

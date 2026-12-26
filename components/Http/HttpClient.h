@@ -2,6 +2,7 @@
 #define HTTP_CLIENT_H
 
 #include <string>
+#include <string_view>
 #include <functional>
 #include "HttpResponse.h"
 #include "esp_http_client.h"
@@ -266,7 +267,7 @@ public:
      * @param json JSON body string.
      * @return HttpResponse with result.
      */
-    HttpResponse postJson(const std::string& url, const std::string& json);
+    HttpResponse postJson(const std::string& url, std::string_view json);
 
     /**
      * @brief Perform PUT request.
@@ -339,7 +340,7 @@ private:
      */
     HttpResponse performRequest(HttpMethod method, 
                                 const std::string& url,
-                                const std::string& body);
+                                std::string_view body);
 
     /**
      * @brief HTTP event handler callback.

@@ -21,13 +21,16 @@
 // devolve o base64 do WAV pronto para o content part input_audio do
 // AI.chat. Mic.stop({raw:true}) devolve o WAV cru (salvar/playWav).
 
-// Mic.start([opts]) opts={ms}: teto da captura em ms (default 6000,
+// Mic.start([opts]) opts={ms, silenceMs?}: teto da captura em ms (default 6000,
 // 200..10000). true = gravando; false = sem mic/sem RAM/ocupado.
 duk_ret_t JSBindings::js_micRecStart(duk_context *ctx) {
-    int ms = 6000;
+    int ms = 6000, silenceMs = 0;
     if (duk_is_object(ctx, 0) && !duk_is_array(ctx, 0)) {
         duk_get_prop_string(ctx, 0, "ms");
         if (duk_is_number(ctx, -1)) ms = duk_get_int(ctx, -1);
+        duk_pop(ctx);
+        duk_get_prop_string(ctx, 0, "silenceMs");
+        if (duk_is_number(ctx, -1)) silenceMs = duk_get_int(ctx, -1);
         duk_pop(ctx);
     }
     // Init do canal I2S/codec pode esperar o lock (500 ms) e o codec do
@@ -46,7 +49,7 @@ duk_ret_t JSBindings::js_micRecStart(duk_context *ctx) {
         return 1;
     }
 #endif
-    const bool ok = BoardIO::micRecStart(ms);
+    const bool ok = BoardIO::micRecStart(ms, silenceMs);
 #if CONFIG_CELEROS_BLUETOOTH
     if (ok) {
         // janela entre o claim e o start: uma sessao remota aberta nesse
@@ -84,7 +87,7 @@ duk_ret_t JSBindings::js_micRecStop(duk_context *ctx) {
     return jsPushOwnedString(ctx, p, len);
 }
 
-// Mic.recording(): true enquanto a task captura — false no teto de ms
+// Mic.recording(): true enquanto a task captura — false no teto ou fim de fala
 // (o buffer continua la ate o stop, que o app chama ao ver isto virar false)
 duk_ret_t JSBindings::js_micRecRecording(duk_context *ctx) {
     duk_push_boolean(ctx, BoardIO::micRecActive() ? 1 : 0);

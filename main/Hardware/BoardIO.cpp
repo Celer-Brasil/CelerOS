@@ -2,6 +2,7 @@
 #include "AudioPlayer.h"
 #include "PowerPolicy.h"  // gravacao de mic segura o light sleep
 #include "ServoAlloc.h"
+#include "SpeechEnd.h"
 
 #include <Arduino.h>
 #include <atomic>
@@ -921,7 +922,7 @@ void micCodecDown() {
 // ---- gravacao (Mic.* do runtime, API 19): estado + task de captura ----
 //
 // Mesmo canal I2S1 do micLevel: enquanto a task vive ela e a unica leitora.
-// Grava chunks de 32 ms (slot L, 16 kHz mono) ate o teto de amostras ou um
+// Grava chunks de 16 ms (slot L, 16 kHz mono) ate o teto de amostras ou um
 // stop/cancel, entao marca done e morre deixando o buffer intacto para o
 // micRecStop montar o WAV. Chamadas publicas so vem da task do app (uma
 // por vez); a mutacao concorrente relevante e o append do buffer, sob mux.
@@ -929,6 +930,7 @@ struct MicRecState {
     SemaphoreHandle_t mux = nullptr;
     TaskHandle_t task = nullptr;
     int16_t* pcm = nullptr;      // amostras 16-bit mono (PSRAM: > 4 KB)
+    int silenceMs = 0;
     volatile int levelR = 0;     // RMS do slot DIREITO (telemetria de slot)
     size_t cap = 0;              // amostras alocadas
     size_t n = 0;                // amostras gravadas (so a task escreve)
@@ -943,7 +945,8 @@ struct MicRecState {
 MicRecState s_rec;
 
 void micRecTask(void*) {
-    int16_t buf[512];           // 256 frames stereo = 32 ms (codec 16-bit)
+    celer::SpeechEnd speech(s_rec.silenceMs);
+    int16_t buf[512];           // 256 frames stereo = 16 ms (codec 16-bit)
     static int32_t buf32[512];  // idem em 32-bit (MEMS sem codec; sob o mux)
     int16_t mono[256];          // slot L ja convertido (usado fora do lock)
     int16_t monoR[256];         // slot R (so telemetria)
@@ -1001,9 +1004,9 @@ void micRecTask(void*) {
         // telemetria do slot R (diagnostico; convertido sob o lock acima)
         s_rec.level = rmsLevel100(mono, frames, 1, 0);
         s_rec.levelR = s_mic32 ? rmsLevel100(monoR, frames, 1, 0) : rmsLevel100(buf, frames, 2, 1);
-        if (++tele % 31 == 0)  // ~1 s de chunks de 32 ms
+        if (++tele % 62 == 0)  // ~1 s de chunks de 16 ms
             celer_log_printf("[micrec] slotL=%d slotR=%d\n", s_rec.level, s_rec.levelR);
-        if (s_rec.n >= s_rec.cap) break;  // teto: encerra sozinho
+        if (s_rec.n >= s_rec.cap || speech.capture(mono, frames)) break;
     }
     s_rec.level = 0;
     s_rec.done = true;
@@ -1358,7 +1361,7 @@ void micRecJoin() {
 }
 }  // namespace
 
-bool micRecStart(int maxMs) {
+bool micRecStart(int maxMs, int silenceMs) {
     if (!micInit()) return false;
     if (s_rec.state != 0) return false;  // ja gravando (ou buffer nao lido)
     if (!micCodecUp()) return false;     // ES7210: ADC ligado (init cacheado)
@@ -1374,6 +1377,7 @@ bool micRecStart(int maxMs) {
     if (s_rec.pcm == nullptr) s_rec.pcm = (int16_t*)malloc(bytes);
     if (s_rec.pcm == nullptr) return false;
     s_rec.cap = (size_t)maxMs * 16;
+    s_rec.silenceMs = silenceMs;
     s_rec.n = 0;
     s_rec.stopReq = false;
     s_rec.done = false;
@@ -1383,11 +1387,14 @@ bool micRecStart(int maxMs) {
     // Pilha na PSRAM quando existe (idem beep/player): a task so le o I2S e
     // copia para o buffer — nada de flash. Fallback interno nas placas sem
     // PSRAM (o delete do join acompanha o tipo de alocacao).
-    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(micRecTask, "micrec", 3072, nullptr, 3,
+    // Os buffers locais ja usam 2 KiB. Na S31, com 3 KiB o primeiro log
+    // atingiu a guarda de pilha em vfprintf antes da primeira amostra.
+    constexpr uint32_t recStack = 8192;
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(micRecTask, "micrec", recStack, nullptr, 3,
                                                     &s_rec.task, tskNO_AFFINITY,
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_rec.caps = (ok == pdPASS);
-    if (ok != pdPASS) ok = xTaskCreate(micRecTask, "micrec", 3072, nullptr, 3, &s_rec.task);
+    if (ok != pdPASS) ok = xTaskCreate(micRecTask, "micrec", recStack, nullptr, 3, &s_rec.task);
     if (ok != pdPASS) {
         s_rec.task = nullptr;
         micRecFree();

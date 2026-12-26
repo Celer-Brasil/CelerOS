@@ -8,6 +8,7 @@
 #include "HttpClient.h"
 #include "JsFsJail.h"
 #include "JsInternal.h"
+#include "JsSpeech.h"
 #include "esp_task_wdt.h"
 #include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
@@ -43,9 +44,7 @@
 // choices[0].finish_reason vira r.finishReason ("tool_calls" ou "stop").
 //
 // Fala (API 24, AI.speak): texto -> audio pelo /audio/speech do OpenRouter
-// (gemini TTS) com response_format "pcm" (s16le mono 24 kHz, mesma taxa do
-// generateContent nativo do Google — constante AI_TTS_RATE, unica coisa a
-// trocar se a hub mudar). O corpo binario NAO passa pela RAM: o BodySink
+// (Kokoro ou Gemini, PCM s16le mono 24 kHz). O BodySink
 // toca os chunks AO VIVO (AudioPlayer::PcmFeed) e so grava o .wav quando
 // o app pede (opts.save), quando opts.play e false ou quando o alto-falante
 // estava ocupado no 1o byte (fallback: arquivo + playWav no fim). O
@@ -64,17 +63,16 @@ struct AiProvider {
     const char* referer;      // atribuicao opcional (OpenRouter): null = nao ha
     const char* title;
     const char* ttsUrl;       // /audio/speech (AI.speak): null = casa sem TTS
-    const char* ttsModel;
     const char* warmUrl;      // GET pequeno e autenticado (AI.warm): abre o TLS
 };
 static const AiProvider AI_PROVIDERS[] = {
     {"deepseek", "https://api.deepseek.com/chat/completions",
      "/local/deepseek_key.txt", "deepseek-flash", nullptr, nullptr,
-     nullptr, nullptr, "https://api.deepseek.com/user/balance"},
+     nullptr, "https://api.deepseek.com/user/balance"},
     {"openrouter", "https://openrouter.ai/api/v1/chat/completions",
      "/local/openrouter_key.txt", "~deepseek/deepseek-flash-latest",
      "https://os.celer.tec.br", "CelerOS",
-     "https://openrouter.ai/api/v1/audio/speech", "google/gemini-3.8-flash-lite-tts",
+     "https://openrouter.ai/api/v1/audio/speech",
      "https://openrouter.ai/api/v1/key"},
 };
 static const AiProvider& aiProviderByName(const char* name) {
@@ -113,24 +111,18 @@ static void aiThrow(duk_context* ctx, const char* fmt, const char* a) {
 // uma requisicao orfa (app fechado no meio) travar o worker por muito tempo.
 #define AI_TIMEOUT_MS 60000
 
-// TTS: a resposta "pcm" do gemini e s16le MONO 24 kHz (mesma taxa do
-// generateContent nativo do Google). Taxa da fala longa cabe no LittleFS
-// (48 KB/s): 300 chars de texto ~= 20 s ~= 960 KB — teto do texto do speak.
+// PCM mono s16le: 48 KB/s tanto no Kokoro como no Gemini.
 #define AI_TTS_RATE 24000
-#define AI_TTS_MAX_TEXT 300
 // Fila da voz ao vivo (aiRunSpeak/PcmFeed): capacidade = Content-Length,
 // teto AI_TTS_MAX_PCM = 300 chars ~ 20 s a 48 KB/s, na PSRAM.
 #define AI_TTS_MAX_PCM (1200 * 1024)
-// Voz default do speak (grave, persona de cao). As 30 vozes do modelo
-// (Puck, Charon, Kore, Fenrir...) seguem no JS_API_Guide; voz invalida
-// devolve 400 do OpenRouter com a mensagem no r.detail.
-#define AI_TTS_VOICE "Charon"
-
 // Corpo no JsBodySink do JsInternal.h (teto AI_MAX_BODY, malloc/realloc).
 
 // Um slot serial: assistente conversa uma requisicao por vez. Estado
 // guardado por mutex e UM unico escritor — a task dona publica 1->2
 // (mesma disciplina de concorrencia do Net assincrono).
+enum class AiOp : uint8_t { Chat, Speak, Transcribe };
+
 struct AiSlot {
     SemaphoreHandle_t mux = nullptr;  // criado no 1o uso
     int state = 0;                    // 0=livre 1=task rodando 2=resultado pronto
@@ -149,7 +141,7 @@ struct AiSlot {
     // ramifica pelo campo). `path` viaja begin->worker->tick: no sucesso a
     // posse passa ao tick (entrega ao app e libera); no descarte a worker
     // libera (ninguem vai ler).
-    bool speak = false;
+    AiOp op = AiOp::Chat;
     bool play = true;                 // tocar (ao vivo; arquivo no fallback)
     bool save = false;                // manter o .wav mesmo tocando ao vivo
     char* path = nullptr;             // destino do .wav (malloc)
@@ -231,7 +223,7 @@ void JSBindings::aiReset() {
     if (!jsSlotMuxTake(s)) return;
     // fala do app anterior ainda na worker: silencia na hora (o slot pode
     // estar no meio do playback, que ignora o discard sozinho)
-    if (s.speak && s.state == 1) AudioPlayer::requestStop();
+    if (s.op == AiOp::Speak && s.state == 1) AudioPlayer::requestStop();
     s.discard = true;
     // state 1 = worker VIVA: payload/key/path sao dela (ela libera ao
     // consumir; liberar aqui seria double free/UAF). state 0/2 = ninguem
@@ -291,7 +283,7 @@ static HttpClient& aiHttp() {
 static bool aiConnectNeverOpened(const HttpResponse& r) {
     return !r.success && r.statusCode == 0 && r.firstByteMs == 0 && r.durationMs < 10000;
 }
-static HttpResponse aiHttpPost(HttpClient& http, const char* url, const std::string& body) {
+static HttpResponse aiHttpPost(HttpClient& http, const char* url, std::string_view body) {
     HttpResponse resp = http.postJson(url, body);
     int tent = 0;
     while (aiConnectNeverOpened(resp) && tent < 2) {
@@ -327,16 +319,15 @@ static void aiRunRequest(AiSlot* s) {
             http.setHeader("X-Title", s->prov->title);
         }
         http.setBodySink([&got](const char* d, size_t len) { return got.append(d, len); });
-        // Pedido consumido ja na copia do corpo: o worker e o unico que toca
-        // payload/key enquanto state==1 (o begin so reescreve quando ele esta
-        // dormindo no semaforo). Libera o malloc ANTES do POST — o audio
-        // base64 da voz (~150 KB) nao fica em dobro durante o upload.
+        // O slot segura os bytes ate o fim do POST sincrono e das tentativas.
+        // Evita duplicar ate 427 KB de base64 em std::string na worker.
         const size_t payloadLen = s->payloadLen;
-        std::string body(s->payload ? s->payload : "", s->payloadLen);
+        const char* url = s->op == AiOp::Transcribe
+            ? "https://openrouter.ai/api/v1/audio/transcriptions" : s->prov->url;
+        HttpResponse resp = aiHttpPost(http, url, std::string_view(s->payload, payloadLen));
         free(s->payload);
         s->payload = nullptr;
         s->payloadLen = 0;
-        HttpResponse resp = aiHttpPost(http, s->prov->url, body);
         http.setBodySink(nullptr);  // lambda capturava `got` (local deste pedido)
         ok = resp.isOk();
         status = resp.statusCode;
@@ -669,14 +660,14 @@ static void aiWorker(void*) {
         open = Board::profile().hasPsram;  // qualquer pedido abaixo deixa o handle vivo
         aiRunWarm();  // no-op sem pedido de aquecimento
         // Acordar nao implica pedido (warm, give atrasado): so roda com o
-        // slot em 1. speak e fixado no begin ANTES do state 1 (sob lock)
+        // slot em 1. op e fixado no begin ANTES do state 1 (sob lock)
         bool run = false;
         if (jsSlotMuxTake(s_aiSlot)) {
             run = (s_aiSlot.state == 1);
             xSemaphoreGive(s_aiSlot.mux);
         }
         if (!run) continue;
-        if (s_aiSlot.speak) aiRunSpeak(&s_aiSlot);
+        if (s_aiSlot.op == AiOp::Speak) aiRunSpeak(&s_aiSlot);
         else aiRunRequest(&s_aiSlot);
     }
 }
@@ -811,60 +802,23 @@ static bool aiHasAudio(duk_context* ctx) {
     return audio;
 }
 
-// true = pedido no ar (o callback dispara 1x); false = ocupado/sem RAM
-// (NENHUM callback). Erros de configuracao lancam (script ve mensagem
-// legivel; o app pode checar AI.configured()/Net.isConnected() antes).
-duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
-    JSBindings::present();  // cedida universal: o "Pensando..." aparece antes
-    duk_require_object(ctx, 0);
-    duk_require_callable(ctx, 1);
-    jsRequireWifi(ctx, "AI");
-    // Provider (opts.provider): nome desconhecido
-    // lanca na cara do app — errar a casa mandaria a chave pro lugar errado.
-    duk_get_prop_string(ctx, 0, "provider");
-    const char* provName = duk_is_string(ctx, -1) ? duk_get_string(ctx, -1) : nullptr;
-    duk_pop(ctx);
-    if (!aiProviderKnown(provName)) {
-        aiThrow(ctx, "AI: provider '%.40s' desconhecido", provName);
-    }
-    const AiProvider& prov = aiProviderByName(provName);
+// Chat e STT compartilham a fila, o transporte e a entrega JSON.
+// O corpo ja codificado fica no topo ate a copia para a worker.
+static bool aiSubmitJson(duk_context* ctx, const AiProvider& prov, AiOp op) {
     std::string key = aiReadKey(prov);
     if (key.empty()) {
         aiThrow(ctx, "AI: chave ausente (%.60s)", prov.id);
     }
 
-    // Defaults do framework por cima do opts do app
-    duk_dup(ctx, 0);
-    duk_del_prop_string(ctx, -1, "provider");  // campo interno: nao viaja no JSON
-    putBool(ctx, "stream", 0);  // o runtime nao consome SSE
-    if (!duk_has_prop_string(ctx, -1, "model")) {
-        bool audio = !strcmp(prov.id, "openrouter") && aiHasAudio(ctx);
-        putStr(ctx, "model", audio ? "qwen/qwen3.8-omni-flash" : prov.defaultModel);
-    }
-    if (!duk_has_prop_string(ctx, -1, "max_tokens")) {
-        putInt(ctx, "max_tokens", 1024);  // limita latencia e o corpo longe do teto
-    }
-    duk_get_prop_string(ctx, -1, "messages");
-    if (!duk_is_array(ctx, -1)) {
-        duk_error(ctx, DUK_ERR_TYPE_ERROR, "AI: opts.messages deve ser um array");
-    }
-    duk_pop(ctx);
-    // callback a prova de OOM antes do encode grande (ver aiEnsureCallbackArray)
-    aiEnsureCallbackArray(ctx);
-    // JSON codificado fica na pilha ate o malloc do slot: sem std::string
-    // intermediaria (o audio base64 do Qwen chega a centenas de KB — eram
-    // tres copias vivas no pico: string do duk, std::string e o malloc)
     duk_size_t encLen = 0;
-    duk_json_encode(ctx, -1);
     const char* encoded = duk_get_lstring(ctx, -1, &encLen);
 
     AiSlot& s = s_aiSlot;
-    if (!jsSlotMuxTake(s)) { duk_pop(ctx); duk_push_boolean(ctx, 0); return 1; }
+    if (!jsSlotMuxTake(s)) { duk_pop(ctx); return false; }
     if (s.state == 1) {  // requisicao em curso (ou zumbi cancelado)
         xSemaphoreGive(s.mux);
         duk_pop(ctx);
-        duk_push_boolean(ctx, 0);
-        return 1;
+        return false;
     }
     // state 0/2: slot livre (resultado anterior nao consumido some aqui)
     s.discard = false;
@@ -872,7 +826,7 @@ duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
     s.status = 0;
     jsSlotFreeBody(s);
     s.error[0] = '\0';
-    s.speak = false;  // este pedido e chat (a worker ramifica pelo campo)
+    s.op = op;
     free(s.path);
     s.path = nullptr;
     free(s.payload);
@@ -895,7 +849,58 @@ duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
     // encode + copia do pedido sao NATIVOS (audio base64 do Qwen chega a
     // centenas de KB): renova a janela antes de voltar ao bytecode
     CelerKernel::noteAppYield();
-    duk_push_boolean(ctx, aiWakeWorker(ctx) ? 1 : 0);
+    return aiWakeWorker(ctx);
+}
+
+// true = pedido no ar (o callback dispara 1x); false = ocupado/sem RAM
+// (NENHUM callback). Erros de configuracao lancam (script ve mensagem
+// legivel; o app pode checar AI.configured()/Net.isConnected() antes).
+duk_ret_t JSBindings::js_aiChat(duk_context *ctx) {
+    JSBindings::present();  // cedida universal: o "Pensando..." aparece antes
+    duk_require_object(ctx, 0);
+    duk_require_callable(ctx, 1);
+    jsRequireWifi(ctx, "AI");
+    // Provider (opts.provider): nome desconhecido
+    // lanca na cara do app — errar a casa mandaria a chave pro lugar errado.
+    duk_get_prop_string(ctx, 0, "provider");
+    const char* provName = duk_is_string(ctx, -1) ? duk_get_string(ctx, -1) : nullptr;
+    duk_pop(ctx);
+    if (!aiProviderKnown(provName)) {
+        aiThrow(ctx, "AI: provider '%.40s' desconhecido", provName);
+    }
+    const AiProvider& prov = aiProviderByName(provName);
+    // Defaults do framework por cima do opts do app
+    duk_dup(ctx, 0);
+    duk_del_prop_string(ctx, -1, "provider");  // campo interno: nao viaja no JSON
+    putBool(ctx, "stream", 0);  // o runtime nao consome SSE
+    if (!duk_has_prop_string(ctx, -1, "model")) {
+        bool audio = !strcmp(prov.id, "openrouter") && aiHasAudio(ctx);
+        putStr(ctx, "model", audio ? "qwen/qwen3.8-omni-flash" : prov.defaultModel);
+    }
+    if (!duk_has_prop_string(ctx, -1, "max_tokens")) {
+        putInt(ctx, "max_tokens", 1024);  // limita latencia e o corpo longe do teto
+    }
+    duk_get_prop_string(ctx, -1, "messages");
+    if (!duk_is_array(ctx, -1)) {
+        duk_error(ctx, DUK_ERR_TYPE_ERROR, "AI: opts.messages deve ser um array");
+    }
+    duk_pop(ctx);
+    // callback a prova de OOM antes do encode grande (ver aiEnsureCallbackArray)
+    aiEnsureCallbackArray(ctx);
+    duk_json_encode(ctx, -1);
+    duk_push_boolean(ctx, aiSubmitJson(ctx, prov, AiOp::Chat));
+    return 1;
+}
+
+// AI.transcribe nao abre o microfone: o app fornece o WAV de Mic.stop().
+duk_ret_t JSBindings::js_aiTranscribe(duk_context* ctx) {
+    JSBindings::present();
+    duk_require_object(ctx, 0);
+    duk_require_callable(ctx, 1);
+    jsRequireWifi(ctx, "AI");
+    aiEnsureCallbackArray(ctx);
+    jsPushTranscriptionPayload(ctx);
+    duk_push_boolean(ctx, aiSubmitJson(ctx, aiProviderByName("openrouter"), AiOp::Transcribe));
     return 1;
 }
 
@@ -913,32 +918,9 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
     if (prov.ttsUrl == nullptr) {
         duk_error(ctx, DUK_ERR_ERROR, "AI.speak: provider sem TTS");
     }
-    std::string key = aiReadKey(prov);
-    if (key.empty()) {
-        aiThrow(ctx, "AI: chave ausente (%.60s)", prov.id);
-    }
-
-    // Texto: obrigatorio. Teto de AI_TTS_MAX_TEXT chars — fala longa e
-    // LittleFS (48 KB/s de wav) e dinheiro da chave do dono. A string
-    // FICA na pilha ate o payload copiar os bytes (o ponteiro do
-    // duk_get_lstring nao sobrevive a um GC depois do pop).
-    duk_size_t textLen = 0;
-    const char* text = nullptr;
-    duk_get_prop_string(ctx, 0, "text");
-    if (duk_is_string(ctx, -1)) text = duk_get_lstring(ctx, -1, &textLen);
-    if (text == nullptr || textLen == 0) {
-        duk_error(ctx, DUK_ERR_TYPE_ERROR, "AI.speak: opts.text (string) e obrigatorio");
-    }
-    if (textLen > AI_TTS_MAX_TEXT) {
-        // NUNCA lanca: a resposta da LLM vem do tamanho que ela quiser e um
-        // throw aqui derrubava o app DENTRO do callback do chat (bancada
-        // 2026-10-05: persona loquaz > 300 chars matava o Dog Face). Corta.
-        char msg[80];
-        snprintf(msg, sizeof(msg), "AI.speak: texto de %d chars cortado em %d",
-                 (int)textLen, AI_TTS_MAX_TEXT);
-        celer_log_printf("%s\n", msg);
-        textLen = AI_TTS_MAX_TEXT;
-    }
+    jsPushSpeechPayload(ctx, Board::profile().preferKokoro);
+    duk_size_t encLen = 0;
+    const char* encoded = duk_get_lstring(ctx, -1, &encLen);
     // callback a prova de OOM antes do encode/copia do pedido
     aiEnsureCallbackArray(ctx);
 
@@ -962,28 +944,6 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
         aiThrow(ctx, "AI.speak: caminho negado (%.60s)", path);
     }
 
-    // Payload pelo duk_json_encode (mesma regra do chat: nenhuma montagem
-    // manual, nenhum escape de aspas do usuario)
-    duk_push_object(ctx);
-    duk_get_prop_string(ctx, 0, "model");
-    if (duk_is_string(ctx, -1)) duk_put_prop_string(ctx, -2, "model");
-    else {
-        duk_pop(ctx);
-        putStr(ctx, "model", prov.ttsModel);
-    }
-    duk_get_prop_string(ctx, 0, "voice");
-    if (duk_is_string(ctx, -1)) duk_put_prop_string(ctx, -2, "voice");
-    else {
-        duk_pop(ctx);
-        putStr(ctx, "voice", AI_TTS_VOICE);
-    }
-    putStr(ctx, "response_format", "pcm");  // mp3 saiu do firmware (migracao QOA)
-    duk_dup(ctx, -2);  // text (2 abaixo do objeto): vira o campo input
-    duk_put_prop_string(ctx, -2, "input");
-    duk_json_encode(ctx, -1);
-    duk_size_t encLen = 0;
-    const char* encoded = duk_get_lstring(ctx, -1, &encLen);
-
     duk_get_prop_string(ctx, 0, "play");
     const bool playFlag = duk_is_boolean(ctx, -1) ? (duk_get_boolean(ctx, -1) != 0) : true;
     duk_pop(ctx);
@@ -993,11 +953,14 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
     const bool saveFlag = duk_is_boolean(ctx, -1) && duk_get_boolean(ctx, -1) != 0;
     duk_pop(ctx);
 
+    // Ler a chave so depois de validar os argumentos e codificar o JSON.
+    std::string key = aiReadKey(prov);
+    if (key.empty()) aiThrow(ctx, "AI: chave ausente (%.60s)", prov.id);
     AiSlot& s = s_aiSlot;
-    if (!jsSlotMuxTake(s)) { duk_pop_2(ctx); duk_push_boolean(ctx, 0); return 1; }
+    if (!jsSlotMuxTake(s)) { duk_pop(ctx); duk_push_boolean(ctx, 0); return 1; }
     if (s.state == 1) {  // chat/fala em curso (ou zumbi cancelado)
         xSemaphoreGive(s.mux);
-        duk_pop_2(ctx);
+        duk_pop(ctx);
         duk_push_boolean(ctx, 0);
         return 1;
     }
@@ -1023,9 +986,9 @@ duk_ret_t JSBindings::js_aiSpeak(duk_context *ctx) {
         duk_error(ctx, DUK_ERR_ERROR, "AI: sem RAM para montar o pedido");
     }
     s.payloadLen = encoded ? encLen : 2;
-    duk_pop_2(ctx);  // json copiado pro slot + text (payload ja tem os bytes)
+    duk_pop(ctx);  // json copiado pro slot
     s.prov = &prov;
-    s.speak = true;  // este pedido e fala (a worker ramifica pelo campo)
+    s.op = AiOp::Speak;
     s.play = playFlag;
     s.save = saveFlag || !playFlag;
     s.state = 1;
@@ -1096,7 +1059,7 @@ duk_ret_t JSBindings::js_aiCancel(duk_context *ctx) {
         if (s.state == 1) {
             s.discard = true;
             dropped = true;
-            if (s.speak) AudioPlayer::requestStop();
+            if (s.op == AiOp::Speak) AudioPlayer::requestStop();
         }
         xSemaphoreGive(s.mux);
     }
@@ -1114,7 +1077,7 @@ struct AiResult {
     size_t bodyLen;
     const char* error;
     // AI.speak: resultado compacto (sem envelope OpenAI)
-    bool speak = false;
+    AiOp op = AiOp::Chat;
     size_t outBytes = 0;
     bool played = false;
     char detail[96] = {0};
@@ -1201,9 +1164,14 @@ static duk_ret_t aiPushResult(duk_context* ctx, void* udata) {
     duk_push_object(ctx);
     putBool(ctx, "ok", r->ok);
     putInt(ctx, "status", r->status);
-    putLStr(ctx, "raw", r->body ? r->body : "", r->bodyLen);
-    duk_push_null(ctx);
-    duk_put_prop_string(ctx, -2, "content");
+    const bool stt = r->op == AiOp::Transcribe;
+    if (stt) {
+        putStr(ctx, "text", "");
+    } else {
+        putLStr(ctx, "raw", r->body ? r->body : "", r->bodyLen);
+        duk_push_null(ctx);
+        duk_put_prop_string(ctx, -2, "content");
+    }
     if (!r->ok) {
         putStr(ctx, "error", r->error);
         // Detalhe do erro da API (corpo {"error":{"message":...}}): chave
@@ -1226,6 +1194,24 @@ static duk_ret_t aiPushResult(duk_context* ctx, void* udata) {
             }
         }
         duk_pop(ctx);  // parsed (ou string de parse quebrado)
+        return 1;
+    }
+    if (stt) {
+        // O Whisper devolve text na raiz. Texto vazio e silencio valido.
+        duk_push_lstring(ctx, r->body ? r->body : "", r->bodyLen);
+        if (duk_safe_call(ctx, aiDecodeJson, nullptr, 1, 1) == DUK_EXEC_SUCCESS &&
+            duk_is_object(ctx, -1)) {
+            duk_get_prop_string(ctx, -1, "text");
+            if (duk_is_string(ctx, -1)) {
+                duk_put_prop_string(ctx, -3, "text");
+                duk_pop(ctx);
+                return 1;
+            }
+            duk_pop(ctx);
+        }
+        duk_pop(ctx);
+        putBool(ctx, "ok", false);
+        putStr(ctx, "error", "resposta de transcricao invalida");
         return 1;
     }
     // Envelope OpenAI: choices[0].message.content + usage. Falha de parse
@@ -1296,7 +1282,7 @@ void JSBindings::aiTick(duk_context* ctx) {
     char errBuf[96];
     AiResult r{s.ok, s.status, s.body, s.bodyLen, errBuf};
     memcpy(errBuf, s.error, sizeof(errBuf));  // s.error sempre NUL-terminado
-    r.speak = s.speak;
+    r.op = s.op;
     r.outBytes = s.outBytes;
     r.played = s.played;
     memcpy(r.detail, s.detail, sizeof(r.detail));
@@ -1335,7 +1321,7 @@ void JSBindings::aiTick(duk_context* ctx) {
     }
 
     char* owned = r.body;
-    duk_int_t rc = duk_safe_call(ctx, r.speak ? aiPushSpeakResult : aiPushResult, &r, 0, 1);
+    duk_int_t rc = duk_safe_call(ctx, r.op == AiOp::Speak ? aiPushSpeakResult : aiPushResult, &r, 0, 1);
     free(owned);
     if (rc != DUK_EXEC_SUCCESS) duk_throw(ctx);
     esp_task_wdt_reset();  // callback pode desenhar bastante

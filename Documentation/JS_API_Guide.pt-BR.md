@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 66
+### Nível de API: 68
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -2249,7 +2249,8 @@ roda em task própria: o app continua desenhando enquanto o áudio é capturado.
 #### `Mic.start([opts])` (API 19)
 - **Parâmetros:** `opts` (Object, opcional) — `{ms: tetoDeCapturaEmMs}`, padrão `6000`, limitado a `200..10000` (10 s = 320 KB de PCM, alocados na PSRAM).
 - **Retorna:** Boolean — `false` sem microfone, sem RAM ou com gravação já em curso.
-- **Descrição:** Inicia a captura. No teto de `ms` o gravador para sozinho (`Mic.recording()` vira `false`; o buffer espera o `Mic.stop()`).
+- **Descrição:** Inicia a captura. A gravação termina no limite de `ms` ou após uma pausa se `silenceMs` estiver ativo. Quando `Mic.recording()` retornar `false`, chame `Mic.stop()` para recuperar o WAV em memória antes de gravar de novo.
+- **Parada automática (API 68)** — `Mic.start({ ms: 10000, silenceMs: 900 })` aguarda som sustentado e depois para após 900 ms de silêncio. O silêncio inicial só conta para o limite total. O detector compara a energia na faixa da fala com o último segundo de áudio local. A retomada da fala reinicia a contagem. Um ventilador constante ou um clique isolado não devem manter a gravação aberta. Outras vozes ou ruído que encubra a fala ainda podem interferir. A filtragem preserva o WAV original. Omita `silenceMs` ou use zero para desativar. Valores positivos ficam entre 300 e 5000 ms. A parada nunca envia o áudio.
 
 #### `Mic.stop([opts])` (API 19)
 - **Parâmetros:** `opts` (Object, opcional) — `{raw: true}` para receber os bytes crus do WAV em vez do base64.
@@ -2260,7 +2261,7 @@ roda em task própria: o app continua desenhando enquanto o áudio é capturado.
 - **Retorna:** Boolean — `true` enquanto a task de captura está rodando.
 
 #### `Mic.level()` (API 19)
-- **Retorna:** Number — nível de som 0..100 (RMS do último chunk de 32 ms; sala quieta 0-3, fala 15-40), `-1` quando não está gravando.
+- **Retorna:** Number — nível de som 0..100 (RMS dos últimos 16 ms, sala quieta 0-3, fala 15-40), `-1` quando não está gravando.
 - **Descrição:** Para o medidor VU ao vivo. Com gravação em curso, o `System.micLevel()` devolve o mesmo nível ao vivo (compartilham o canal I2S).
 
 ## 24. Nível de API 20 — Function calling na IA
@@ -2558,39 +2559,61 @@ module.exports = {                   // trocar module.exports inteiro também va
 
 ## 29. Nível de API 24 — Fala: `AI.speak` (texto para voz)
 
-Texto vira voz no alto-falante da placa. O `AI.speak` envia o texto ao
-endpoint `/audio/speech` do OpenRouter (modelo padrão
-`google/gemini-3.8-flash-lite-tts`, 30 vozes naturais — fala português sem
-configuração) e toca o áudio **ao vivo** enquanto baixa: **nada passa pela
-RAM**, o download e o playback rodam em task própria e o app segue livre
-(animando a boca do robô, por exemplo). O mesmo slot serial do `AI.chat`:
-enquanto uma fala está em curso, `AI.chat`/`AI.speak` devolvem `false`.
+Na Guition S31, o serviço de fala usa `hexgrad/kokoro-82m` com a voz
+brasileira Dora (`pf_dora`). Para ouvir Alex ou Santa, passe `voice: "pm_alex"`
+ou `voice: "pm_santa"`. O app **Teste TTS** da imagem da S31 permite editar
+a frase, escolher a voz e interromper a reprodução.
 
-Funciona em qualquer placa com alto-falante I2S (cão, SmartDisplay, watch).
-Exige a chave do OpenRouter (`AI.configured("openrouter")`) e WiFi. A fala
-ao vivo não toca o armazenamento; um `.wav` salvo (`save:true` ou
-`play:false`) ocupa LittleFS a ~48 KB por segundo de fala (24 kHz): 300
-chars de texto ≈ 20 s ≈ 960 KB — por isso o teto de 300 chars no `text`.
+Declare `"permissions": ["net"]` no manifesto e cadastre o token
+`openrouter` em **Ajustes > Segurança > Chaveiro** (API 66). O firmware envia
+o texto ao OpenRouter por HTTPS e mantém a chave fora do JavaScript. Cada
+pedido pode consumir saldo. A síntese exige conexão e a reprodução usa
+a saída de áudio da placa. Uma tarefa do sistema recebe PCM mono de 24 kHz
+e toca enquanto baixa. O app continua respondendo a eventos. `AI.chat`,
+`AI.speak` e `AI.transcribe` compartilham uma vaga por vez.
+
+Nas demais placas, o padrão continua sendo `google/gemini-3.8-flash-lite-tts`
+com a voz `Charon`. Para escolher o Kokoro em outra placa com IA e áudio,
+passe `model: "hexgrad/kokoro-82m"`. Sem `voice`, o Kokoro usa `pf_dora`.
 
 #### `AI.speak(opts, cb)` (API 24)
 - **Parâmetros:**
-  - `opts` (Object) — `text` (String, obrigatório, 1..300 chars; o estilo pode vir no próprio texto, ex. `"Diga animado: chegou comida!"`), `voice` (String, opcional; padrão `"Charon"` — voz grave que combina com o cão; Puck, Kore, Fenrir, Aoede... são outras), `model` (String, opcional; padrão `google/gemini-3.8-flash-lite-tts`), `path` (String, opcional; destino do `.wav` quando ele é salvo — padrão `tts.wav` na pasta privada do app, `FS.appData()`), `play` (Boolean, opcional, padrão `true` — `false` só baixa o arquivo para tocar depois com `System.playWav(path)`), `save` (Boolean, opcional, padrão `false` — `true` também guarda o `.wav` em `path` enquanto toca ao vivo).
-  - `cb` (Function) — chamada **exatamente uma vez** ao final (depois do playback, quando ele roda).
-- **Retorna:** Boolean — `true` quando o pedido entrou no ar (o callback vai disparar); `false` quando ocupado (nenhum callback).
-- **Lança:** erro legível sem WiFi, sem chave, sem `text`, texto acima de 300 chars ou caminho negado pelo jail do FS.
-- **Descrição:** o download toca **ao vivo** (o som sai no primeiro byte da resposta, não no fim do arquivo; corpo de erro nunca toca no alto-falante). O callback recebe `{ok, status, path, bytes, played, error?, detail?}`:
+  - `opts` (Object) — `text` (String obrigatória, cortada em 300 unidades UTF-16), `voice` e `model` opcionais. A reprodução é automática. Use `save: true` para guardar o WAV ou `play: false` para apenas baixar. O arquivo ocupa cerca de 48 KB por segundo em `path` (por padrão, `tts.wav` na pasta privada do app).
+  - `cb` (Function) — chamada uma vez ao final, salvo cancelamento ou saída do app.
+- **Retorna:** Boolean — `true` quando o pedido foi aceito. Se o serviço estiver ocupado ou sem recursos, devolve `false` e não chama o callback.
+- **Lança:** erro sem Wi-Fi, chave, texto válido ou permissão para o caminho.
+- **Descrição:** converte texto em fala pelo OpenRouter e reproduz o áudio em segundo plano. O callback recebe `{ok, status, path, bytes, played, error?, detail?}`:
   - `ok` — `true` quando o áudio foi baixado (e, quando salvo, selado em `path`);
   - `path` — onde o `.wav` ficou quando salvo (`save:true`/`play:false`; serve para `System.playWav` e para o cache do app: a mesma frase pode tocar offline depois), `""` quando só tocou ao vivo;
   - `bytes` — PCM baixado (~48 KB por segundo de fala);
-  - `played` — `true` quando tocou até o fim; `false` com `ok` true significa `play:false` ou corte pelo `AI.cancel()` (alto-falante ocupado no primeiro byte cai no playback do arquivo terminado);
-  - `error`/`detail` — erro de transporte e a mensagem da própria API (voz inválida, saldo...).
-- `AI.cancel()` corta a fala no meio (o som para no próximo chunk).
+  - `played` — `true` quando a reprodução terminou. Pode ser `false` mesmo com `ok` se o app pediu só o arquivo ou o áudio falhou.
+  - `error` e `detail` — erro de transporte e mensagem da API.
+
+#### `AI.transcribe(opts, cb)` (API 67)
+- **Descrição:** transcreve um WAV com `openai/whisper-large-v3-turbo` pelo [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt). A requisição assíncrona usa o token `openrouter` do chaveiro e a permissão `net`.
+- **Parâmetros:** `opts.audio` é a string base64 de `Mic.stop()` (WAV mono, PCM16 a 16 kHz, até 10 segundos ou 426728 caracteres base64). Use `opts.language: "pt"` para português ou omita para detecção automática. O código de idioma tem duas letras minúsculas.
+- **Retorna:** `true` se aceitou o pedido. Se ocupado ou sem recursos, pode devolver `false` sem callback. Sem rede, chave, memória para montar o pedido ou com argumentos inválidos, lança erro.
+- **Resultado:** `cb({ok, status, text, error?, detail?})` recebe a transcrição em `text`. Silêncio pode produzir texto vazio. Uma resposta sem o campo de texto é erro. `AI.cancel()` descarta o callback, mas o áudio já pode ter sido enviado.
+
+Só `Mic.start()` inicia a gravação e exige a permissão `mic`. O app **Teste STT**
+da S31 para após 900 ms de silêncio depois da fala ou ao atingir 10 segundos.
+O áudio fica em memória até você escolher **Transcrever** ou
+**Descartar**. O envio pode consumir saldo. Continue o laço de UI enquanto
+aguarda o resultado.
+
+```javascript
+function transcrever(wav) {
+    if (!wav || !Net.isConnected() || !AI.configured("openrouter")) return false;
+    return AI.transcribe({ audio: wav, language: "pt" }, function (r) {
+        UI.toast(r.ok ? r.text : (r.detail || r.error || "HTTP " + r.status));
+    });
+}
+```
 
 #### `AI.cancel()` -> Boolean (API 18)
 
-Esquece a requisicao de IA em curso (uma fala em andamento tambem e'
-interrompida). `true` = havia algo a descartar; `false` = nada pendente. O
-slot fica livre para a proxima chamada.
+Descarta o callback e pede a interrupção da fala. Devolve `true` se havia
+um pedido em andamento. O serviço pode continuar ocupado até a tarefa parar.
 
 #### `AI.warm([provider])` (API 24)
 - **Parâmetros:** `provider` (String, opcional; `"deepseek"` ou `"openrouter"`).

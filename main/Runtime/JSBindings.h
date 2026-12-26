@@ -487,6 +487,7 @@ public:
     // AI (API 18): chat LLM com callback (DeepSeek/OpenRouter pelo
     // opts.provider). A chave fica no aparelho (chaveiro ou arquivo legado) e nunca entra no JS
     static duk_ret_t js_aiChat(duk_context *ctx);        // opts + cb 1x
+    static duk_ret_t js_aiTranscribe(duk_context *ctx);  // WAV base64 + cb 1x (STT, API 67)
     static duk_ret_t js_aiSpeak(duk_context *ctx);       // opts + cb 1x (TTS, API 24)
     static duk_ret_t js_aiWarm(duk_context *ctx);        // [provider] -> abre o TLS antes (API 24)
     static duk_ret_t js_aiConfigured(duk_context *ctx);  // chave presente?

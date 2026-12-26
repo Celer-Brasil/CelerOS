@@ -167,6 +167,7 @@ struct BoardProfile {
     int audioPaPin = -1;
     bool (*audioCodecWake)(uint32_t sampleRate) = nullptr;
     void (*audioCodecSleep)() = nullptr;
+    bool preferKokoro = false;  // AI.speak sem modelo explicito
     // Codec de CAPTURA (ES7210 do watch: o mic dual; o ES8311 e so DAC).
     // Wake em volta de cada gravacao/micLevel — a mesma disciplina do
     // audioCodecWake com os beeps. nullptr = mic MEMS sempre ligado (cao).

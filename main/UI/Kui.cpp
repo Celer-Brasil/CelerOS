@@ -1147,9 +1147,12 @@ size_t readTouches(TouchPoint* out, size_t max) {
             n++;
         }
     }
-    // Timeout de tela: toque valido conta como atividade; se ele SO acordou
-    // a tela, engole (o primeiro toque nao clica em nada as cegas)
-    if (n > 0 && Backlight::noteActivity()) return 0;
+    // Consumir o gesto inteiro que acordou a tela. A segunda amostra de
+    // um dedo ainda apoiado nao pode virar clique ou comando de um app.
+    static bool waking = false;
+    if (!n) waking = false;
+    else if (Backlight::noteActivity()) waking = true;
+    if (waking) return 0;
     size_t outN = n < max ? n : max;
     for (size_t i = 0; i < outN; i++) out[i] = pts[i];
     return outN;

@@ -1,4 +1,6 @@
 #include "Backlight.h"
+#include "LcdStandby.h"
+#include "ScreenPower.h"
 #include <string>
 #include <Arduino.h>
 #include "../Utils/CelerSettings.h"
@@ -20,6 +22,7 @@ static uint32_t lastTickMs = 0;
 static uint32_t idleTimeoutMs = 0;   // 0 = desligado
 static uint32_t lastActivityMs = 0;
 static bool screenOff = false;
+static bool tempDim = false;
 
 bool Backlight::isSupported() { return Board::profile().backlightPwm; }
 
@@ -45,7 +48,11 @@ void Backlight::set(int level, bool persist) {
     if (level < 5) level = 5;
     if (level > 100) level = 100;
     currentLevel = level;
-    apply(autoOn ? autoTarget() : level);
+    if (Board::profile().lcdStandby && tempDim && !screenOff) {
+        dim(LcdStandby::dimRaw(level));
+    } else if (!screenOff) {
+        apply(autoOn ? autoTarget() : level);
+    }
     if (persist) {
         // Debounce: apps JS podem chamar System.setBrightness por passo do
         // slider; o servico "settings" grava 2 s depois (flush no sono).
@@ -64,7 +71,7 @@ void Backlight::setAuto(bool on, bool persist) {
     if (persist) Settings::setBool("auto_brightness", autoOn);
     if (autoOn) {
         tick();  // aplica ja, sem esperar o proximo segundo
-    } else {
+    } else if (!screenOff && !tempDim) {
         apply(currentLevel);
     }
 }
@@ -75,7 +82,7 @@ void Backlight::tick() {
     // aplicado e invalidado para o despertar reescrever de verdade (no
     // watch o painel pode estar em SLPIN e a escrita se perder).
     if (idleTimeoutMs > 0 && !screenOff && isSupported() &&
-        millis() - lastActivityMs >= idleTimeoutMs) {
+        millis() - lastActivityMs >= idleTimeoutMs && !ScreenPower::keptAwake()) {
         screenOff = true;
         appliedLevel = -1;
         if (blTft) blTft->setBrightness(0);
@@ -122,8 +129,6 @@ bool Backlight::noteActivity() {
 
 // ---- brilho temporario (dim/AOD) --------------------------------------------
 
-static bool tempDim = false;
-
 void Backlight::dim(int raw255) {
     if (!blTft || !isSupported()) return;
     tempDim = true;
@@ -150,10 +155,11 @@ void Backlight::forceOff() {
 
 void Backlight::init(CelerDisplay* tft) {
     blTft = tft;
-    int lvl = Settings::getInt("brightness", 100);
+    const bool lcd = Board::profile().lcdStandby;
+    int lvl = Settings::getInt("brightness", lcd ? LcdStandby::defaultBrightness : 100);
     if (lvl < 5 || lvl > 100) lvl = 100;
     set(lvl, false);
     setAuto(Settings::getBool("auto_brightness"), false);
-    setIdleTimeout((uint32_t)Settings::getInt("screen_timeout"), false);
+    setIdleTimeout((uint32_t)Settings::getInt("screen_timeout", lcd ? LcdStandby::defaultTimeoutMs : 0), false);
     lastActivityMs = millis();
 }

@@ -16,8 +16,8 @@
 //     suppressAppFrame): o AOD e desenhado pelo proprio ScreenPower, 1x por
 //     minuto, com deslocamento anti burn-in.
 //
-// Ativo apenas em placas com hook screenSleep no perfil (watch). Nos demais
-// tudo abaixo e no-op.
+// LCD com lcdStandby usa pleno -> dim -> PWM zero, sem AOD ou deep sleep.
+// Ativo apenas em placas com hook screenSleep no perfil.
 
 #include <stdint.h>
 
@@ -30,6 +30,7 @@ void tick(bool inApp);     // celerLoop -> false; present() dos apps -> true
 bool suppressAppFrame();   // present() consulta: true em AOD/off
 void keepAwake(bool on);   // apps de jogo seguram a tela acesa (F4: System)
 void keepAwakeFor(uint32_t ms);  // variante com prazo (expira sozinho)
+bool keptAwake();          // consultado antes de expirar o timeout
 
 // Notificacao nova (qualquer task): no proximo tick, tela apagada/AOD vira
 // glance com o aviso no AOD; beep = bipe curto (vale em toda placa).
@@ -39,8 +40,8 @@ void requestGlance(bool beep);
 // em tela cheia (NotificationAlert) cuida do video; isto e so o som.
 void beep();
 
-// Placa tem estados de tela (perfil com hook screenSleep, ex.: watch).
-bool active();
+// Ajustes de pulso/AOD e alerta de tela cheia exclusivos do relogio.
+bool supportsAod();
 
 // Dorme de verdade agora (Backlight off + painel em SLPIN): o alerta de
 // notificacao usa ao expirar sem toque.

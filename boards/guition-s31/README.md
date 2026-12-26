@@ -152,7 +152,91 @@ On 2026-12-18, three runs on the same boot with ESP-IDF v6.2-beta1 completed 30 
 | SDMMC | Slot 0, CLK 24, CMD 25, D0–3 on 20–23. Uses D0 at 10 MHz for compatibility |
 | Ethernet | RMII clock input 13, TX enable 12, TX data 8/9, CRS/DV 15, RX data 19/18, MDC 53, MDIO 10, reset 17 |
 | RS485 | UART1 TX 14, RX 11. Run `celerctl shell "rs485 115200"` to listen for 250 ms. An optional second argument sends up to 128 bytes in hexadecimal before listening. |
-| Battery and button | ADC2 channel 7 on GPIO 57, button on 61 |
+| Battery voltage | BAT+ through R52 (100 kΩ) and R57 (68 kΩ) to GPIO 57, ADC2 channel 7 |
+| Buttons | SW1 is BOOT on GPIO 61. SW2 resets the module. SW3 goes through R48 (10 kΩ) to KEY on the IP5306. |
+
+### Battery and power
+
+The [Guition V1.0 schematic](https://pan.jczn1688.com/directlink/1/HMI%20display/JC1060F570C_I_W_Y.zip)
+(`5-Schematic/JC1060F570C_I_W_Y-V1.0.pdf`, blocks Battery and JC-ESP32S31-1U)
+shows no GPIO connection to SW3 and no I²C connection to U5. The firmware
+cannot press the power button, read charge status or turn off the converter
+directly. A reset or CPU sleep can leave the board powered.
+
+Run `python3 tools/celerctl.py -p "$PORT" shell bat` to inspect the ADC and
+the estimate. Each of 16 samples is calibrated before averaging. The
+[factory calibration](https://github.com/Guition-JC/Guition/blob/df479feaa903231bcdd60217b66647a6c8fce183/example/FactoryDemo/JC1060F570-FactoryDemo/Docs/settings.en.md#battery-estimate)
+uses a gain of 0.933 and a divider factor of 2.510. Check the estimate against
+a meter at BAT+ with stable brightness. Load and USB power affect the estimate.
+The ADC alone cannot reliably detect a missing cell or tell whether it is charging.
+
+The launcher and app bars show a battery icon with the estimated percentage
+when space permits. In full screen, swipe down from the top right to see it.
+A question mark in place of the percentage means the voltage is unavailable.
+On the bench the ADC reached
+its maximum code (131071, about 2177 mV reported by the SDK). Applying the
+factory gain at that point would imply over 5 V for a single cell.
+
+The **USB** label indicates an active computer on the full-speed Serial/JTAG
+port. ESP-IDF detects USB start-of-frame packets even with the serial terminal
+closed. The same status sets `System.batteryInfo().usb` when a battery reading
+is available. The IP5306 charge current and charge completion are unknown,
+so the firmware leaves `charging` and `full` false.
+
+A power-only adapter or suspended host may send no packets. **USB?** is a
+visual hint when three consecutive cell estimates reach at least 4,275 mV
+without a host. It clears below 4,220 mV or on an invalid estimate. The
+thresholds come from one board with provisional calibration. This hint can
+miss a charger with a depleted cell or appear on a miscalibrated unit.
+It never sets the USB flag. The `bat` command distinguishes both cases.
+
+On a board with this symptom, `bat` also reports **PD**, the voltage on
+GPIO 57 with its weak internal pull-down enabled briefly. Calibrate using
+the actual cell voltage and the simultaneous PD reading on the same board.
+Keep the load stable and USB disconnected. Use both values in millivolts.
+
+```sh
+python3 tools/celerctl.py -p "$PORT" shell bat
+python3 tools/celerctl.py -p "$PORT" shell "cfg bat_pd $CELL_MV,$PD_MV"
+sleep 4
+python3 tools/celerctl.py -p "$PORT" shell bat
+```
+
+This one-point approximation assumes a proportional response. Check it
+against a second meter reading at a different charge level. The setting
+persists across reboots. Use `cfg bat_pd 0` to restore the factory conversion.
+
+### Idle power
+
+With no saved settings the backlight starts at 70%. After 15 seconds
+without input it drops to a quarter of the selected brightness (5% floor).
+At 60 seconds the PWM duty reaches zero and the OS stops presenting app
+frames. Settings controls brightness and the timeout. A timeout below 30
+seconds moves dimming to its midpoint. “Sempre” (zero) disables both stages.
+Apps can hold the screen on with `System.keepAwake(true)`.
+
+Touch or press BOOT to wake. The wake contact is consumed until release.
+The GT911 stays available and Wi-Fi stays connected by default.
+The LCD has no software-controlled sleep pin. In standby the RGB controller
+continues scanning at a requested 28 MHz. Wake restores the previous pixel
+clock, including any fallback after a FIFO underrun.
+
+The board enables [dynamic frequency scaling](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s31/api-reference/system/power_management.html)
+with a 160 MHz minimum and 320 MHz maximum, plus Bluetooth controller modem
+sleep. The scheduler and peripheral locks determine the actual clock.
+The RGB driver holds `ESP_PM_NO_LIGHT_SLEEP` for the lifetime of the panel.
+Automatic standby keeps the OS running. Compare current at BAT under the
+same network and display load to measure savings.
+
+The 160 MHz floor keeps MEM_CLK at 160 MHz at both ends of the range on
+ESP-IDF 6.2-beta1. A 40 MHz floor caused repeated RGB FIFO underruns on
+the battery-powered board, even after recovery reduced the pixel clock
+to 28 MHz. With the 160 MHz floor the first 4,000 VSYNC events included
+standby and wake at the 46 Hz profile with zero underruns or timeouts.
+The estimated charge rose when the backlight dimmed. The voltage-based
+estimate varies with load and cannot measure the change in current.
+
+### RGB display
 
 The [RGB LCD controller](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s31/api-reference/peripherals/lcd/rgb_lcd.html) uses two RGB565 framebuffers in PSRAM. By default the panel scans continuously at the [Guition BSP's 34 MHz pixel clock](https://github.com/Guition-JC/Guition/blob/df479feaa903231bcdd60217b66647a6c8fce183/components/board/guition_boards/jc1060f570c/board_devices.yaml), about 39.8 Hz including blanking. At maximum brightness the backlight stays high for all 1,024 timer counts. AXI-GDMA reads have priority over DMA2D copies. PPA and DMA2D transfers use 16-byte bursts to limit contention for PSRAM.
 

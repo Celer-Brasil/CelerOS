@@ -1,5 +1,6 @@
 #include "ScreenPower.h"
 #include "Backlight.h"
+#include "LcdStandby.h"
 #include "Theme.h"
 #include "../Boards/Board.h"
 #include "../Hardware/BoardIO.h"
@@ -38,8 +39,13 @@ constexpr uint32_t kDimAfterMs = 8000;
 constexpr uint32_t kAodAfterMs = 15000;
 constexpr uint32_t kBattPollMs = 60000;
 
+#if CONFIG_CELEROS_UI
 CelerDisplay* s_tft = nullptr;
 bool s_active = false;
+#else
+// Descarta a escada de estados em compilacao. O tick ainda entrega bipes.
+constexpr bool s_active = false;
+#endif
 int s_state = 3;          // 3 pleno, 2 dim, 1 AOD, 0 off
 bool s_glance = false;    // AOD vindo de raise (expira para off)
 uint32_t s_glanceAt = 0;
@@ -140,8 +146,6 @@ void drawAod() {
     }
 }
 #else
-// Sem vidro (CELEROS_UI=n) nao ha AOD: o ScreenPower se resume ao bipe das
-// notificacoes e a escada de estados (que ninguem consulta). Nao puxa fontes.
 void drawAod() {}
 #endif
 
@@ -163,6 +167,12 @@ namespace ScreenPower {
 
 void reloadSettings() {
     if (!s_active) return;
+    if (Board::profile().lcdStandby) {
+        // O timeout do LCD e o screen_timeout do Backlight (inclusive 0).
+        s_deepSleepMs = 0;
+        s_raiseWake = s_aodOn = false;
+        return;
+    }
     int offMin = Settings::getInt("screen_off_min", 3);
     if (offMin < 1) offMin = 1;
     if (offMin > 5) offMin = 5;
@@ -183,11 +193,13 @@ void reloadSettings() {
 }
 
 void init() {
+#if CONFIG_CELEROS_UI
     const BoardProfile& bp = Board::profile();
     if (bp.screenSleep == nullptr) return;  // placa sem estados de tela
     s_tft = &Board::display();
     s_active = true;
     reloadSettings();
+#endif
 }
 
 void tick(bool inApp) {
@@ -240,7 +252,7 @@ void tick(bool inApp) {
         if (!s_glance && s_state != 0) {
             if (bp.screenSleep) bp.screenSleep();
             s_state = 0;
-            ESP_LOGI("celer.screen", "tela off (painel em SLPIN)");
+            ESP_LOGI("celer.screen", "tela off");
         }
     } else if (!blOff && s_blWasOff) {
         s_blWasOff = false;
@@ -292,16 +304,20 @@ void tick(bool inApp) {
     // que os cases 3/2 ja travam por awakeHeld.)
     if (awakeHeld() && !Backlight::isOff()) Backlight::noteActivity();
 
+    const bool dimDue = bp.lcdStandby ? LcdStandby::dimDue(idle, Backlight::idleTimeout())
+                                      : idle >= kDimAfterMs;
     switch (s_state) {
         case 3:
             if (awakeHeld()) break;  // jogo/prazo segurando a tela
-            if (idle >= kDimAfterMs) {
-                Backlight::dim(kBrightDim);
+            if (dimDue) {
+                int raw = bp.lcdStandby ? LcdStandby::dimRaw(Backlight::get()) : kBrightDim;
+                Backlight::dim(raw);
+                ESP_LOGI("celer.screen", "dim %d/255", raw);
                 s_state = 2;
             }
             break;
         case 2:
-            if (awakeHeld() || idle < kDimAfterMs) {
+            if (awakeHeld() || !dimDue) {
                 Backlight::undim();
                 s_state = 3;
             } else if (idle >= kAodAfterMs && inApp && s_aodOn && watchfaceApp()) {
@@ -375,20 +391,24 @@ bool suppressAppFrame() { return s_active && s_state <= 1; }
 
 void requestGlance(bool beep) {
     if (beep) s_beepReq = true;
-    s_glanceReq = true;
+    if (supportsAod()) s_glanceReq = true;
 }
 
 void beep() { s_beepReq = true; }
 
-bool active() { return s_active; }
+bool supportsAod() { return s_active && !Board::profile().lcdStandby; }
+
+bool keptAwake() { return s_active && awakeHeld(); }
 
 void sleepNow() {
     if (!s_active) return;
     Backlight::forceOff();
+    s_blWasOff = true;
+    s_blOffAt = millis();
     if (Board::profile().screenSleep) Board::profile().screenSleep();
     s_state = 0;
     s_glance = false;
-    ESP_LOGI("celer.screen", "tela off (painel em SLPIN)");
+    ESP_LOGI("celer.screen", "tela off");
 }
 
 void setRaiseWake(bool on) {

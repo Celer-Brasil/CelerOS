@@ -1,4 +1,5 @@
 #include "Screens.h"
+#include "../UI/BatteryIndicator.h"
 #include "../Kernel/AppRunner.h"
 #include "LauncherUI.h"
 #include "WatchPanels.h"
@@ -171,34 +172,6 @@ void LauncherScreen::onEnter() {
     m_headerOnly = false;  // a grade pode ter mudado: nada de passada parcial
 }
 
-// Bateria: corpo + polo + nivel (cor por faixa) e % ao lado; raio quando
-// carregando. Devolve a largura ocupada (0 sem bateria) — a pilula de rede
-// anda para a esquerda dela.
-static int drawBatteryGlyph(kui::Canvas& c, int right, int cy) {
-    const int pct = BoardIO::batteryPct();
-    if (pct < 0) return 0;
-    const int st = BoardIO::chargeState();
-    const bool chg = st > 0 && (st & 1);
-    const int bw = gridUnit(20), bh = gridUnit(10), tip = gridUnit(2) > 1 ? gridUnit(2) : 2;
-    const int x = right - bw - tip, y = cy - bh / 2;
-    c.drawRoundRect({x, y, bw, bh}, gridUnit(2), THEME_TEXT_DIM);
-    c.fillRect({x + bw, y + bh / 4, tip, bh / 2}, THEME_TEXT_DIM);
-    const uint32_t col = chg ? THEME_OK : pct <= 15 ? THEME_ERR : pct <= 30 ? THEME_WARN : THEME_TEXT;
-    const int inner = (bw - 4) * pct / 100;
-    if (inner > 0) c.fillRect({x + 2, y + 2, inner, bh - 4}, col);
-    if (chg) {  // raio por cima do nivel
-        const int mx = x + bw / 2;
-        c.fillTriangle(mx + gridUnit(2), y - 1, mx - gridUnit(4), cy + 1, mx, cy + 1, THEME_ON_ACCENT);
-        c.fillTriangle(mx - gridUnit(2), y + bh + 1, mx + gridUnit(4), cy - 1, mx, cy - 1, THEME_ON_ACCENT);
-    }
-    char b[16];
-    snprintf(b, sizeof(b), "%d%%", pct);
-    const lgfx::IFont* f = kui::type::caption();
-    const int tw = c.textWidth(b, f);
-    c.text(b, x - gridUnit(4), cy, f, chg ? THEME_OK : THEME_TEXT_DIM, MR_DATUM);
-    return bw + tip + gridUnit(4) + tw;
-}
-
 void LauncherScreen::clampScroll() {
     int total = LauncherUI::gridTotalEntries() * listRowH();
     int maxS = total - (listBottom() - gridTop());
@@ -232,10 +205,14 @@ void LauncherScreen::drawStatusBar(kui::Canvas& c) {
     bool wifi = WebManager::isWifiConnected();
     bool wired = WebManager::isWired();
     kui::Rect st = wifiStatusRect();
+    lastBattery = BoardIO::batteryPct();
+    lastCharge = (lastBattery >= 0 || wideBattery()) ? BoardIO::chargeState() : 0;
 #if CONFIG_CELEROS_A2DP
     m_audio.refresh();
     const int cy = hdr / 2, gap = gridUnit(8);
-    const int right = st.x - gap, speakerX = right - gridUnit(44);
+    // Reservar o indicador entre o audio e a rede, inclusive sem WiFi.
+    const int right = st.x - gap - (wideBattery() ? gridUnit(90) : 0);
+    const int speakerX = right - gridUnit(44);
     const int left = speakerX - gridUnit(18);
     const int clockEnd = x + c.textWidth(now.c_str(), kui::type::display()) + gridUnit(24);
     m_audioRect = {};
@@ -262,7 +239,7 @@ void LauncherScreen::drawStatusBar(kui::Canvas& c) {
     if (wired) c.text("LAN", gx, hdr / 2, kui::type::caption(), THEME_ACCENT, MC_DATUM);
     else drawWifiGlyph(c, gx, hdr / 2 + gridUnit(8), wifi);
     // bateria a esquerda do glifo de rede; o resto anda junto
-    int bat = drawBatteryGlyph(c, gx - gridUnit(22), hdr / 2);
+    int bat = drawBatteryGlyph(c, lastBattery, lastCharge, gx - gridUnit(22), hdr / 2, UI::W, gridUnit);
     if (bat > 0) gx -= bat + gridUnit(10);
     if (wired) return;
     if (!wifi && !m_noWifiPref) {
@@ -857,7 +834,8 @@ void LauncherScreen::onTick(uint32_t dtMs) {
 #if CONFIG_CELEROS_A2DP
     if (m_audio.refresh()) markHeaderDirty();
 #endif
-    if (clock != lastClock || wifi != lastWifi || wired != lastWired || unread != lastUnread) {
+    if (clock != lastClock || wifi != lastWifi || wired != lastWired || unread != lastUnread ||
+        (wideBattery() && (BoardIO::batteryPct() != lastBattery || BoardIO::chargeState() != lastCharge))) {
         lastClock = clock;
         lastWifi = wifi;
         lastWired = wired;

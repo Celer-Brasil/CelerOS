@@ -36,6 +36,8 @@ private:
     std::string lastClock;
     bool lastWifi = false;
     bool lastWired = false;
+    int lastBattery = -1;
+    int lastCharge = 0;
 #if CONFIG_CELEROS_A2DP
     AudioControls::Output m_audio;
     kui::Rect m_audioRect;

@@ -1,5 +1,12 @@
 #pragma once
+#include <driver/gpio.h>
 #include <driver/uart.h>
+#include <driver/usb_serial_jtag.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
+#include "Utils/CelerSettings.h"
+#include "Battery.h"
+#include <mutex>
 #include <esp_adc/adc_oneshot.h>
 #include <esp_adc/adc_cali_scheme.h>
 #include <esp_eth.h>
@@ -7,13 +14,20 @@
 #include "NetworkTypes.h"
 
 namespace Guition {
-// O IDF 6.1.0 ainda nao oferece calibracao no S31. Nunca expor contagens
-// brutas como mV. O 6.1.1 calibra cada canal separadamente.
-static bool readBatteryMv(int* mv) {
-#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+// GPIO57 (R52/R57). O IP5306 nao tem barramento ligado ao S31.
+struct BatterySample {
+    const char* stage = "unidade";
+    esp_err_t error = ESP_OK;
+    int pinMv = 0;
+    int loadedMv = 0;
+    int cellMv = 0;
+    int power = 0;
+};
+
+static esp_err_t sampleBattery(BatterySample& sample) {
     static adc_oneshot_unit_handle_t unit;
     static adc_cali_handle_t cal;
-    constexpr auto channel = ADC_CHANNEL_7;  // GPIO57
+    constexpr auto channel = ADC_CHANNEL_7;
     if (!unit) {
         adc_oneshot_unit_init_cfg_t cfg = {};
         cfg.unit_id = ADC_UNIT_2;
@@ -24,26 +38,95 @@ static bool readBatteryMv(int* mv) {
         line.unit_id = cfg.unit_id;
         line.atten = ch.atten;
         line.bitwidth = ch.bitwidth;
-        if (adc_oneshot_new_unit(&cfg, &unit) != ESP_OK) return false;
-        if (adc_oneshot_config_channel(unit, channel, &ch) != ESP_OK ||
-            adc_cali_create_scheme_line_fitting(&line, &cal) != ESP_OK) {
+        esp_err_t err = adc_oneshot_new_unit(&cfg, &unit);
+        if (err != ESP_OK) return err;
+        sample.stage = "canal";
+        err = adc_oneshot_config_channel(unit, channel, &ch);
+        if (err == ESP_OK) {
+            sample.stage = "calibracao";
+            err = adc_cali_create_scheme_line_fitting(&line, &cal);
+        }
+        if (err != ESP_OK) {
             adc_oneshot_del_unit(unit);
             unit = nullptr;
-            return false;
+            return err;
         }
     }
-    int sum = 0, raw, pinMv;
-    for (int i = 0; i < 16; ++i) {
-        if (adc_oneshot_read(unit, channel, &raw) != ESP_OK) return false;
-        sum += raw;
+    // No S31 os bits brutos tem pesos calibrados. Converter CADA leitura
+    // antes da media, pois a soma binaria perde os pesos dos bits.
+    sample.stage = "leitura";
+    auto average = [&](int& result) -> esp_err_t {
+        int sum = 0;
+        constexpr int count = 16;
+        for (int i = 0; i < count; ++i) {
+            int mv;
+            esp_err_t err = adc_oneshot_get_calibrated_result(unit, cal, channel, &mv);
+            if (err != ESP_OK) return err;
+            sum += mv;
+        }
+        result = (sum + count/2) / count;
+        return ESP_OK;
+    };
+    esp_err_t err = average(sample.pinMv);
+    if (err != ESP_OK) return err;
+    const auto ref = CelerSettings::get("bat_pd");
+    if (sample.pinMv >= 1900 || (!ref.empty() && ref != "0")) {
+        // Entrada saturada na bancada. A carga fraca reduz a tensao sem
+        // acionar o pino como saida. Aguardar C61 e sempre soltar o pull.
+        sample.stage = "pull-down";
+        err = gpio_pulldown_en(GPIO_NUM_57);
+        if (err != ESP_OK) return err;
+        esp_rom_delay_us(2500);
+        err = average(sample.loadedMv);
+        const esp_err_t release = gpio_pulldown_dis(GPIO_NUM_57);
+        if (release != ESP_OK) return release;
+        if (err != ESP_OK) return err;
     }
-    if (adc_cali_chan_raw_to_voltage(cal, channel, sum/16, &pinMv) != ESP_OK) return false;
-    // Ganho e divisor medidos pela Guition no JC1060F570C.
-    *mv = int64_t(pinMv) * 933 * 2510 / 1000000;
-    return *mv >= 2500 && *mv <= 4450;
-#else
-    return false;
-#endif
+    sample.cellMv = batteryCellMv(sample.pinMv, sample.loadedMv, ref.c_str());
+    return ESP_OK;
+}
+
+// O shell e a UI podem consultar juntos. Limitar tambem as tentativas
+// sem bateria e manter o diagnostico da ultima amostra invalida.
+static BatterySample batterySample() {
+    static std::mutex mutex;
+    static BatterySample sample;
+    static UsbDetection usb;
+    static int64_t at = -1000000;
+    std::lock_guard<std::mutex> lock(mutex);
+    const int64_t now = esp_timer_get_time();
+    if (now - at >= 1000000) {
+        sample = {};
+        sample.error = sampleBattery(sample);
+        sample.power = usb.update(usb_serial_jtag_is_connected(),
+                                  sample.error == ESP_OK ? sample.cellMv : -1);
+        at = now;
+    }
+    return sample;
+}
+
+static int readChargeState() {
+    return batterySample().power;
+}
+
+static bool readBatteryMv(int* mv) {
+    auto sample = batterySample();
+    if (sample.error != ESP_OK || sample.cellMv < 0) return false;
+    *mv = sample.cellMv;
+    return true;
+}
+
+static int batteryDebug(char* buf, size_t cap) {
+    auto s = batterySample();
+    if (s.error != ESP_OK)
+        return snprintf(buf, cap, "ADC2 CH7 GPIO57: %s falhou (0x%x)\r\n", s.stage, unsigned(s.error));
+    return snprintf(buf, cap,
+        "IP5306 sem telemetria, ADC2 CH7 GPIO57: %d mV, PD %d mV%s\r\n"
+        "USB: %s\r\n",
+        s.pinMv, s.loadedMv, s.cellMv >= 0 ? "" :
+        s.loadedMv ? " (ver cfg bat_pd: BAT_mV,PD_mV)" : " (fora da faixa)",
+        s.power == 2 ? "host confirmado (SOF)" :
+        s.power == 8 ? "possivel fonte externa (tensao alta)" : "sem host detectado");
 }
 
 // UART1, transceptor de direcao automatica. Sem argumento de dados so le.

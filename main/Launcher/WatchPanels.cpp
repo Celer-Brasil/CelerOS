@@ -203,13 +203,13 @@ private:
     // maquina de estados de tela (watch): fora dela o painel os oculta e a
     // numeracao dos slots pula direto para a Lanterna.
     static int tileCount() {
-        int n = ScreenPower::active() ? 6 : 4;
+        int n = ScreenPower::supportsAod() ? 6 : 4;
 #if CONFIG_CELEROS_PHONE_LINK
         n += 2;
 #endif
         return n;
     }
-    static int tileAt(int slot) { return ScreenPower::active() || slot < 2 ? slot : slot + 2; }
+    static int tileAt(int slot) { return ScreenPower::supportsAod() || slot < 2 ? slot : slot + 2; }
 
     kui::Slider m_bright;
     kui::Slider m_vol;

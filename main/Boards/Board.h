@@ -134,7 +134,8 @@ struct BoardProfile {
     int (*readBatteryPct)() = nullptr;            // fuel gauge 0..100 (-1 = falhou);
                                                   // nullptr = estima pela curva LiPo
     int (*readChargeState)() = nullptr;           // bit0 carregando, bit1 USB,
-                                                  // bit2 cheia (-1 = falhou)
+                                                  // bit2 cheia, bit3 fonte possivel
+                                                  // (so UI, -1 = falhou)
     // Diagnostico do chip de carga para a bancada (shell `bat`): escreve em
     // buf os registradores crus que a placa sabe ler. Devolve o tamanho
     // escrito, ou -1 se o chip nao responde / a placa nao tem um.
@@ -149,10 +150,11 @@ struct BoardProfile {
     int buttonPin2 = -1;
     bool (*raisePoll)() = nullptr;                // gesto "levantar o pulso"
                                                   // (consumivel: true 1x/gesto)
-    // Sono REAL do painel (ScreenPower): SLPIN/SLPOUT do AMOLED do watch.
-    // screenSleep != nullptr liga a maquina de estados de tela (dim/AOD/off).
+    // screenSleep liga a maquina de estados. LCD usa PWM e varredura
+    // reduzida, AMOLED usa AOD, SLPIN/SLPOUT e os ajustes do relogio.
     void (*screenSleep)() = nullptr;
     void (*screenWake)() = nullptr;
+    bool lcdStandby = false;
     // IMU (Sensors.* do runtime JS, API 13). imuAccel != nullptr marca
     // "tem IMU" no getInfo().
     bool (*imuAccel)(float* x, float* y, float* z) = nullptr;  // cache, em g
@@ -189,6 +191,7 @@ struct BoardProfile {
     // com a tela apagada (exige CONFIG_PM_ENABLE no sdkconfig da placa) e
     // minutos de tela apagada ate o WiFi ocioso desligar (0 = nunca).
     bool autoLightSleep = false;
+    int idleDfsMHz = 0;  // minimo para DFS sem light sleep (0 = desativado)
     int wifiSleepMin = 0;
     // INT do IMU ligada a um GPIO RTC (ativo-baixo): acorda do deep sleep
     // com movimento quando o ajuste "imu_wake" = 1. -1 = nao ha.

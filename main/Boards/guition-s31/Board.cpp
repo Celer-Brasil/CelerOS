@@ -14,11 +14,14 @@
 #include <hal/lcd_periph.h>
 #include "Peripherals.h"
 #include "Expansion.h"
+#include <atomic>
 
 namespace {
 // A varredura e continua. O GDMA pode ter antecipado a leitura do quadro
 // antigo no VSYNC. So o evento de troca de lista libera o buffer anterior.
 constexpr uint32_t vsync = 1, switched = 2, present = 4;
+constexpr uint32_t standbyPclk = 28000000;
+std::atomic<bool> standby{false};
 TaskHandle_t scanner;
 void* backBuffer;
 SemaphoreHandle_t presented;
@@ -42,6 +45,7 @@ void IRAM_ATTR onUnderrun(void*) {
 void scanPanel(void* arg) {
     auto& setup = *static_cast<PanelSetup*>(arg);
     uint32_t pclk = setup.config.timings.pclk_hz;
+    uint32_t activePclk = pclk;
     esp_lcd_panel_handle_t lcd = nullptr;
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&setup.config, &lcd));
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(lcd, 2, &setup.front, &backBuffer));
@@ -79,8 +83,8 @@ void scanPanel(void* arg) {
             // O S31 nao tem esp_lcd_rgb_panel_restart. init() realinha
             // FIFO e GDMA no buffer selecionado pelo ultimo draw_bitmap.
             if (timeout) ++timeouts;
-            if (errors != handled && pclk > 28000000) {
-                pclk = pclk > 34000000 ? 34000000 : 28000000;
+            if (errors != handled && pclk > standbyPclk) {
+                activePclk = pclk = pclk > 34000000 ? 34000000 : standbyPclk;
                 ESP_ERROR_CHECK(esp_lcd_rgb_panel_set_pclk(lcd, pclk));
             }
             handled = errors;
@@ -88,6 +92,14 @@ void scanPanel(void* arg) {
             ESP_LOGW("guition", "RGB realinhado, underruns=%u timeouts=%u pclk=%u",
                      handled, timeouts, unsigned(pclk));
             bits |= switched;
+        }
+        // Sem DISP no conector: manter o sinal RGB. So a task do painel
+        // muda o divisor, no VSYNC, sem desfazer o recuo por underrun.
+        const uint32_t target = standby.load() ? standbyPclk : activePclk;
+        if ((bits & vsync) && pclk != target) {
+            ESP_ERROR_CHECK(esp_lcd_rgb_panel_set_pclk(lcd, target));
+            pclk = target;
+            ESP_LOGI("guition", "RGB pclk solicitado=%u", unsigned(pclk));
         }
         if ((bits & switched) && swapStart) {
             ++swaps;
@@ -188,7 +200,7 @@ bool BoardDisplay::Light::init(uint8_t value) {
     timer.duty_resolution = LEDC_TIMER_10_BIT;
     timer.timer_num = LEDC_TIMER_3;
     timer.freq_hz = 20000;
-    timer.clk_cfg = LEDC_AUTO_CLK;
+    timer.clk_cfg = LEDC_USE_XTAL_CLK;  // 20 kHz independentes do DFS
     if (ledc_timer_config(&timer) != ESP_OK) return false;
     ledc_channel_config_t ch = {};
     ch.gpio_num = 52;
@@ -266,13 +278,19 @@ static const BoardProfile board = {
     .readRtc = Guition::readRtc,
     .writeRtc = Guition::writeRtc,
     .readBatteryMv = Guition::readBatteryMv,
-    .buttonPin = 61,
+    .readChargeState = Guition::readChargeState,
+    .chargeDebug = Guition::batteryDebug,
+    .buttonPin = 61,  // SW1 BOOT. SW3 vai direto ao KEY do IP5306.
+    .screenSleep = []() { standby.store(true); },
+    .screenWake = []() { standby.store(false); },
+    .lcdStandby = true,
     .audioPaPin = 42,
     .audioCodecWake = Guition::audioOn,
     .audioCodecSleep = Guition::audioOff,
     .micCodecWake = []() { return Guition::audioOn(16000); },
     .micCodecSleep = Guition::audioOff,
     .watchGestures = true,
+    .idleDfsMHz = 160,  // manter MEM_CLK a 160 MHz para o GDMA do RGB
     .gpioDeniedMask = UINT64_MAX,
     .startEthernet = Guition::startEthernet,
     .rs485 = Guition::rs485,

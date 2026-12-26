@@ -183,11 +183,6 @@ void poll(BtnState& b, uint32_t now, void (*onShort)(bool), void (*onLong)(bool)
     }
 }
 
-// Qualquer press confirmado acorda a tela (hub do Backlight; o ScreenPower
-// observa o edge e religa o painel). O retorno "consumiu" do noteActivity
-// nao se aplica a botao: a acao do botao roda de qualquer forma.
-void notePress() { Backlight::noteActivity(); }
-
 // Botao 2 (PWR) segurado ~1,2 s: deep sleep de verdade (acorda por EXT1).
 // No watch o pino 2 fica desligado (o PWR fisico fala com o AXP2101), mas
 // o caminho fica pronto para placas com botao GPIO de verdade.
@@ -226,9 +221,13 @@ void tick(bool inApp) {
     uint32_t now = millis();
     bool wasDown1 = s_b1.down, wasDown2 = s_b2.down;
     poll(s_b1, now, onShort1, onLong1, inApp);
-    // PWR (b2): curto = acorda a tela (notePress); segurado ~1,2 s dorme.
+    // PWR (b2): curto = acorda a tela; segurado ~1,2 s dorme.
     poll(s_b2, now, nullptr, pwrLong, inApp);
-    if ((!wasDown1 && s_b1.down) || (!wasDown2 && s_b2.down)) notePress();
+    if ((!wasDown1 && s_b1.down) || (!wasDown2 && s_b2.down)) {
+        if (Backlight::noteActivity() && Board::profile().lcdStandby && !wasDown1 && s_b1.down) {
+            s_b1.longFired = true;  // BOOT so acorda, sem sair do app ou capturar
+        }
+    }
 }
 
 int buttonEvents() {

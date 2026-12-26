@@ -5,6 +5,8 @@
 // é subir a cada PR o que antes só era validado no device.
 
 #include "../../main/Bluetooth/BtPcm.h"
+#include "../../main/Boards/guition-s31/Battery.h"
+#include "../../main/Display/LcdStandby.h"
 #include "../../main/UI/VolumeBar.h"
 #include "../../main/Utils/SemVer.h"
 #include "../../main/Utils/AppPerms.h"
@@ -4338,6 +4340,52 @@ static void testBtPcm() {
     }
 }
 
+static void testLcdStandby() {
+    using namespace LcdStandby;
+    CHECK(!dimDue(UINT32_MAX, 0));  // "Sempre"
+    CHECK(!dimDue(14999, defaultTimeoutMs));
+    CHECK(dimDue(15000, defaultTimeoutMs));
+    CHECK(dimDue(15000, 600000));
+    CHECK(!dimDue(4999, 10000));
+    CHECK(dimDue(5000, 10000));
+    CHECK(dimRaw(defaultBrightness) == 44);
+    CHECK(dimRaw(100) == 63);
+    for (int level = 5; level <= 100; ++level) {
+        CHECK(dimRaw(level) >= 5 * 255 / 100);
+        CHECK(dimRaw(level) <= level * 255 / 100);
+    }
+}
+
+static void testS31Battery() {
+    using Guition::batteryCellMv;
+    Guition::UsbDetection usb;
+    CHECK(usb.update(true, -1) == 2);  // host mesmo sem leitura do ADC
+    CHECK(usb.update(true, 3300) == 2);
+    CHECK(usb.update(false, 4200) == 0);
+    CHECK(usb.update(false, 4331) == 0);
+    CHECK(usb.update(false, 4274) == 0);  // interrompe a sequencia
+    CHECK(usb.update(false, 4275) == 0);
+    CHECK(usb.update(false, 4300) == 0);
+    CHECK(usb.update(false, 4331) == 8);  // suspeita, sem marcar carga
+    CHECK(usb.update(false, 4220) == 8);
+    CHECK(usb.update(false, 4219) == 0);
+    CHECK(usb.update(false, 4451) == 0);
+    CHECK(usb.update(true, 4331) == 2);
+    CHECK(usb.update(false, 4331) == 0);
+    CHECK(usb.update(false, -1) == 0);
+    CHECK(batteryCellMv(1600, 0, "") == 3747);
+    CHECK(batteryCellMv(0, 0, "") == -1);
+    CHECK(batteryCellMv(2177, 790, "") == -1);  // saturado, sem referencia
+    CHECK(batteryCellMv(2177, 790, "0") == -1);
+    CHECK(batteryCellMv(2177, 800, "3800,800") == 3800);
+    CHECK(batteryCellMv(2177, 760, "3800,800") == 3610);
+    CHECK(batteryCellMv(1600, 760, "3800,800") == 3610);
+    CHECK(batteryCellMv(2177, 0, "3800,800") == -1);
+    CHECK(batteryCellMv(2177, 990, "3800,800") == -1);
+    for (auto bad : {"3800", "3800,0", "3800,800x", "5000,800", "3800,-1", "3800,99999999999999"})
+        CHECK(batteryCellMv(2177, 800, bad) == -1);
+}
+
 static void testVolumeBar() {
     using Bar = AudioControls::VolumeBar;
     Bar b;
@@ -4504,6 +4552,8 @@ int main() {
     testServoAlloc();
     testI2cRecover();
     testSealCache();
+    testLcdStandby();
+    testS31Battery();
     testVolumeBar();
     testBtPcm();
     testSemVer();

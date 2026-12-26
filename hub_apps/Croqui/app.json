@@ -5,11 +5,11 @@
   "author": "CelerOS",
   "type": "App",
   "category": "Utility",
-  "api": 66,
+  "api": 32,
   "boards": ["guition-s31"],
   "requires": ["psram"],
   "topbar": false,
   "permissions": ["fs", "net", "mic"],
   "description": "Esboços de arquitetura no Guition S31. Desenhe e edite por toque, texto ou voz com IA, confira áreas e perímetros e exporte o desenho em DXF.",
-  "changelog": "1.2.0 - Crie e edite com DeepSeek Flash pelo OpenRouter. Ditado em português com STT do sistema (API 67), comparação e desfazer em uma etapa.\n1.1.0 - Ferramentas com ícones, prévia ao arrastar, encaixe ortogonal, ambientes coloridos com nomes, duplicação e edição de medidas.\n1.0.0 - Desenho por toque ou medidas, grade, edição de vértices, desfazer e refazer, projetos locais e exportação DXF."
+  "changelog": "1.2.0 - Crie e edite com DeepSeek Flash pelo OpenRouter (API 66). Ditado em português com STT do sistema (API 67), comparação e desfazer em uma etapa.\n1.1.0 - Ferramentas com ícones, prévia ao arrastar, encaixe ortogonal, ambientes coloridos com nomes, duplicação e edição de medidas.\n1.0.0 - Desenho por toque ou medidas, grade, edição de vértices, desfazer e refazer, projetos locais e exportação DXF."
 }

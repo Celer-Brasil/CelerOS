@@ -492,6 +492,8 @@
     function controls() {
         if (pict('ai', 'IA', 273, 5, 71, 54, false, false, true)) {
             if (draft.length) return warn('Conclua ou cancele o traço antes de usar a IA.');
+            if (typeof AI === 'undefined' || typeof Net === 'undefined' || typeof Net.hasToken !== 'function')
+                return warn('IA requer rede e chaveiro do CelerOS (API 66). Voz requer STT (API 67).');
             designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign);
             UI.invalidate();
             return;

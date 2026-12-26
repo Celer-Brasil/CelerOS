@@ -201,4 +201,11 @@ exports.suite = function(runApp, check) {
     check('chave ausente e API sem STT nao acionam microfone nem agente',
           !offline.env.__harness.mic.on && !offline.env.__harness.aiChats.length &&
           offline.log.join(' ').indexOf('Chaveiro') >= 0);
+    var legacy = run(function(h, env) {
+        env.Net.hasToken = undefined;
+        h.pushPrompt(['Manual']);
+        h.tap(307, 30); h.tap(831, 340); box(h, '12', '20'); h.tap(570, 32);
+    });
+    check('sem chaveiro mantem o editor manual e orienta a atualizar',
+          legacy.log.join(' ').indexOf('API 66') >= 0 && read(legacy, 'Manual').length === 1);
 };

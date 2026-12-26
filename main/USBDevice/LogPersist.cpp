@@ -58,7 +58,21 @@ Stage* s_apps = nullptr;
 char* s_flush = nullptr;
 size_t s_flushCap = 0;
 SemaphoreHandle_t s_mux = nullptr;
-bool s_ok = true;        // fopen/fwrite falhou: desiste ate o reboot (ring segue)
+// fopen/fwrite falhou (RAM curta, disco cheio, SD retirado): espera e tenta de
+// novo, dobrando ate 10 min. Desistir ate o reboot apagava o rastro justamente
+// do aparelho em apuros. O ring em RAM segue nos dois casos.
+constexpr uint32_t kRetryMinMs = 15u * 1000u;
+constexpr uint32_t kRetryMaxMs = 10u * 60u * 1000u;
+bool s_ok = true;
+uint32_t s_failAt = 0;
+uint32_t s_retryMs = kRetryMinMs;
+
+uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+void writeFailed() {
+    s_ok = false;
+    s_failAt = nowMs();
+}
 char s_dirMade[16] = {0};  // base cujo diretorio de log ja foi criado
 bool s_bootMark = false;
 
@@ -123,14 +137,15 @@ void writeOut(const char* name, const char* data, size_t n) {
         snprintf(old, sizeof(old), "%s.1", path);
         FileSystem::deleteFile(old);
         if (!FileSystem::renameFile(path, old)) {
-            s_ok = false;
+            writeFailed();
             return;
         }
         size = 0;
     }
     FILE* f = fopen(path, "a");
     if (f == nullptr) {
-        s_ok = false;
+        s_dirMade[0] = 0;  // o SD pode ter voltado sem a pasta
+        writeFailed();
         return;
     }
     if (!s_bootMark) {  // marcador de boot no arquivo corrente (1x por boot)
@@ -138,7 +153,8 @@ void writeOut(const char* name, const char* data, size_t n) {
         s_bootMark = true;
     }
     const size_t w = fwrite(data, 1, n, f);
-    if (fclose(f) != 0 || w != n) s_ok = false;
+    if (fclose(f) != 0 || w != n) writeFailed();
+    else s_retryMs = kRetryMinMs;
 }
 
 void flushStage(Stage& st, const char* name) {
@@ -221,14 +237,14 @@ void init() {
 }
 
 void kern(const char* line, size_t n) {
-    if (s_mux == nullptr || s_kern == nullptr || !s_ok || line == nullptr || n == 0) return;
+    if (s_mux == nullptr || s_kern == nullptr || line == nullptr || n == 0) return;
     if (xSemaphoreTake(s_mux, 0) != pdTRUE) return;  // flush copiando: descarta
     stageLine(*s_kern, line, n);
     xSemaphoreGive(s_mux);
 }
 
 void app(const char* pkg, const char* msg) {
-    if (s_mux == nullptr || s_apps == nullptr || !s_ok) return;
+    if (s_mux == nullptr || s_apps == nullptr) return;
     char line[224];
     int n = snprintf(line, sizeof(line), "[%s] %s\n",
                      (pkg != nullptr && pkg[0] != '\0') ? pkg : "js",
@@ -241,9 +257,14 @@ void app(const char* pkg, const char* msg) {
 }
 
 void tick() {
-    if (s_mux == nullptr || s_kern == nullptr || !s_ok) return;
+    if (s_mux == nullptr || s_kern == nullptr) return;
     static uint32_t s_last = 0;
-    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now = nowMs();
+    if (!s_ok) {
+        if (now - s_failAt < s_retryMs) return;
+        s_ok = true;
+        if (s_retryMs < kRetryMaxMs) s_retryMs *= 2;
+    }
     const bool due = (uint32_t)(now - s_last) >= 3000;
     const bool quase = s_kern->n + 256 > s_kern->cap ||
                        s_apps->n + 256 > s_apps->cap;

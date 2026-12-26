@@ -18,6 +18,7 @@ namespace {
 constexpr uint32_t kTickMs = 1000;
 constexpr uint32_t kGraceMs = 60000;                  // 60 s pos-(re)conexao
 constexpr uint32_t kIntervalMs = 24UL * 3600UL * 1000UL;  // 24 h por sessao
+constexpr uint32_t kRetryMs = 3600UL * 1000UL;            // 1 h depois de uma falha de rede
 constexpr const char* kNucleoPkg = "celeros.nucleo";  // painel do Nucleo
 
 uint32_t s_lastTick = 0;
@@ -25,6 +26,7 @@ uint32_t s_connectedAt = 0;
 bool s_wasConnected = false;
 uint32_t s_lastCheck = 0;
 bool s_didCheck = false;
+uint32_t s_waitMs = kIntervalMs;
 
 // Diferenca de millis robusta ao wrap de 32 bits.
 inline bool elapsed(uint32_t now, uint32_t since, uint32_t ms) {
@@ -56,7 +58,7 @@ void tick() {
     st.busy = OtaManager::checkBusy();
     st.shell = DebugBridge::sessionActive();
     st.graceOk = connected && elapsed(now, s_connectedAt, kGraceMs);
-    st.intervalOk = !s_didCheck || elapsed(now, s_lastCheck, kIntervalMs);
+    st.intervalOk = !s_didCheck || elapsed(now, s_lastCheck, s_waitMs);
     if (!celer::updateShouldCheck(st)) return;
 
     // Marca ANTES do fetch: uma falha tambem conta, senao o hub caido seria
@@ -69,6 +71,7 @@ void tick() {
     // reaproveita o resultado em vez de abrir outra TLS no hub.
     OtaManager::checkForUpdates(/*useCache=*/true);
     const OtaUpdateInfo& info = OtaManager::info;
+    s_waitMs = info.fetchFailed ? kRetryMs : kIntervalMs;
 
     // Painel do Nucleo: mesmas chaves da Storage do app ("falha"/"-"/versao).
     // Manifesto recusado (assinatura/api/variante) tambem e falha visivel.

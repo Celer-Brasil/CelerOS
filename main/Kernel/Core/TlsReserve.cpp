@@ -4,6 +4,7 @@
 #include "../../USBDevice/LogSink.h"
 #include <atomic>
 #include <esp_heap_caps.h>
+#include <mbedtls/platform.h>
 #include <stdint.h>
 
 namespace {
@@ -35,9 +36,10 @@ void TlsReserve::release() {
     heap_caps_free(s_block.exchange(nullptr));
 }
 
+namespace {
 // Politica do CONFIG_MBEDTLS_IRAM_8BIT_MEM_ALLOC (esp_mem.c): buffers grandes
 // na IRAM, o resto na DRAM. A reserva entra ANTES da DRAM, que o handshake usa.
-extern "C" void* esp_mbedtls_mem_calloc(size_t n, size_t size) {
+void* tlsCalloc(size_t n, size_t size) {
     const size_t bytes = n * size;
     void* p = nullptr;
     if (bytes >= kLarge) {
@@ -57,9 +59,18 @@ extern "C" void* esp_mbedtls_mem_calloc(size_t n, size_t size) {
     return p;
 }
 
-extern "C" void esp_mbedtls_mem_free(void* p) {
+void tlsFree(void* p) {
     const bool refill = p && s_wanted && heap_caps_get_allocated_size(p) >= kLarge;
     heap_caps_free(p);
     if (refill) take();
+}
+}  // namespace
+
+// O CUSTOM_MEM_ALLOC do IDF so tira o alocador dele: o mbedTLS parte do calloc
+// da libc ate alguem registrar outro. Blocos ja entregues continuam validos,
+// porque os dois liberam pelo mesmo heap.
+void TlsReserve::init() {
+    mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
+    hold();  // no boot a IRAM ainda esta inteira
 }
 #endif

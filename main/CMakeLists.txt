@@ -195,6 +195,10 @@ if(CONFIG_CELEROS_USB_NATIVE)
 else()
     list(REMOVE_ITEM CELEROS_SRCS "USBDevice/USBDevice.cpp")
 endif()
+# Sem PSRAM: buffer do fopen de 512 B no lugar de 4 KB contiguos
+if(NOT CONFIG_SPIRAM)
+    list(APPEND CELEROS_SRCS "FileSystem/StdioBuffer.c")
+endif()
 # Celer Link (Bluetooth BLE entre CelerOS) + CelerNet (malha por flood de
 # advertising, API 26) + Pack (matilha: caps/envelopes/handoff de musica,
 # API 27): NimBLE C API do IDF, sem wrapper. As fontes somem do build
@@ -445,3 +449,6 @@ endif()
 # Forense de crash (Kernel/CrashRecord): o wrap captura causa/endereco/
 # backtrace em RAM RTC ANTES do handler de verdade imprimir e reiniciar.
 idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_panic_handler" APPEND)
+if(NOT CONFIG_SPIRAM)
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=fstat" APPEND)
+endif()

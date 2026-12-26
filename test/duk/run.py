@@ -342,7 +342,8 @@ def main():
     with open(os.path.join(ROOT, 'main', 'Kernel', 'Core', 'CelerKernel.cpp')) as src:
         kernel = src.read()
     with open(os.path.join(BUILD, 'health_body.inc'), 'w') as body:
-        for sig in ('static celer::ExecWindow ', 'static celer::AppMemory '):
+        for sig in ('static celer::ExecWindow ', 'static celer::AppMemory ',
+                    'static uint32_t s_svcAllocFailures '):
             start = kernel.index(sig)
             body.write(kernel[start:kernel.index('\n', start) + 1])
         for sig in ('void CelerKernel::noteAppYield()', 'extern "C" duk_bool_t celer_exec_timeout_check(',

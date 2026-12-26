@@ -50,6 +50,7 @@ public:
     // o SEGUNDO heap com as mesmas regras (AppServices).
     // udata do duk_create_heap para heap de fundo (svchost): blocos na PSRAM
     static void* const kBackgroundHeap;
+    static uint32_t serviceAllocFailures();  // recusas no heap de servicos desde o boot
     static void* heapAlloc(void* udata, duk_size_t size);
     static void* heapRealloc(void* udata, void* ptr, duk_size_t size);
     static void heapFree(void* udata, void* ptr);

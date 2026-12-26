@@ -55,9 +55,15 @@ std::string clean(const std::string& in, size_t maxLen) {
 
 void loadLocked() {
     if (s_loaded) return;
-    s_loaded = true;
-    s_notes.clear();
     std::string hist = FileSystem::readTextFile(NF);
+    // Vazio com arquivo cheio = falta de RAM. Dar por carregado faria a
+    // proxima gravacao apagar o historico inteiro.
+    // Acima de 16 KB (o teto real e ~6 KB) e lixo: descarta como antes.
+    const size_t size = FileSystem::getFileSize(NF);
+    if (hist.empty() && size > 0 && size <= 16 * 1024) return;
+    s_loaded = true;
+    std::vector<Notifications::Note> fresh;
+    fresh.swap(s_notes);  // avisos que chegaram antes de o historico caber
     size_t pos = 0;
     while (pos < hist.size()) {
         size_t eol = hist.find('\n', pos);
@@ -99,16 +105,21 @@ void loadLocked() {
         // curtas abortava a placa sem PSRAM)
         while ((int)s_notes.size() > Notifications::MAX) s_notes.erase(s_notes.begin());
     }
-    // Redundancia defensiva (o trim de cima ja mantem o teto)
+    for (auto& n : fresh) s_notes.push_back(std::move(n));
     while ((int)s_notes.size() > Notifications::MAX) s_notes.erase(s_notes.begin());
 }
 
 // Serializa o historico (sob s_mux). Sem temporarios: o title + "|" + ...
 // de antes alocava 3 strings intermediarias por nota.
-std::string serializeLocked() {
-    std::string out;
+// false = sem bloco: um std::string que nao cresce aborta o aparelho (CYD com
+// app aberto). O volatile impede o GCC de eliminar a sonda.
+bool serializeLocked(std::string& out) {
     size_t need = 0;
     for (const auto& n : s_notes) need += n.title.size() + n.msg.size() + n.src.size() + 40;
+    if (need == 0) return true;
+    void* volatile probe = malloc(need + 1);
+    if (probe == nullptr) return false;
+    free(probe);
     out.reserve(need);
     for (const auto& n : s_notes) {
         char head[48];
@@ -123,7 +134,7 @@ std::string serializeLocked() {
         snprintf(head, sizeof(head), "%lu|%d\n", (unsigned long)n.id, n.read ? 1 : 0);
         out += head;
     }
-    return out;
+    return true;
 }
 
 // Grava FORA do s_mux (so sob s_writeMux): o push da task do BLE nao espera
@@ -132,7 +143,8 @@ std::string serializeLocked() {
 bool writeOut(const std::string& out) {
     bool ok;
     if (out.empty()) {
-        ok = FileSystem::deleteFile(NF);
+        // Ja ausente e sucesso: a falha re-armava a gravacao para sempre
+        ok = !FileSystem::exists(NF) || FileSystem::deleteFile(NF);
     } else {
         ok = FileSystem::writeTextFile(NF, out.c_str());
     }
@@ -211,18 +223,20 @@ void tick() {
     if ((uint32_t)(now - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
     std::lock_guard<std::mutex> wlock(s_writeMux);
     std::string out;
+    bool ready;
     {
         std::lock_guard<std::recursive_mutex> lock(s_mux);
         if (!s_dirty.load(std::memory_order_relaxed)) return;
+        loadLocked();
         if ((uint32_t)(nowMs() - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
         // Hipotese de sucesso: a flag sai ANTES de serializar (a copy do
         // historico e a parte que pode falhar por RAM). Se a GRAVACAO
         // falhar, a re-arma abaixo restaura — retry honesto em vez de
         // perder o historico em silencio.
         s_dirty.store(false, std::memory_order_relaxed);
-        out = serializeLocked();
+        ready = s_loaded && serializeLocked(out);
     }
-    if (writeOut(out)) {
+    if (ready && writeOut(out)) {
         s_retryNotBeforeMs = 0;
         s_retryBackoffMs = kFlushMs;
         return;

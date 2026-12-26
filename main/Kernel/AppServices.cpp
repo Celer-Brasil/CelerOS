@@ -27,6 +27,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <vector>
+#include <string.h>
 #include <string>
 #include <utility>
 
@@ -63,6 +64,9 @@ namespace {
 constexpr int kMaxServices = 12;
 constexpr uint32_t kTickBudgetMs = 8;    // por giro do pump (ALWAYS roda barato)
 constexpr uint32_t kBackoffMs = 60u * 1000u;
+// Falhas mais espacadas que isto nao somam: sem a janela, dois erros em dias
+// diferentes paravam um servico de sistema ate o reboot.
+constexpr uint32_t kCrashWindowMs = 60u * 60u * 1000u;
 // Sem PSRAM: so cria o heap se a sobra total deixar o piso do app (kDukBase
 // + folga do CelerKernel) ainda caber depois — o app em foreground manda.
 constexpr size_t kNoPsramMinFree = 44 * 1024;
@@ -84,6 +88,8 @@ struct SvcApp {
     char lastErr[80] = {0};    // motivo da ultima falha (svc list/info)
     uint32_t slowLogAt = 0;  // limita os avisos por servico
     int restarts = 0;
+    uint8_t defers = 0;        // cargas seguidas sem RAM (espera crescente)
+    uint32_t crashAt = 0;      // ms da ultima falha contada (kCrashWindowMs)
     duk_context* thr = nullptr;
     duk_size_t stashIdx = 0;   // posicao da thread no stash "svcs" (para soltar)
     void* depsTable = nullptr; // deps compartilhadas DELE (jsDepsLoad na carga)
@@ -215,6 +221,9 @@ void discover() {
 void noteCrash(SvcApp& a, const char* err) {
     celer_log_printf("[svc] %s: erro: %s\n", a.name.c_str(), err ? err : "?");
     snprintf(a.lastErr, sizeof(a.lastErr), "%s", err ? err : "");
+    const uint32_t now = millis();
+    if (a.restarts > 0 && now - a.crashAt > kCrashWindowMs) a.restarts = 0;
+    a.crashAt = now;
     if (a.isSystem && a.restarts == 0) {
         // servico de app system: 1 reinicio com backoff (as cadencias
         // migradas do firmware moram aqui)
@@ -229,6 +238,18 @@ void noteCrash(SvcApp& a, const char* err) {
         a.stopped = true;
         Notifications::push("Servico parado", (a.name + ": " + (err ? err : "erro")).c_str(), "svc");
     }
+}
+
+// Falta de RAM na carga nao e defeito do servico: tenta de novo sem contar
+// reinicio nem avisar o usuario. Vale para qualquer app, nao so os de sistema.
+void deferLoad(SvcApp& a) {
+    celer_log_printf("[svc] %s: sem RAM, carga adiada\n", a.name.c_str());
+    strcpy(a.lastErr, "sem RAM");
+    a.running = false;
+    a.needsLoad = true;
+    a.backoffAt = millis() + (kBackoffMs << a.defers);  // 1, 2, 4, 8, 16 min
+    if (!a.backoffAt) a.backoffAt = 1;
+    if (a.defers < 4) a.defers++;
 }
 
 // ---------------- heap + threads ----------------
@@ -403,6 +424,32 @@ void svcSlotCrash(duk_context* tctx, const char* err) {
     finishSlot(tctx, errCopy);
 }
 
+// Criacao da thread e da superficie alocam no heap do Duktape e lancam quando
+// falta RAM. Fora de chamada protegida, o erro ia ao svcFatal (reinicio do
+// aparelho). a->thr so e preenchido com a thread ja presa ao stash.
+duk_ret_t createThread(duk_context* ctx, void* udata) {
+    SvcApp* a = (SvcApp*)udata;
+    duk_push_heap_stash(ctx);                 // [stash]
+    duk_get_prop_string(ctx, -1, "svcs");     // [stash, arr?]
+    if (!duk_is_array(ctx, -1)) {
+        duk_pop(ctx);                         // [stash]
+        duk_push_array(ctx);                  // [stash, arr]
+        duk_dup(ctx, -1);                     // [stash, arr, arr]
+        duk_put_prop_string(ctx, -3, "svcs"); // [stash, arr]
+    }
+    duk_push_thread_new_globalenv(ctx);       // [stash, arr, thr]
+    duk_context* thr = duk_require_context(ctx, -1);
+    duk_put_prop_index(ctx, -2, a->stashIdx); // [stash, arr] (stash e o dono)
+    a->thr = thr;
+    return 0;
+}
+
+duk_ret_t installSurface(duk_context* thr, void* udata) {
+    const SvcApp* a = (const SvcApp*)udata;
+    SvcApi::install(thr, a->pkg.c_str(), a->perms, a->dir.c_str());
+    return 0;
+}
+
 // Carrega o service.js do servico como PROGRAMA na thread dele. A referencia
 // da thread vive no heap stash ("svcs") — thread solta viraria GC.
 void loadService(SvcApp& a) {
@@ -424,26 +471,21 @@ void loadService(SvcApp& a) {
     // troca ponteiro. Sem memoria = tabela vazia (require reporta o erro).
     jsDepsLoad(a.dir.c_str(), &a.depsTable, &a.depsCount);
 
-    duk_push_heap_stash(s_heap);                 // [stash]
-    duk_get_prop_string(s_heap, -1, "svcs");     // [stash, arr?]
-    if (!duk_is_array(s_heap, -1)) {
-        duk_pop(s_heap);                         // [stash]
-        duk_push_array(s_heap);                  // [stash, arr]
-        duk_dup(s_heap, -1);                     // [stash, arr, arr]
-        duk_put_prop_string(s_heap, -3, "svcs"); // [stash, arr]
+    const uint32_t refused = CelerKernel::serviceAllocFailures();
+    const duk_int_t made = duk_safe_call(s_heap, createThread, &a, 0, 1);
+    duk_pop(s_heap);
+    if (made != DUK_EXEC_SUCCESS) {
+        deferLoad(a);
+        releaseThread(a);
+        return;
     }
-    duk_push_thread_new_globalenv(s_heap);       // [stash, arr, thr]
-    a.thr = duk_require_context(s_heap, -1);
-    duk_put_prop_index(s_heap, -2, a.stashIdx);  // [stash, arr] (stash e o dono)
-    duk_pop_2(s_heap);                           // []
     // Pilha de valores PRE-CRESCIDA (512 entradas): o crescimento on-demand
     // dentro do callback roda com o aparelho ja carregado — o my_alloc recusa
     // para proteger o piso de RAM interna e o duk fatal derruba o heap
     // INTEIRO ("cannot push beyond allocated stack", bancada 2026-10-17:
     // Regras + Detona morria a ~100 s de boot). Na carga a RAM esta saudavel.
     if (!duk_check_stack(a.thr, 512)) {
-        noteCrash(a, "sem pilha de valores na carga");
-        JSBindings::timersClearCtx(a.thr);
+        deferLoad(a);
         releaseThread(a);
         return;
     }
@@ -454,13 +496,22 @@ void loadService(SvcApp& a) {
     // (require, Storage, FS) tem que ver pkg/perms/pasta DO SERVICO.
     JSBindings::timersUseSvcHost(true);
     JSBindings::svcIdentity(a.thr, a.pkg.c_str(), a.perms, a.dir.c_str());
-    SvcApi::install(a.thr, a.pkg.c_str(), a.perms, a.dir.c_str());
+    const duk_int_t surf = duk_safe_call(a.thr, installSurface, &a, 0, 1);
+    duk_pop(a.thr);
+    if (surf != DUK_EXEC_SUCCESS) {
+        deferLoad(a);
+        JSBindings::svcIdentityRestore();
+        JSBindings::timersUseSvcHost(false);
+        releaseThread(a);
+        return;
+    }
 
     size_t len;
     bool oom;
     char* src = CelerKernel::loadSource(path.c_str(), len, oom, sz);
     if (!src) {
-        noteCrash(a, oom ? "sem RAM para o service.js" : "service.js vazio ou leitura incompleta");
+        if (oom) deferLoad(a);
+        else noteCrash(a, "service.js vazio ou leitura incompleta");
         JSBindings::svcIdentityRestore();
         JSBindings::timersUseSvcHost(false);
         JSBindings::timersClearCtx(a.thr);
@@ -488,7 +539,10 @@ void loadService(SvcApp& a) {
     const bool stop = SvcApi::consumeStopRequest();
     if (rc != DUK_EXEC_SUCCESS && !stop) {
         const char* err = duk_safe_to_string(a.thr, -1);
-        noteCrash(a, err);
+        // Sem RAM ate para montar o erro, a mensagem chega so como "Error":
+        // vale a contagem de recusas, nao o texto.
+        if (CelerKernel::serviceAllocFailures() != refused) deferLoad(a);
+        else noteCrash(a, err);
         JSBindings::timersClearCtx(a.thr);  // timers do morto nao refirem
         duk_pop(a.thr);                     // o erro
         releaseThread(a);
@@ -503,6 +557,7 @@ void loadService(SvcApp& a) {
     }
     a.running = true;
     a.needsLoad = false;
+    a.defers = 0;
     celer_log_printf("[svc] %s: no ar (%s)\n", a.name.c_str(), a.file.c_str());
 }
 

@@ -354,10 +354,12 @@ char* CelerKernel::loadSource(const char* path, size_t& len, bool& oom, size_t e
 
 // Uma linha por sessao de app, mesmo se o GC conseguir recuperar o bloco.
 // O heap de servicos tem contador separado e nao e reiniciado a cada app.
+static uint32_t s_svcAllocFailures = 0;
+uint32_t CelerKernel::serviceAllocFailures() { return s_svcAllocFailures; }
+
 static void noteOom(void* udata, size_t size) {
-    static uint32_t svcFailures = 0;
     const bool svc = udata == CelerKernel::kBackgroundHeap;
-    if ((svc ? svcFailures : s_appMemory.failures)++ != 0) return;
+    if ((svc ? s_svcAllocFailures : s_appMemory.failures)++ != 0) return;
     char b[80];
     snprintf(b, sizeof(b), "[duk-oom] %s size=%u free=%u", svc ? "svc" : "app",
              (unsigned)size, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -535,6 +537,7 @@ static void my_fatal(void *udata, const char *msg) {
 
 void CelerKernel::init(CelerDisplay *tft) {
     tftInstance = tft;
+    TlsReserve::init();
     // Duktape heap is no longer initialized here to save 60-80KB of RAM for the WebServer/WiFi.
     // It will be allocated on-demand in runFile().
     celer_log_println("CelerKernel initialized successfully.");
@@ -692,13 +695,15 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
 
     celer_log_printf("[duk] fonte lido: %u ms\n", (unsigned)(millis() - t0));
     CodeCache::beginApp(src, srcLen);  // sem heap de app vivo: pode apagar o log de codigo
+    // App sem rede fica com a RAM do bloco; os servicos param enquanto ele roda
     if (perms & celer::PERM_NET) TlsReserve::hold();
+    else TlsReserve::release();
     const size_t freeBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     s_capsCalls = kCapsRefresh;  // descarta a estimativa do app anterior ou do svchost
     ctx = duk_create_heap(my_alloc, my_realloc, my_free, nullptr, my_fatal);
     if (!ctx) {
-        TlsReserve::release();
         free(src);
+        TlsReserve::hold();
         celer_log_println("Failed to create Duktape heap for app.");
         s_exitReason = "heap_oom";
         s_crashMagic = 0;
@@ -764,13 +769,14 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
             JSBindings::heapDetaching();
             duk_destroy_heap(ctx);
             ctx = nullptr;
+            TlsReserve::hold();
             s_crashMagic = 0;  // o app nem rodou: sem atribuicao de crash
             return;
         }
     }
 
     duk_int_t rc = duk_pcall(ctx, 0);
-    TlsReserve::release();
+    TlsReserve::release();  // a tela de erro precisa de RAM
     s_appWindow = {};
     // o recorte do display e do app (faixa/System.setClip): o launcher e as
     // telas de erro desenham na tela inteira
@@ -820,6 +826,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     JSBindings::heapDetaching();  // antes do destroy: nem um tick de servico
     duk_destroy_heap(ctx);
     ctx = nullptr;
+    TlsReserve::hold();  // antes de os servicos voltarem
 
     logAppSession(appPkg, s_sessionStart, appLaunchFreeHeap);
     // App encerrado: o contexto de crash RTC desliga — um panic do LAUNCHER

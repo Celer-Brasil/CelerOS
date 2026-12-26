@@ -75,9 +75,11 @@ int main() {
     assert(block && s_appMemory.live == before + 1);
     reject = true;
     assert(!my_alloc(kBackgroundHeap, 16) && s_appMemory.failures == 0);
+    assert(!my_alloc(kBackgroundHeap, 32) && s_svcAllocFailures == 2 && logs == 1);
     assert(!my_realloc(nullptr, block, 128));
     assert(!my_alloc(nullptr, 32));
     assert(s_appMemory.live == before + 1 && s_appMemory.failures == 2 && logs == 2);
+    assert(s_svcAllocFailures == 2);
     reject = false;
     assert(!my_realloc(nullptr, block, 0) && s_appMemory.live == before);
     duk_destroy_heap(ctx);

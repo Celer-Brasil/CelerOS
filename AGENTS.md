@@ -1,7 +1,7 @@
 # PROJECT KNOWLEDGE BASE
 
-**Updated:** 2026-12-20
-**Commit:** main @ CelerOS 1.20.0, API 64 (CelerLink over Wi-Fi)
+**Updated:** 2026-12-25
+**Commit:** main @ CelerOS 1.21.0, API 64
 **Branch:** main
 
 ## OVERVIEW
@@ -182,7 +182,14 @@ python3 tools/size_report.py --board cyd --check-ledger tools/size_ledger.json  
 
 ## NOTES
 - **SECURITY:** the Supabase service_role key was removed from the tree AND purged from the whole git history with `git filter-repo` + force-push (2026-10-01; every commit hash changed). ROTATION in the Supabase dashboard is STILL MANDATORY: the old history remains reachable through old clones, forks and GitHub's PR refs (`refs/pull/1/head`). Its last local copy (`extras/esp_components/config/config/supabase_config.h`, gitignored, never committed) was deleted together with the `extras/` removal (2026-10-05).
-- `components/duktape` and LovyanGFX are vendored third-party code. Do not edit or document them.
+- `components/duktape` and LovyanGFX are vendored third-party code. Do not edit or document them. CelerOS changes to Duktape live in `components/duktape/celeros_patch.py`, which patches a COPY of `duktape.c` in the build dir (bitwise ToInt32, `-O2` only on the hot files of `-Os` boards, `CONFIG_CELEROS_DUK_IRAM` = JS hot path in IRAM on the CYD). Each snippet must match exactly, so a Duktape upgrade fails the build instead of dropping the optimization; `test/duk/run.py` compiles the same patched copy.
+- **JS heap placement:** with PSRAM the svchost heap is always in PSRAM (`CelerKernel::kBackgroundHeap`): services start before BLE and the mesh and used to fill internal RAM down to the reserve. `CONFIG_CELEROS_JS_HEAP_PSRAM` (SmartDisplay, Guition S31) extends that to the foreground app. Measured: no JS speed change on the S3; on the S31 internal RAM is up to 6x SLOWER than cached PSRAM for the interpreter.
+- **JS bytecode in flash** (`CONFIG_CELEROS_JS_CODE_FLASH`, ESP32 without PSRAM): below 100 KB of free RAM, compiled functions keep their instructions in the unused tail of the RUNNING OTA slot (`main/Kernel/Core/CodeCache.cpp`; log format in `CodeLog.h`, tested against a simulated NOR by `test/duk/codelog.cpp`). A stored function is only used after a word-by-word compare with what the compiler just produced. This is one more reason for the 64 KB slot gate: a fuller slot means less room for app code.
+- **Lazy `prototype`:** `celeros_patch.py` creates a function's `prototype` object on first access. Closures no longer form a reference cycle, so refcounting frees callbacks right away: native code must hold a JS function in a stash, never by raw pointer.
+- **Probing the heap needs `volatile`:** GCC deletes an unused `malloc`/`free` pair and assumes it succeeded, so the guard in front of a big `std::string` had vanished from every board's binary (`readTextFile` aborted the CYD). Use `void* volatile p`, as in `canAlloc()` of `main/FileSystem/FileSystem.cpp`.
+- **Read `app.json` with `FileSystem::readManifest`**, not `readTextFile`: it drops the `changelog` value while reading (11 KB in the App Store), so the launcher does not need one block of that size on every rescan.
+- **TLS on boards without PSRAM:** `main/Kernel/Core/TlsReserve.cpp` is the mbedTLS allocator; it keeps one 21 KB block aside while an app with the `net` permission is open.
+- **A service must be cheap while idle:** `service.js` stays loaded forever, and on the CYD every KB of it comes out of ~30 KB of free heap. Keep only the trigger there and `require()` the engine when there is work (Celer Agent `frota.js`, App Store `store.js`).
 - **SmartDisplay screen shaking/scrambling**: read `boards/AGENTS.md` "SMARTDISPLAY RGB PANEL" first (display init pinned to core 1, never the 64 B data cache line, `lcddma` shell diagnostic). The fix took a day of bench time.
 - CI: `build.yml` (tests above + firmware for all 8 boards with an OTA-slot size gate; hardware validation is manual), `wiki.yml` (publishes the wiki from `wiki/`), `release.yml` (tag `v*` -> factory zips + Flasher).
 - **Orcamento de flash POR OBJETO:** `tools/size_ledger.json` guarda o tamanho (**codigo + RAM**, fora rodata) de cada objeto de `main/libmain.a` por placa. O CI falha se um objeto crescer mais de 512 B sem o ledger ser atualizado no MESMO commit (`python3 tools/size_report.py --board <b> --save-ledger tools/size_ledger.json`); placa fora do ledger e ignorada ate ser medida com build fresco. Existe porque a CYD vive perto do piso do CI: crescimento precisa aparecer no objeto, nao so na imagem. **Nao use o tamanho de rodata por objeto do mapa**: o linker atribui ao primeiro objeto de um grupo o vao inteiro (o `stdio_vfs.c.obj` aparece com 91 KB de rodata e tem 76 B de verdade), entao o ledger conta so `.text`/IRAM/DRAM; dados grandes ficam com o gate da imagem.

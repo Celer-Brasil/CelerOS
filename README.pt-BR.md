@@ -16,6 +16,13 @@ desenvolvimento.
 
 ## Novidades
 
+**Firmware 1.21.0 · API JS 64**
+
+* A CYD pode guardar bytecode JavaScript na flash quando a RAM está baixa. Atualize a App Store e o Celer Agent na Loja para reduzir o consumo de memória dos serviços ociosos.
+* A [Guition S31](boards/guition-s31/README.md#battery-and-power) mostra a carga estimada da bateria. Uma interrogação indica que a leitura de tensão está indisponível.
+* [Anemoia S31 e SNES S31](tools/native/README.md#emuladores-da-guition-s31) trazem botões laterais e suporte a controle Bluetooth. Ambos exigem o perfil experimental CLRN e ROMs próprias. A OTA padrão substitui perfis personalizados.
+* O [`celerctl top`](tools/README_USBTOOL.pt-BR.md) mostra a variação da RAM interna e separa o tempo de desenho do tempo de envio para a tela.
+
 **Firmware 1.20.0 · API JS 64**
 
 * O [CelerLink por Wi-Fi](Documentation/JS_API_Guide.pt-BR.md#58-celerlink-por-wi-fi) usa o vínculo BLE já salvo. A opção `auto:` tenta Wi-Fi e depois BLE. O dispositivo remoto precisa oferecer o servidor TLS do CelerLink.

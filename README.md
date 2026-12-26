@@ -15,6 +15,13 @@ development.
 
 ## What's new
 
+**Firmware 1.21.0 · JS API 64**
+
+* The CYD can keep JavaScript bytecode in flash when RAM runs low. Update App Store and Celer Agent in the store to reduce memory use while their services are idle.
+* [Guition S31](boards/guition-s31/README.md#battery-and-power) shows an estimated battery level. A question mark means the voltage reading is unavailable.
+* [Anemoia S31 and SNES S31](tools/native/README.md#emuladores-da-guition-s31) add side controls and Bluetooth gamepad support. Both need the experimental CLRN profile and your own ROMs. Standard OTA updates replace custom profiles.
+* [`celerctl top`](tools/README_USBTOOL.md#reading-the-performance-monitor) reports internal memory changes and separates drawing time from display transfers.
+
 **Firmware 1.20.0 · JS API 64**
 
 * [CelerLink over Wi-Fi](Documentation/JS_API_Guide.md#58-celerlink-over-wi-fi) uses an existing BLE bond. The `auto:` option tries Wi-Fi first, then BLE. The peer must run the CelerLink TLS server.

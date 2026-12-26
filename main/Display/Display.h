@@ -92,6 +92,9 @@ public:
     using lgfx::LovyanGFX::textWidth;
     using lgfx::LovyanGFX::drawString;
 
+    /// Paineis largos podem pedir teclado dividido para os polegares em paisagem.
+    static constexpr bool splitKeyboard = false;
+
     // drawString/textWidth com fonte numerica passam pela tabela CelerFont
     size_t drawString(const char* string, int32_t x, int32_t y, uint8_t font) {
         return lgfx::LovyanGFX::drawString(string, x, y, CelerFont(font));

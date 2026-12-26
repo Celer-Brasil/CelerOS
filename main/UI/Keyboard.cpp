@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
+#include <algorithm>
 #include <cstring>
 #include "esp_task_wdt.h"
 
@@ -10,6 +11,7 @@
 #include "../Hardware/InputBus.h"
 #include "../Utils/Settings.h"
 #include "KeyboardMap.h"
+#include "SplitKeyboard.h"
 
 namespace kui {
 
@@ -176,39 +178,47 @@ void KeyboardScreen::setHint(char h) {
     rebuild();
 }
 
+static bool splitKeyboard() {
+    return CelerDisplay::splitKeyboard && UI::W > UI::H;
+}
+
 Rect KeyboardScreen::fieldRect() const {
-    int m = UI::sx(4);
-    return {m, UI::sy(26), UI::W - 2 * m, UI::sy(26)};
+    // Acoplado: preserva a faixa de conteudo do app abaixo de sy(52).
+    // No modal da tela baixa, reserva altura para as quatro linhas de teclas.
+    const int m = UI::sx(4);
+    const int y = std::max(12, UI::sy(m_persistent ? 26 : 44));
+    const int h = std::max(12, UI::sy(m_persistent ? 26 : UI::H < 300 ? 52 : 78));
+    return {m, y, UI::W - 2*m, h};
 }
 
 Rect KeyboardScreen::cancelRect() const {
-    int m = UI::sx(4);
-    int h = UI::sy(20);
-    if (h < 20) h = 20;  // piso fisico: alvo de toque (CYD landscape sy(20)=15)
-    // inset: vidro de cantos arredondados (watch) — mesmo recuo do X do
-    // topbar (Layout.h hitTopbarExit) e do glifo de rede do relogio
-    return {UI::W - m - UI::sx(34) - UI::inset, UI::sy(2), UI::sx(34), h};
+    // No relogio, mantem o alvo inteiro fora dos cantos arredondados.
+    const int header = fieldRect().y;
+    const int side = std::min(header, std::max(20, UI::su(m_persistent ? 26 : 34)));
+    return {UI::W - UI::sx(4) - UI::inset - side, (header - side)/2, side, side};
 }
 
 Rect KeyboardScreen::eyeRect() const {
-    // botao ver/ocu do mask, a esquerda do X na mesma faixa do cabecalho
-    Rect xr = cancelRect();
-    return {xr.x - UI::sx(4) - UI::sx(30), xr.y, UI::sx(30), xr.h};
+    const Rect f = fieldRect();
+    const int side = std::min(f.h, UI::su(36));
+    return {f.x + f.w - side - UI::su(5), f.y + (f.h - side)/2, side, side};
 }
 
 const char* KeyboardScreen::modeLabel() const {
     if (m_mode == Num) return "ABC";
-    if (isLetters(m_mode)) return (m_hint == 'n') ? "123" : "?123";
+    if (isLetters(m_mode)) return (m_hint == 'n' || m_keyW < 26) ? "123" : "?123";
     return (m_mode == Accents) ? "ABC" : "àç";
 }
 
-// Hit-test com snap: a tecla mais proxima vence se o toque cair a ate ~1
-// unidade/4 fora dela (perdoa gap de 2px e beirada do bloco — zona morta
-// nao existe); alem disso (ex.: eco do Terminal acima do teclado) = nada.
-// ACIMA do bloco (field/cabecalho) o snap nunca alcanca: o tap no campo de
-// senha nao pode digitar a tecla da linha de cima.
+static SplitKeyboard splitLayout() {
+    return {UI::W, UI::sx(4), UI::sx(2)};
+}
+
+// O snap perdoa os espacos entre teclas e as bordas externas. Nunca
+// alcanca o conteudo acima do teclado nem o vao entre os polegares.
 int KeyboardScreen::keyAt(int x, int y) const {
     if (y < m_keysTop) return -1;
+    if (splitKeyboard() && splitLayout().inGap(x)) return -1;
     const int snap = m_keyW / 4 + UI::sx(3);
     int best = -1;
     int bestD = snap + 1;
@@ -228,12 +238,11 @@ int KeyboardScreen::keyAt(int x, int y) const {
 // Apaga 1 codepoint: remove a sequencia UTF-8 inteira (acento = 2 bytes)
 void KeyboardScreen::backspace() {
     if (m_text.empty()) return;
-    m_text.pop_back();
-    while (!m_text.empty()) {
-        unsigned char b = (unsigned char)m_text.back();
-        if (b >= 0x80 && b < 0xC0) m_text.pop_back();  // byte de continuacao
-        else break;
-    }
+    unsigned char last;
+    do {
+        last = (unsigned char)m_text.back();
+        m_text.pop_back();
+    } while ((last & 0xC0) == 0x80 && !m_text.empty());
     if (onChange) onChange();
 }
 
@@ -246,7 +255,8 @@ void KeyboardScreen::rebuild() {
 
     const int g = UI::sx(2);
     // unidade = largura de uma tecla da linha de cima (10 keys)
-    const int u = (UI::W - 2 * UI::sx(4) - 9 * g) / 10;
+    const bool split = splitKeyboard();
+    const int u = split ? splitLayout().keyWidth() : (UI::W - 2 * UI::sx(4) - 9 * g) / 10;
     if (u < 4) return;  // display impossivel: sem keys, so field
     m_keyW = u;
 
@@ -262,7 +272,7 @@ void KeyboardScreen::rebuild() {
     // campo em vez de deixar uma faixa morta no meio da tela — com teto de
     // 5/3 da largura para nao reincidir no "teclado comendo a tela". Sem
     // campo (Terminal acoplado) nada muda: o app precisa do espaco de eco.
-    if (m_showField && top > minTop) {
+    if (!split && m_showField && top > minTop) {
         int fillH = (bottom - minTop - 3 * rowGap) / 4;
         const int cap = u * 5 / 3;
         if (fillH > cap) fillH = cap;
@@ -274,16 +284,25 @@ void KeyboardScreen::rebuild() {
     if (top < minTop) {  // pouco espaco: encolhe as teclas para caber
         top = minTop;
         keyH = (bottom - top - 3 * rowGap) / 4;
-        if (keyH < 12) keyH = 12;  // display minimo: deixa transbordar
+        if (keyH < 1) keyH = 1;
     }
     m_keysTop = top;
 
-    // Rotulo por tamanho fisico da tecla: DejaVu24 quando a tecla e larga o
-    // bastante (CYD landscape ~29px; o 480x480 ja entra nisso via UI::big)
-    m_labelFont = (!UI::big && u >= 26) ? 4 : UI::font(2);
-    m_legendFont = (m_labelFont >= 4) ? 2 : 1;
+    // A maior letra precisa caber tanto em largura quanto em altura.
+    m_labelFont = u >= 50 && keyH >= 48 ? 6 : u >= 26 ? 4 : u >= 15 ? 2 : 1;
 
+    auto addSplitRow = [&](int row, int n, const Kind* kinds, const char* chars, const char* const* syms) {
+        const int y = top + row * (keyH + rowGap);
+        const auto type = m_mode == Num ? SplitKeyboard::Dial
+                        : row == 3 ? SplitKeyboard::Space : SplitKeyboard::Normal;
+        splitLayout().row(n, type, [&](int i, int x, int w) {
+            m_keys.push_back({{x, y, w, keyH}, kinds[i], chars ? chars[i] : '\0', syms ? syms[i] : nullptr});
+        });
+    };
     auto addRow = [&](int row, const float* wu, int n, const Kind* kinds, const char* chars) {
+        if constexpr (CelerDisplay::splitKeyboard) {
+            if (split) return addSplitRow(row, n, kinds, chars, nullptr);
+        }
         float units = 0;
         for (int i = 0; i < n; i++) units += wu[i];
         int total = (int)(units * u) + (n - 1) * g;
@@ -299,31 +318,39 @@ void KeyboardScreen::rebuild() {
     if (m_mode == Accents) {
         // Pagina de acentos: teclas 2u (alvos generosos para o resistivo),
         // agrupadas por vogal; rotulo e saida vem dos literais estaticos
-        auto addSymRow = [&](int row, const char* const* syms, int n) {
-            const int w = 2 * u;
-            int total = n * w + (n - 1) * g;
-            int x = (UI::W - total) / 2;
-            int y = top + row * (keyH + rowGap);
-            for (int i = 0; i < n; i++) {
-                m_keys.push_back({{x, y, w, keyH}, KChar, 0, syms[i]});
-                x += w + g;
+        if (split) {
+            const Kind kinds[5] = {KChar, KChar, KChar, KChar, KChar};
+            const Kind last[5] = {KChar, KChar, KChar, KChar, KBksp};
+            addSplitRow(0, 4, kinds, nullptr, AC_ROWS[0]);
+            addSplitRow(1, 5, kinds, nullptr, AC_ROWS[1]);
+            addSplitRow(2, 5, last, nullptr, AC_ROWS[2]);
+        } else {
+            auto addSymRow = [&](int row, const char* const* syms, int n) {
+                const int w = 2 * u;
+                int total = n * w + (n - 1) * g;
+                int x = (UI::W - total) / 2;
+                int y = top + row * (keyH + rowGap);
+                for (int i = 0; i < n; i++) {
+                    m_keys.push_back({{x, y, w, keyH}, KChar, 0, syms[i]});
+                    x += w + g;
+                }
+            };
+            addSymRow(0, AC_ROWS[0], 4);
+            addSymRow(1, AC_ROWS[1], 5);
+            // linha 2: acentos + backspace alinhado a direita como nas outras
+            const int bw = (int)(1.5f * u);
+            const int bkspX = UI::W - UI::sx(4) - bw;
+            const int avail = bkspX - g - UI::sx(4);
+            const int total = 4 * (2 * u) + 3 * g;
+            int x = UI::sx(4) + (avail - total) / 2;
+            if (x < UI::sx(4)) x = UI::sx(4);
+            int y2 = top + 2 * (keyH + rowGap);
+            for (int i = 0; i < 4; i++) {
+                m_keys.push_back({{x, y2, 2 * u, keyH}, KChar, 0, AC_ROWS[2][i]});
+                x += 2 * u + g;
             }
-        };
-        addSymRow(0, AC_ROWS[0], 4);
-        addSymRow(1, AC_ROWS[1], 5);
-        // linha 2: acentos + backspace alinhado a direita como nas outras
-        const int bw = (int)(1.5f * u);
-        const int bkspX = UI::W - UI::sx(4) - bw;
-        const int avail = bkspX - g - UI::sx(4);
-        const int total = 4 * (2 * u) + 3 * g;
-        int x = UI::sx(4) + (avail - total) / 2;
-        if (x < UI::sx(4)) x = UI::sx(4);
-        int y2 = top + 2 * (keyH + rowGap);
-        for (int i = 0; i < 4; i++) {
-            m_keys.push_back({{x, y2, 2 * u, keyH}, KChar, 0, AC_ROWS[2][i]});
-            x += 2 * u + g;
+            m_keys.push_back({{bkspX, y2, bw, keyH}, KBksp, 0, nullptr});
         }
-        m_keys.push_back({{bkspX, y2, bw, keyH}, KBksp, 0, nullptr});
         // linha 3 padrao
         float w3[5] = {1.5f, 1, 4, 1, 1.5f};
         Kind k3[5] = {KMode, KChar, KSpace, KChar, KOk};
@@ -381,138 +408,192 @@ char KeyboardScreen::labelChar(char ch) const {
     return ch;
 }
 
+// Icones do teclado, sem depender de glifos Unicode da fonte.
+static void stroke(Canvas& c, int x, int y, int x1, int y1, uint32_t color) {
+    const int radius = BoardTraits::largeUi ? (x != x1 && y != y1 ? 2 : 1) : 0;
+    const bool horizontal = abs(x1 - x) >= abs(y1 - y);
+    for (int d = -radius; d <= radius; ++d) {
+        const int dx = horizontal ? 0 : d, dy = horizontal ? d : 0;
+        c.drawLine(x + dx, y + dy, x1 + dx, y1 + dy, color);
+    }
+    if (radius) {
+        c.fillCircle(x, y, radius, color);
+        c.fillCircle(x1, y1, radius, color);
+    }
+}
+
+void KeyboardScreen::drawField(Canvas& c) const {
+    Rect f = fieldRect();
+    const Rect close = cancelRect();
+    const int pad = UI::su(12), radius = UI::su(10);
+    const int cy = close.y + close.h / 2;
+    const auto* font = CelerFont(UI::W < 200 ? 1 : UI::font(2));
+    const auto* title = !UI::big ? font : m_persistent ? type::body() : type::title();
+    if (c.visible({0, 0, UI::W, f.y})) {
+        // Pictograma de teclado e titulo. O X tem alvo maior que o icone.
+        const int u = std::max(1, UI::su(3));
+        const int x = f.x + u + UI::inset;
+        c.fillRoundRect({x, cy - 3*u, 8*u, 6*u}, u, THEME_ACCENT);
+        c.fillRoundRect({x + u/2, cy - 3*u + u/2, 7*u, 5*u}, u/2, THEME_BG);
+        for (int row = -1; row <= 0; ++row)
+            for (int col = -2; col <= 2; ++col)
+                c.fillCircle(x + 4*u + col*u*6/5, cy + row*u*6/5 - u/3, u/4, THEME_ACCENT);
+        c.fillRoundRect({x + 2*u, cy + u, 4*u, u/2 + 1}, 1, THEME_ACCENT);
+        const int tx = x + 8*u + UI::su(9);
+        const auto label = c.ellipsize(m_prompt.empty() ? "Teclado" : m_prompt, title, close.x - tx - pad);
+        c.text(label, tx, cy, title, THEME_TEXT, ML_DATUM);
+        const int cx = close.x + close.w / 2, arm = std::max(2, UI::su(5));
+        c.fillCircle(cx, cy, close.h * 2/5, isPressed(close) ? THEME_ACCENT_D : THEME_RAISED);
+        stroke(c, cx - arm, cy - arm, cx + arm, cy + arm, THEME_TEXT);
+        stroke(c, cx - arm, cy + arm, cx + arm, cy - arm, THEME_TEXT);
+    }
+    const bool multiline = !m_persistent && !m_mask && m_hint != 'n';
+    if (multiline && m_showKeys)
+        f.h = std::max(f.h, m_keysTop - f.y - pad);
+    if (!c.visible(f)) return;
+
+    const int border = UI::big ? 2 : 1;
+    c.fillRoundRect(f, radius, 0x307898u);
+    c.fillRoundRect({f.x + border, f.y + border, f.w - 2*border, f.h - 2*border},
+                    radius - border, THEME_CARD);
+    const int left = f.x + pad;
+    const int right = m_mask ? eyeRect().x : f.x + f.w - pad;
+    const int avail = right - left - UI::su(5);
+    const int line = c.fontHeight(font) + UI::su(4);
+    const int visible = multiline ? std::max(1, (f.h - UI::su(8)) / line) : 1;
+    int y = f.y + (f.h - (visible - 1)*line)/2;
+    int cursor = left;
+    if (m_text.empty()) {
+        const char* hint = m_mask ? "Digite a senha" : m_mode == Num ? "Digite um número" : "Digite aqui";
+        c.text(hint, left + UI::su(5), y, font, THEME_TEXT_DIM, ML_DATUM);
+    } else if (m_mask && !m_showPlain) {
+        // Um ponto por caractere. A fonte Latin-1 nao contem U+2022.
+        const int pitch = std::max(4, UI::su(10));
+        int count = 0;
+        for (unsigned char ch : m_text) if ((ch & 0xC0) != 0x80) ++count;
+        count = std::min(count, avail / pitch);
+        for (int i = 0; i < count; ++i) {
+            c.fillCircle(cursor + pitch/2, y, pitch/4, THEME_TEXT);
+            cursor += pitch;
+        }
+    } else if (multiline && c.textWidth(m_text.c_str(), font) > avail) {
+        // Mantem o final e o cursor visiveis, sem alterar o texto entregue ao app.
+        const auto lines = c.wrapText(m_text, font, avail, (int)m_text.size());
+        const int first = std::max(0, (int)lines.size() - visible);
+        for (int i = first; i < (int)lines.size(); ++i) {
+            if (i > first) y += line;
+            c.text(lines[i], left, y, font, THEME_TEXT, ML_DATUM);
+        }
+        cursor += c.textWidth(lines.back().c_str(), font);
+    } else {
+        const char* tail = m_text.c_str();
+        while (*tail && c.textWidth(tail, font) > avail) {
+            do { ++tail; } while (((unsigned char)*tail & 0xC0) == 0x80);
+        }
+        c.text(tail, left, y, font, THEME_TEXT, ML_DATUM);
+        cursor += c.textWidth(tail, font);
+    }
+    if (m_cursorOn) {
+        const int h = std::min(f.h - 2*border, c.fontHeight(font) + UI::su(2));
+        c.fillRoundRect({cursor + UI::su(1), y - h/2, std::max(1, UI::su(2)), h}, 1, THEME_ACCENT);
+    }
+    if (m_mask) {
+        const Rect eye = eyeRect();
+        const int cx = eye.x + eye.w/2, ey = eye.y + eye.h/2;
+        const int r = std::min(UI::su(10), eye.h/3);
+        const uint32_t col = isPressed(eye) || m_showPlain ? THEME_ACCENT : 0xB0C8E0u;
+        c.fillArc(cx, ey + r/2, r + r/4, r + r/4 - UI::su(2), 207, 333, col);
+        c.fillArc(cx, ey - r/2, r + r/4, r + r/4 - UI::su(2), 27, 153, col);
+        c.fillCircle(cx, ey, r/3, col);
+        if (!m_showPlain) stroke(c, cx - r, ey - r, cx + r, ey + r, col);
+    }
+}
+
+void KeyboardScreen::drawKey(Canvas& c, const Key& key, bool pressed) const {
+    // O respiro e so visual. A tecla continua com a area de toque inteira.
+    Rect r = key.r;
+    const int inset = r.h / 36;
+    r.y += inset;
+    r.h -= 2*inset;
+    const int x = r.x + r.w/2, y = r.y + r.h/2;
+    const bool ok = key.kind == KOk;
+    const bool shift = key.kind == KShift && m_mode == Upper;
+    const bool action = key.kind != KChar && key.kind != KSpace;
+    const bool active = ok || shift || pressed;
+    const uint32_t bg = active ? (pressed ? 0x98DCF8u : THEME_ACCENT)
+                              : action ? 0x103450u : 0x202C40u;
+    const uint32_t fg = active ? THEME_ON_ACCENT : action ? 0xA8E0F8u : THEME_TEXT;
+    c.fillRoundRect(r, ok ? std::min(r.w, r.h)/2 : std::min(r.w/4, UI::su(9)), bg);
+
+    switch (key.kind) {
+        case KChar: {
+            char ch[] = {labelChar(key.ch), 0};
+            c.text(key.sym ? key.sym : ch, x, y, m_labelFont, fg, MC_DATUM);
+            break;
+        }
+        case KMode:
+        case KSymPage: {
+            const char* label = key.kind == KMode ? modeLabel() : (m_mode == Sym2 ? "123" : "*+=");
+            const auto* font = CelerFont(m_keyW >= 20 ? 2 : 1);
+            if constexpr (BoardTraits::largeUi) {
+                font = c.textWidth(label, 4) + UI::su(5) <= r.w ? CelerFont(4) : type::caption();
+            }
+            c.text(label, x, y, font, fg, MC_DATUM);
+            break;
+        }
+        case KSpace: {
+            const int w = r.w/5, h = UI::su(3);
+            const uint32_t col = pressed ? fg : 0xB0C8E0u;
+            stroke(c, x - w, y - h, x - w, y + h, col);
+            stroke(c, x - w, y + h, x + w, y + h, col);
+            stroke(c, x + w, y + h, x + w, y - h, col);
+            break;
+        }
+        case KOk: {
+            const int s = UI::su(8);
+            stroke(c, x - s, y, x - s/3, y + s*2/3, fg);
+            stroke(c, x - s/3, y + s*2/3, x + s, y - s*2/3, fg);
+            break;
+        }
+        case KShift:
+        case KBksp: {
+            const int s = std::min(UI::su(26), r.h);
+            // Engrossa o contorno dos mesmos glifos do teclado compacto.
+            const int offsets[][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (const auto& d : offsets) {
+                Rect icon{x - s/2 + d[0], y - s/2 + d[1], s, s};
+                if (key.kind == KShift) drawShiftGlyph(c, icon, fg, shift);
+                else drawBackGlyph(c, icon, fg);
+                if (!BoardTraits::largeUi) break;
+            }
+            if (key.kind == KShift && m_capsLock)
+                stroke(c, x - s/5, y + s*2/5, x + s/5, y + s*2/5, fg);
+            break;
+        }
+    }
+}
+
 void KeyboardScreen::draw(Canvas& c) {
     // Render em faixas (CYD sem PSRAM): draw() roda uma vez por faixa e o
     // visible() faz cada faixa pagar so o que cruza — sem isso eram ~20
     // passadas x todas as teclas por redraw (cursor piscando inclusive).
-    Rect f = fieldRect();
-    if (m_showField) {
-        // cabecalho: prompt (esquerda, cortado se nao couber) + ver/ocu (mask)
-        // + X cancelar
-        Rect xr = cancelRect();
-        Rect hdr = {0, 0, UI::W, xr.y + xr.h};  // faixa toda do cabecalho
-        if (c.visible(hdr)) {
-            c.fillRoundRect(xr, UI::sx(6), THEME_CARD);
-            c.drawRoundRect(xr, UI::sx(6), THEME_STROKE);
-            c.text("X", xr.x + xr.w / 2, xr.y + xr.h / 2, UI::font(2), THEME_TEXT_DIM, MC_DATUM);
+    if (m_showField) drawField(c);
 
-            int promptMaxX = xr.x;
-            if (m_mask) {
-                Rect er = eyeRect();
-                promptMaxX = er.x;
-                c.fillRoundRect(er, UI::sx(6), m_showPlain ? THEME_ACCENT : THEME_CARD);
-                c.drawRoundRect(er, UI::sx(6), THEME_STROKE);
-                c.text(m_showPlain ? "ocu" : "ver", er.x + er.w / 2, er.y + er.h / 2, UI::font(1),
-                       m_showPlain ? THEME_ON_ACCENT : THEME_TEXT_DIM, MC_DATUM);
-            }
-
-            if (!m_prompt.empty()) {
-                const int avail = promptMaxX - UI::sx(8);
-                std::string p = m_prompt;
-                if (c.textWidth(p.c_str(), UI::font(1)) > avail) {
-                    const int dots = c.textWidth("..", UI::font(1));
-                    while (!p.empty() && c.textWidth(p.c_str(), UI::font(1)) + dots > avail) {
-                        p.pop_back();  // UTF-8: descarta continuacao junto
-                        while (!p.empty() && ((unsigned char)p.back() & 0xC0) == 0x80) p.pop_back();
-                    }
-                    p += "..";
-                }
-                c.text(p, UI::sx(4), f.y / 2, UI::font(1), THEME_TEXT_DIM, ML_DATUM);
-            }
-        }
-
-        if (c.visible(f)) {
-            // campo de texto com cursor piscando; texto longo mostra o final.
-            // Com mask, o campo mostra um bullet por codepoint (ver/ocu revela).
-            c.fillRoundRect(f, UI::sx(6), THEME_CARD);
-            c.drawRoundRect(f, UI::sx(6), THEME_STROKE);
-            const int pad = UI::sx(8);
-            const int avail = f.w - 2 * pad - UI::sx(4);
-            std::string shown;
-            if (m_mask && !m_showPlain) {
-                size_t glyphs = 0;
-                for (unsigned char ch : m_text) {
-                    if ((ch & 0xC0) != 0x80) glyphs++;
-                }
-                shown.reserve(glyphs * 3);
-                for (size_t i = 0; i < glyphs; i++) shown += "\xE2\x80\xA2";  // U+2022
-            } else {
-                shown = m_text;
-            }
-            while (!shown.empty() && c.textWidth(shown.c_str(), UI::font(2)) > avail) {
-                // UTF-8: descarta bytes de continuacao junto com o glifo
-                shown.erase(shown.begin());
-                while (!shown.empty() && ((unsigned char)shown.front() & 0xC0) == 0x80) {
-                    shown.erase(shown.begin());
-                }
-            }
-            int ty = f.y + f.h / 2;
-            if (!shown.empty()) {
-                c.text(shown, f.x + pad, ty, UI::font(2), THEME_TEXT, ML_DATUM);
-            }
-            if (m_cursorOn) {
-                int tw = c.textWidth(shown.c_str(), UI::font(2));
-                int ch = c.fontHeight(CelerFont(UI::font(2)));
-                c.fillRect({f.x + pad + tw + UI::sx(1), ty - ch / 2, UI::sx(2), ch}, THEME_ACCENT);
-            }
-        }
+    // Ao mudar de pagina, o teclado acoplado limpa as teclas antigas.
+    // Preserva o conteudo acima da grade e o vao central no modo dividido.
+    if (m_persistent && m_showKeys) {
+        const bool split = splitKeyboard();
+        const int w = split ? splitLayout().side() : UI::W;
+        c.fillRect({0, m_keysTop, w, UI::H - m_keysTop}, THEME_BG);
+        if (split) c.fillRect({UI::W - w, m_keysTop, w, UI::H - m_keysTop}, THEME_BG);
     }
 
-    // teclas
-    uint32_t now = millis();
+    const uint32_t now = millis();
     for (int i = 0; i < (int)m_keys.size(); i++) {
         const Key& k = m_keys[i];
-        const Rect& r = k.r;
-        if (!c.visible(r)) continue;
-        bool flash = (i == m_flashKey && now - m_flashMs < 150) || isPressed(r);
-
-        switch (k.kind) {
-            case KOk:
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_ACCENT);
-                c.text("OK", r.x + r.w / 2, r.y + r.h / 2, m_labelFont, flash ? THEME_TEXT : THEME_ON_ACCENT,
-                       MC_DATUM);
-                break;
-            case KChar: {
-                char s[2] = {labelChar(k.ch), 0};
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                c.text(k.sym ? k.sym : s, r.x + r.w / 2, r.y + r.h / 2, m_labelFont, THEME_TEXT, MC_DATUM);
-                break;
-            }
-            case KSpace:
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                c.text("space", r.x + r.w / 2, r.y + r.h / 2, m_legendFont, THEME_TEXT_DIM, MC_DATUM);
-                break;
-            case KShift:
-                c.fillRoundRect(r, UI::sx(3), (m_mode == Upper || flash) ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                drawShiftGlyph(c, r, m_mode == Upper ? THEME_TEXT : THEME_TEXT_DIM, m_mode == Upper);
-                if (m_capsLock && m_mode == Upper) {  // travado: pino sob a seta
-                    const int s = r.w < r.h ? r.w : r.h;
-                    const int bw = s * 2 / 5;
-                    int bh = s / 12;
-                    if (bh < 2) bh = 2;
-                    c.fillRect({r.x + r.w / 2 - bw / 2, r.y + r.h - bh - r.h / 8, bw, bh}, THEME_ACCENT);
-                }
-                break;
-            case KSymPage:
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                c.text(m_mode == Sym2 ? "?123" : "*+=", r.x + r.w / 2, r.y + r.h / 2, m_legendFont,
-                       THEME_TEXT, MC_DATUM);
-                break;
-            case KBksp:
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                drawBackGlyph(c, r, flash ? THEME_TEXT : THEME_TEXT_DIM);
-                break;
-            case KMode:
-                c.fillRoundRect(r, UI::sx(3), flash ? THEME_ACCENT_D : THEME_CARD);
-                c.drawRoundRect(r, UI::sx(3), THEME_STROKE);
-                c.text(modeLabel(), r.x + r.w / 2, r.y + r.h / 2, m_legendFont, THEME_TEXT, MC_DATUM);
-                break;
-        }
+        if (!c.visible(k.r)) continue;
+        const bool flash = i == m_flashKey && now - m_flashMs < 150;
+        drawKey(c, k, flash || isPressed(k.r));
     }
 }
 
@@ -571,7 +652,8 @@ bool KeyboardScreen::onTouch(const TouchEvent& ev) {
 
 void KeyboardScreen::handleKey(int idx) {
     const Key& k = m_keys[idx];
-    m_flashKey = idx;
+    // A troca de pagina pode reutilizar o indice para outra tecla.
+    m_flashKey = (k.kind == KMode || k.kind == KSymPage) ? -1 : idx;
     m_flashMs = millis();
     m_blinkMs = 0;      // cursor solido enquanto digita (nao some no meio)
     m_cursorOn = true;

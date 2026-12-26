@@ -52,6 +52,7 @@
 #include "../../main/USBHost/UsbDesc.h"
 #include "../../main/Bluetooth/HidDesc.h"
 #include "../../main/UI/KeyboardMap.h"
+#include "../../main/UI/SplitKeyboard.h"
 #include "../../main/UI/TextLayout.h"
 
 // Componentes base (header-only no host: Event/Timeout tem shim proprio;
@@ -4429,6 +4430,40 @@ static void testHidDesc() {
     CHECK(fromAppearance(0x0000) == kOther);
 }
 
+static void testSplitKeyboard() {
+    using kui::SplitKeyboard;
+    const SplitKeyboard layout{1024, 17, 8};
+    CHECK(layout.keyWidth() == 67);
+    CHECK(!layout.inGap(383) && layout.inGap(384));
+    CHECK(layout.inGap(639) && !layout.inGap(640));
+
+    auto checkRow = [&](const std::string& keys, SplitKeyboard::Row type, const char* expected) {
+        std::string actual;
+        int edge = 0;
+        layout.row((int)keys.size(), type, [&](int i, int x, int w) {
+            CHECK(i >= 0 && i < (int)keys.size());
+            CHECK(w >= layout.keyWidth() && x >= edge + layout.gap);
+            CHECK(x + w <= 384 || x >= 640);
+            if (x == 640) {
+                CHECK(edge == 384);
+                actual += '|';
+            }
+            actual += keys.at(i);
+            edge = x + w;
+        });
+        CHECK(edge == 1024 - layout.margin);
+        CHECK(actual == expected);
+    };
+    checkRow("qwertyuiop", SplitKeyboard::Normal, "qwert|yuiop");
+    checkRow("asdfghjkl", SplitKeyboard::Normal, "asdfg|ghjkl");
+    checkRow("^zxcvbnm<", SplitKeyboard::Normal, "^zxcv|vbnm<");
+    checkRow("?, .!", SplitKeyboard::Space, "?, | .!");
+    checkRow("1234", SplitKeyboard::Normal, "12|34");
+    checkRow("12345", SplitKeyboard::Normal, "123|345");
+    checkRow("123", SplitKeyboard::Dial, "123|123");
+    checkRow("A0<!", SplitKeyboard::Dial, "A0<!|A0<!");
+}
+
 // ---------------------------------------------------------------------------
 // KeyboardMap (API 62): usage HID -> caractere no teclado fisico. Layout US.
 // ---------------------------------------------------------------------------
@@ -4872,6 +4907,7 @@ int main() {
     testTimeout();
     testUsbDesc();
     testHidDesc();
+    testSplitKeyboard();
     testKeyboardMap();
     if (g_failed == 0) {
         printf("OK: %d checks passaram\n", g_total);

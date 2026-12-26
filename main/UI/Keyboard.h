@@ -4,9 +4,9 @@
 // ============================================================================
 // Keyboard — teclado QWERTY on-screen do CelerOS.
 //
-// Layout padrao de teclado virtual (Android/iOS): linhas escalonadas, shift
+// Layout adaptativo: linhas escalonadas ou divididas para os polegares, shift
 // one-shot (toque duplo = caps lock), paginas de simbolos + acentos PT-BR,
-// espaco/backspace/OK na linha de baixo e X (cancelar) no cabecalho. A
+// espaco e confirmacao na linha de baixo e X (cancelar) no cabecalho. A
 // geometria e calculada por tela (240x320 de design via UI::sx/sy; no modo
 // com campo as teclas crescem ate 5/3 da largura para aproveitar telas baixas
 // como a CYD landscape) e a MESMA lista de Rects desenha e faz hit-test.
@@ -68,8 +68,7 @@ public:
     // Nunca esconde o campo: sem grade E sem campo nao haveria como digitar.
     void setShowKeys(bool s);
 
-    // Texto oculto (senha/PIN): campo em bullets com botao ver/ocu ao lado do
-    // X. O botao so existe quando o mask esta ligado.
+    // Senha/PIN: um ponto por caractere e botao de visibilidade no campo.
     void setMask(bool m) { m_mask = m; }
 
     // Hint de layout inicial: 'n' = pagina numerica (a tecla de modo segue
@@ -106,9 +105,11 @@ private:
     void drainPhysical();          // descarta o que chegou antes do campo
     bool defaultShowKeys() const;  // ajuste kbd_keys + teclado fisico presente
     char labelChar(char ch) const;
+    void drawField(Canvas& c) const;
+    void drawKey(Canvas& c, const Key& key, bool pressed) const;
     Rect fieldRect() const;
     Rect cancelRect() const;
-    Rect eyeRect() const;   // botao ver/ocu (existe so com mask)
+    Rect eyeRect() const;   // icone de visibilidade da senha
     int keyAt(int x, int y) const;  // hit-test com snap p/ tecla mais proxima
     void backspace();       // apaga 1 codepoint (UTF-8) e notifica onChange
     const char* modeLabel() const;  // rotulo da tecla de pagina (KMode)
@@ -130,7 +131,6 @@ private:
     uint32_t m_nextRepeatMs = 0;
     int m_repeatCount = 0;         // repeat acelera apos as primeiras delecoes
     uint8_t m_labelFont = 2;       // rotulo das teclas (por largura fisica)
-    uint8_t m_legendFont = 1;      // "space"/"?123"/"àç"
     int m_keyW = 0;                // unidade de largura (p/ o snap do keyAt)
     int m_keysTop = 0;
     int m_flashKey = -1;       // feedback visual do ultimo toque

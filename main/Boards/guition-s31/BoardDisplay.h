@@ -27,6 +27,7 @@ class BoardDisplay : public CelerDisplayBase {
     lgfx::Touch_GT911_IDF touch;
 public:
     BoardDisplay();
+    static constexpr bool splitKeyboard = true;
     static void initGraphics();
     /** Aceleradores para o retangulo de nativeScreen. */
     static unsigned videoCaps();

@@ -8,6 +8,8 @@ the hub (`celeros.game*`). The engine decorates a single object `E`, so a
 game adopts only what it needs: one `require` per module, zero vendored
 code, and the hub resolves/installs everything on install.
 
+For native rendering experiments on the Guition S31, see [3D rendering](/Celer-Brasil/CelerOS/wiki/3D-Rendering).
+
 ## The family
 
 | Dependency | Gives |

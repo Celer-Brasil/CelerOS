@@ -59,8 +59,16 @@
    "src": "wiki/pages/Games-and-CelerGame.md"
   },
   {
+   "page": "3D-Rendering",
+   "src": "wiki/pages/3D-Rendering.md"
+  },
+  {
    "page": "Jogos-e-CelerGame",
    "src": "wiki/pages/Jogos-e-CelerGame.pt-BR.md"
+  },
+  {
+   "page": "Renderizacao-3D",
+   "src": "wiki/pages/Renderizacao-3D.pt-BR.md"
   },
   {
    "page": "Contributing",
@@ -214,6 +222,8 @@
    "pages": [
     "App-Development-Guide",
     "JS-API",
+    "Games-and-CelerGame",
+    "3D-Rendering",
     "Watchface-Plugins"
    ]
   },
@@ -238,6 +248,8 @@
     "Atualizacao-OTA",
     "Guia-de-Apps",
     "API-JS",
+    "Jogos-e-CelerGame",
+    "Renderizacao-3D",
     "Plugins-de-Watchface",
     "Robo-Cachorro",
     "Watch-Waveshare",

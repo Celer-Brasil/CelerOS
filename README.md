@@ -13,6 +13,18 @@ Duktape JS engine running sandboxed apps from flash or SD, an App Store with
 over-the-air updates, and a USB companion tool (`celerctl`) for day-to-day
 development.
 
+## Real-time 3D on the ESP32-S31
+
+On the **Guition S31**, Venturi reached **46.4 FPS** in a **1024 × 464** flight viewport
+using the SIMD renderer. That matches the panel refresh rate in this bench setup.
+
+| Venturi · perspective flight | Salmoura · 3D characters | Visor 3D · GLB model |
+| :---: | :---: | :---: |
+| <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Ship banking through the valley with 46.4 FPS on the display"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva behind the generator in the engine room"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Eagle model with rendering statistics"/> |
+
+These screenshots show prototypes running on the experimental native profile (CLRN), disabled in standard firmware.
+[See full-size screenshots and benchmark details in the wiki](https://github.com/Celer-Brasil/CelerOS/wiki/3D-Rendering).
+
 ## What's new
 
 **Firmware 1.22.0 · JS API 68**

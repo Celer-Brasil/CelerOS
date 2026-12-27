@@ -25,6 +25,14 @@ development.
 
 *Captured from the real framebuffer of the Waveshare watch via `celerctl screencap` (over the native USB).*
 
+## 3D on the Guition S31
+
+[See how the ESP32-S31 renders flight in Venturi, characters in Salmoura and models in Visor 3D](/Celer-Brasil/CelerOS/wiki/3D-Rendering).
+
+| Venturi · perspective flight | Salmoura · 3D characters | Visor 3D · GLB model |
+| :---: | :---: | :---: |
+| <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Ship banking through the valley with 46.4 FPS on the display"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva behind the generator in the engine room"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Eagle model with rendering statistics"/> |
+
 ## What's new
 
 **Firmware 1.19.0 · JS API 63**

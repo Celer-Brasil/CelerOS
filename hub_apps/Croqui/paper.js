@@ -81,12 +81,25 @@ function dimensionAt(x,y) {
     return null;
 }
 function caption(s, x, y, c, large, index, side, locked, off) {
-    var f = large ? 2 : 1, w = System.textWidth(s, f) + (locked ? 36 : 10), h = large || locked ? 30 : 20;
+    var compact = !large && index !== undefined && side === undefined;
+    if (compact) s = s.slice(0,-2);
+    var icon = locked && !compact, f = large ? 2 : 1, w = System.textWidth(s, f) + (icon ? 36 : 10), h = large || locked ? 30 : 20;
     if (locked && x >= 0 && x <= right) x = Math.max(w/2,Math.min(right-w/2,x));
     if (x < w / 2 || y < top + h / 2 || x > right - w / 2 || y > bottom - h / 2) return;
+    if (index !== undefined && side === undefined) {
+        var origin = y;
+        for (var n = 0; n < 7; n++) {
+            var candidate = origin + (n%2 ? 1 : -1)*Math.ceil(n/2)*38;
+            if (candidate < top+h/2 || candidate > bottom-h/2) continue;
+            if (!captions.some(function(q) {
+                return Math.abs(q.x-x) < (q.w+w)/2+3 && Math.abs(q.y-candidate) < 32;
+            })) { y = candidate; break; }
+        }
+        if (origin !== y) line([x,origin],[x,y],c);
+    }
     System.fillRoundRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h, 5, locked ? c : paper);
-    if (locked) require('icons')('lock',x-w/2+15,y,paper);
-    label(s, x + (locked ? 13 : 0), y, locked ? paper : c, 5, f);
+    if (icon) require('icons')('lock',x-w/2+15,y,paper);
+    label(s, x + (icon ? 13 : 0), y, locked ? paper : c, 5, f);
     if (index !== undefined) captions.push({x:x,y:y,w:w,index:index,side:side,off:Math.round(off)});
 }
 function dimension(a, b, off, c, auto, index, side, locked) {
@@ -243,7 +256,7 @@ function preview(list, index, draft, step, automatic, dim, fixed, compare) {
     ox = x; oy = y; scale = z;
 }
 module.exports = {
-    preview: preview, dimensionAt:dimensionAt,
+    preview: preview, dimensionAt:dimensionAt, line:line,
     inside: inside, screen: screen, world: world, pan: pan, zoom: zoom, fit: fit,
     render: render, meters: meters, area: area, label: label, right: right, bottom: bottom
 };

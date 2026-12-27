@@ -1,6 +1,6 @@
 // Captura em pixels, calculos no mundo do desenho (cm inteiros).
 module.exports = function(G, P) {
-    function pick(items, x, y, mode) {
+    function pick(items, x, y, mode, skip) {
         var hit, vertex, best = 15, radius = 17;
         var pt = [x,y], world = P.world(x,y);
         items.forEach(function(e, i) {
@@ -8,6 +8,7 @@ module.exports = function(G, P) {
                 (mode === 'split' && e.kind === 'room')) return;
             var n = G.points(e).length;
             if (mode === 'dim') G.points(e).forEach(function(p, j) {
+                if (skip && skip[0] === i && skip[1] === j) return;
                 var d = G.distance(P.screen(p), pt);
                 if (d < radius) { radius = d; vertex = {p:p, ref:[i,j], lock:'Vértice'}; }
             });
@@ -115,5 +116,5 @@ module.exports = function(G, P) {
             return null;
         });
     }
-    return {target:target, plan:plan, apply:apply};
+    return {target:target, pick:pick, plan:plan, apply:apply};
 };

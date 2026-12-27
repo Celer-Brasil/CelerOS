@@ -41,8 +41,8 @@ Escolha **Cota** na barra inferior ou no menu **Mais**.
 
 - Para medir um lado inteiro, arraste a partir do meio da linha ou da parede até onde quer a cota. Também pode tocar no lado e depois em **Aceitar**, na folha para posicionar ou em **Afastamento** para digitar a distância.
 - Para medir entre cantos, toque em cada um. Para um recuo, toque no canto e depois no interior da linha de referência. Se a perpendicular cair dentro do segmento, a cota acompanha essa projeção. Para medir metade de um lado, toque no canto e depois no ponto médio do mesmo lado.
-- As pontas vinculadas acompanham os objetos ao mover ou redimensionar, inclusive ao reabrir o projeto. Ao apagar um objeto, a ponta correspondente permanece na última posição. Uma cota de comprimento total continua entre os extremos externos depois de um Split.
-- Em **Editar**, arraste a linha laranja para afastá-la. Arrastar um canto vinculado edita a planta. Para tornar uma cota independente, selecione a linha laranja e toque em **Soltar**. Para começar sem criar vínculos, desative **Vincular cotas** antes do primeiro ponto. As cotas antigas permanecem livres.
+- O botão lateral alterna entre **Restrição**, **Referência** e **Livre** antes do primeiro ponto. O padrão é **Restrição**. Com as duas pontas vinculadas, a medida fica protegida em roxo. Uma referência acompanha a geometria em laranja. Uma cota livre funciona como anotação independente.
+- Em **Editar**, arraste a linha da cota para afastá-la. Para liberar uma medida protegida, selecione a cota e toque em **Destravar**. Use **Soltar** para retirar os vínculos de uma referência. Ao apagar um objeto ligado a uma referência, a ponta correspondente permanece na última posição. Um Split mantém a cota de comprimento total entre os extremos externos.
 
 ## Redimensionar pela cota
 
@@ -51,17 +51,35 @@ Escolha **Cota** na barra inferior ou no menu **Mais**.
 3. **Manter uniões** acompanha cantos coincidentes e trechos de paredes horizontais ou verticais sobrepostos. Desative para mexer só no objeto da ponta móvel. Confira possíveis vãos e sobreposições na prévia.
 4. Use **Ver original** e **Ver prévia** para comparar na mesma escala. Confira a diferença de comprimento e quantos objetos vão mudar. **Aplicar** recalcula a planta, as áreas e as cotas vinculadas. **Desfazer** restaura o conjunto em um toque.
 
-Toque no número azul de um lado do terreno ou no valor laranja de uma cota vinculada. Se estiver criando uma cota, escolha as pontas e toque no comprimento no painel lateral para ajustar o desenho e criar a cota de uma vez. **Afastar** continua movendo apenas a anotação. Em uma cota livre, a mudança afeta só a própria cota.
+Toque no número azul de um lado do terreno ou no valor de uma cota vinculada. Se estiver criando uma cota, escolha as pontas e toque no comprimento no painel lateral para ajustar o desenho e criar a cota de uma vez. **Afastar** continua movendo apenas a anotação. Em uma cota livre, a mudança afeta só a própria cota.
 
 Os cálculos usam centímetros inteiros, inclusive nas diagonais. Se a medida fizer o contorno se cruzar, zerar outra cota ou for incompatível com a ponta fixa, a prévia avisa e bloqueia **Aplicar**.
 
-## Travar uma medida
+## Medidas que controlam o desenho
 
-Toque no valor de uma cota com as duas pontas vinculadas ou em um lado azul do terreno. Mantenha o comprimento ou digite outro. Escolha **Travar medida** e depois **Aplicar**. O cadeado roxo identifica a medida protegida. **Salvar** conserva as travas no projeto. O DXF inclui apenas a representação gráfica da cota.
+Ao digitar um valor em uma cota com dois vínculos, inclusive em um lado azul do terreno, o Croqui ativa **Restrição** na prévia. Confirme com **Aplicar**. Para ajustar a medida uma vez e permitir alterações futuras, mude para **Referência** antes de aplicar. Projetos antigos mantêm os vínculos e travas que já tinham.
 
-- **Mais > Travas** lista as medidas protegidas. Toque em uma para ver as pontas. Para liberar o comprimento, desative **Travada** e toque em **Aplicar**. A cota continua vinculada.
-- Toque no cadeado da planta para digitar um novo comprimento. A trava passa a proteger o novo valor. Para apenas mudar a posição da anotação, arraste a linha de cota.
-- Ao redimensionar pela cota, o Croqui pode deslocar as duas pontas de outra medida travada entre vértices para preservar o comprimento. Se uma operação alterar uma distância protegida ou romper um vínculo, o Croqui mantém a planta anterior. Isso vale para arrasto, corte, exclusão e propostas de IA. Confira a prévia, especialmente em recuos e diagonais.
+- Toque no valor roxo para alterar uma restrição. Em lados curtos, o número aparece sem a unidade e o cadeado para caber na folha. As medidas continuam em metros.
+- Para proteger uma medida existente sem mudar seu valor, toque nela e escolha **Travar medida**. **Mais > Travas** lista as medidas protegidas. Para liberar uma delas, toque na linha da lista, alterne **Restrição** para **Referência** e aplique.
+- Ao editar um vão entre dois cômodos, o Croqui desloca o cômodo inteiro. As outras medidas protegidas continuam valendo. Se o ajuste não for possível, confira a ponta fixa e as regras dos objetos. Uma alteração que viola as restrições é recusada, inclusive por arrasto, corte, exclusão ou IA.
+
+## Restrições geométricas
+
+Abra **Mais > Restrições**, escolha a ferramenta, toque no desenho e confira a prévia antes de **Aplicar**.
+
+- **Igual** relaciona os comprimentos de dois lados. Toque primeiro no lado que tem a medida desejada e depois no outro. As medidas já travadas têm prioridade.
+- **Horizontal** e **Vertical** alinham uma linha ou dois vértices. Para selecionar um lado, toque longe das pontas.
+- **Ponto fixo** mantém as duas coordenadas do vértice.
+- **Coincidente** une dois vértices. Se já estão sobrepostos, toque duas vezes na mesma posição. Para prender um ponto a um segmento, toque no vértice e depois no interior do segmento. A prévia indica **Ponto na linha**.
+
+Em **Lista**, toque em uma regra para destacar a geometria ou remover a relação. Remova as regras do objeto antes de usar **Trim**, **Split** ou **Excluir** nele. **Salvar**, **Desfazer** e **Refazer** incluem as restrições. O cálculo usa centímetros inteiros e pode recusar conjuntos complexos ou incompatíveis.
+
+### Três contêineres com vãos de 3 m
+
+1. Desenhe três cômodos lado a lado, com as bases alinhadas. Cote a largura de um deles e digite **2,44**.
+2. Em **Mais > Restrições > Igual**, toque na base do primeiro e na base do segundo. Aplique e repita entre o segundo e o terceiro.
+3. Use **Cota** entre os cantos que se enfrentam na mesma altura. Digite **3,00** para cada vão e confira a ponta fixa na prévia.
+4. Edite a única largura roxa para alterar os três contêineres juntos. As duas cotas de 3 m preservam as distâncias entre eles.
 
 ## Teclado e medidas
 
@@ -81,7 +99,7 @@ O Croqui usa o teclado do CelerOS. No S31 com teclado dividido, as duas metades 
 - **Editar > Unir** começa ativo. Arraste o canto de um cômodo para ajustar também os vizinhos que compartilham um trecho de parede. Para mover um canto isoladamente, desative **Unir**. O arrasto pelo centro sempre move só o cômodo escolhido.
 - Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis automáticas. Uma cota laranja vinculada ao lado inteiro substitui a automática desse lado na folha e no DXF.
 - **Mover** desloca a folha sem perder o traço em andamento. Toque de novo para continuar desenhando. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Em escalas menores, a tela omite algumas linhas da grade e cotas de lados curtos. Aproxime para vê-las.
-- Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão. Desfazer e refazer também recuperam a seleção.
+- Cada arquivo admite até 80 objetos, 256 pontos armazenados por projeto, 64 vértices por terreno e 64 restrições geométricas. O histórico mantém as últimas 24 operações concluídas na sessão. Desfazer e refazer também recuperam a seleção.
 
 ## Arquivos e instalação
 

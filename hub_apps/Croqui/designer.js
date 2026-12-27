@@ -1,5 +1,5 @@
 // Tela modal. Ao cancelar, descarta o audio e a proposta sem tocar no historico.
-module.exports = function(items, selected, step, G, P, button, pict, done, talk) {
+module.exports = function(items, selected, step, G, P, button, pict, done, talk,C,rules) {
     var agent = require('agent'), icon = require('icons'), T = System.theme();
     var X = P.right, Y = P.bottom, x = X + 16, aqua = 0x2EB9, label = P.label;
     var text = '', notice = '', busy = 0, start = 0, recording = false;
@@ -54,12 +54,13 @@ module.exports = function(items, selected, step, G, P, button, pict, done, talk)
             }
             try {
                 if (r.finishReason === 'length') return show('Resposta incompleta. Divida o pedido em etapas.');
-                var p = agent.proposal(items, r.content, G);
+                var p = agent.proposal(items, r.content, G,C,rules);
                 if (p.question) return show(p.question);
                 plan = p; before = false;
                 show('');
             } catch (e) {
-                show(e.message === 'trava' ? 'O pedido afeta uma cota travada. Confira em Mais > Travas.' :
+                show(e.message === 'constraint' ? 'O pedido afeta uma restrição geométrica.' :
+                    e.message === 'trava' ? 'O pedido afeta uma cota travada. Confira em Mais > Travas.' :
                     'Proposta inválida. Revise as medidas ou simplifique o pedido.');
             }
         }

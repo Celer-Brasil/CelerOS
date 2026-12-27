@@ -91,6 +91,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         }
         feedback = '';
         fresh = false;
+        if (canLock) locked = true;
         v[active] = value;
         UI.invalidate();
         return true;
@@ -176,7 +177,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
             return focus(i, v[i]);
         }
         if (button('Limpar', 212, y, 150, h)) { v[i] = ''; return focus(i, ''); }
-        if (canLock && button(locked ? 'Destravar' : 'Travar medida',372,y,284,h,locked,false)) {
+        if (canLock && button(locked ? 'Só referência' : 'Travar medida',372,y,284,h,locked,false)) {
             if (valid(0)) locked = !locked;
             return next();
         }
@@ -241,7 +242,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         if (button('A',x,220,104,56,fixed === 0)) { before = false; fixed = 0; UI.invalidate(); }
         if (button('B',x+112,220,108,56,fixed === 1)) { before = false; fixed = 1; UI.invalidate(); }
         if (original.refs && button('Manter uniões',x,300,220,56,join)) { before = false; join = !join; UI.invalidate(); }
-        if (canLock && button(locked ? 'Travada' : 'Travar medida',x,368,220,56,locked)) {
+        if (canLock && button(locked ? 'Restrição' : 'Referência',x,368,220,56,locked)) {
             before = false; locked = !locked; UI.invalidate();
         }
         if (button('Cancelar',x,454,220,56)) return close(null);

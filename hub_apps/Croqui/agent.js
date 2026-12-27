@@ -55,7 +55,7 @@ function object(op, G) {
     return e;
 }
 
-function proposal(items, content, G) {
+function proposal(items, content, G, C, rules) {
     var data = JSON.parse(content), ops = data.ops;
     if (typeof data.pergunta === 'string' && data.pergunta.trim())
         return {question:data.pergunta.trim().slice(0, 150)};
@@ -81,11 +81,18 @@ function proposal(items, content, G) {
         count[action]++;
     });
     var focus = active ? next.indexOf(active) : -1;
+    if (C && rules) {
+        for (var i = items.length - 1; i >= 0; i--) {
+            if (!next[i]) rules = C.remove(rules,i);
+            if (!rules || (next[i] && next[i].p.length !== items[i].p.length && C.uses(rules,i))) throw Error('constraint');
+        }
+    }
     var index = next.slice(0,focus).filter(function(e) { return e !== null; }).length;
     next = G.follow(next);
+    if (C && rules && C.issue(next,rules)) throw Error('constraint');
     if (G.lockIssue(next)) throw Error('trava');
     if (!G.valid({version:1,items:next}) || JSON.stringify(next) === JSON.stringify(items)) throw Error('planta');
-    return {items:next, index:active ? index : next.length - 1, count:count};
+    return {items:next, rules:rules, index:active ? index : next.length - 1, count:count};
 }
 
 module.exports = {request:request, proposal:proposal};

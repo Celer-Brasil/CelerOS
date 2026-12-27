@@ -2,7 +2,7 @@
 // juntas: os dois cantos de uma parede e, opcionalmente, as unioes
 // exatas com outros objetos. Nao soldar pontos por proximidade na tela.
 
-function groups(G, items, axis, join, edited, roomsOnly) {
+function groups(G, items, axis, join, edited, roomsOnly, span) {
     var nodes = [], byPoint = {}, walls = {};
     function root(n) {
         while (n.parent) n = n.parent;
@@ -21,6 +21,9 @@ function groups(G, items, axis, join, edited, roomsOnly) {
             byPoint[key] = node;
             return node;
         });
+        // A distancia entre ambientes posiciona o conjunto. Ao editar
+        // uma largura, conservar tambem os modulos ligados por vaos.
+        if (e.kind === 'room' && span && span[i]) unite(nodes[i][0],nodes[i][2]);
         G.edges(e,function(a,b,j) {
             if (a[axis] !== b[axis]) return;
             var node = nodes[i][j];
@@ -42,6 +45,11 @@ function groups(G, items, axis, join, edited, roomsOnly) {
         var a = e.refs[0], b = e.refs[1];
         if (a.length === 2 && b.length === 2)
             unite(nodes[a[0]][a[1]], nodes[b[0]][b[1]]);
+        else if (a.length === 2 && b[2] === 'perp') {
+            var row = nodes[b[0]], j = b[1];
+            if (root(row[j]) === root(row[(j+1)%row.length]))
+                unite(nodes[a[0]][a[1]],row[j]);
+        }
     });
     return nodes.map(function(row) { return row.map(root); });
 }
@@ -132,12 +140,22 @@ function adjust(G,items,index,dim,length,fixed,join) {
         return {error:'Use de 0,01 a 10000 m.'};
     if (Math.round(G.distance(p[0],p[1])) === length) return {items:items,dim:dim,count:0};
     var next = items.slice(), count = 0, axes = [], target = p.slice();
+    var span = [];
+    function spacing(pair) {
+        var a = pair[0], b = pair[1];
+        if (!a || !b || a[0] === b[0]) return;
+        if (items[a[0]].kind === 'room' && items[b[0]].kind === 'room')
+            span[a[0]] = span[b[0]] = true;
+    }
+    spacing(refs);
+    items.forEach(function(e) { if (e.lock) spacing(e.refs); });
+    if (refs[0] && refs[1] && refs[0][0] === refs[1][0]) span[refs[0][0]] = false;
     target[k] = endpoint(G,p[fixed],p[k],length);
     if (!target[k]) return conflict;
     for (var axis = 0; axis < 2; axis++) {
         var d = target[k][axis]-p[k][axis];
         if (!ref || !d) continue;
-        axes[axis] = groups(G,items,axis,join,index);
+        axes[axis] = groups(G,items,axis,join,index,false,span);
         if (!shift(axes[axis],ref,refs[fixed],d)) return conflict;
     }
     if (!ref) {
@@ -177,10 +195,10 @@ function adjust(G,items,index,dim,length,fixed,join) {
         return {error:'Medida incompatível com os vínculos. Tente outra ponta ou medida.'};
     return {items:next,dim:result,count:count};
 }
-function resize(G,items,index,dim,length,fixed,join,locked) {
+function resize(G,items,index,dim,length,fixed,join,locked,solver,rules) {
     var plan = adjust(G,items,index,dim,length,fixed,join);
     if (plan.error) return plan;
-    if (locked === undefined) locked = !!dim.lock;
+    if (locked === undefined) locked = !!(dim.refs && dim.refs[0] && dim.refs[1]);
     if (locked || dim.lock) {
         if (!dim.refs || !dim.refs[0] || !dim.refs[1]) return {error:'Vincule as duas pontas antes de travar.'};
         // Ao travar um lado azul, materializar a cota sem duplicar
@@ -189,6 +207,21 @@ function resize(G,items,index,dim,length,fixed,join,locked) {
         plan.index = index < 0 ? plan.items.length : index;
         plan.dim = G.withLock({p:plan.dim.p,off:dim.off,refs:dim.refs},locked);
         plan.items[plan.index] = plan.dim;
+    }
+    if (solver && rules.length && solver.issue(plan.items,rules)) {
+        var refs = dim.refs || [];
+        var solved = solver.solve(plan.items,rules,{fixed:refs[fixed],prefer:refs});
+        if (solved.error) return solved;
+        plan.items = solved.items;
+        var active = plan.index === undefined ? index : plan.index;
+        if (active >= 0) plan.dim = plan.items[active];
+        else plan.dim = {p:refs.map(function(r) { return G.anchor(plan.items,r); })};
+        if (Math.round(G.stats(plan.dim).length) !== length ||
+            !G.same(plan.dim.p[fixed],dim.p[fixed])) return {error:'Conflito com a medida solicitada.'};
+        plan.count = 0;
+        plan.items.forEach(function(e,i) {
+            if (e.kind !== 'dim' && JSON.stringify(e.p) !== JSON.stringify(items[i].p)) plan.count++;
+        });
     }
     var issue = G.lockIssue(plan.items);
     if (issue) return {error:issue};

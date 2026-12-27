@@ -67,7 +67,7 @@ exports.suite = function(runApp, check) {
     check('arrasto, historico e reabertura do trapezio', list.length === 2 &&
           G.stats(list[0]).area === 1950000 && drawn.log.lastIndexOf('195,00 m²') > drawn.log.lastIndexOf('Projeto salvo: Lote'));
     check('cota entre vertices de 12 m afastada 2 m', list[1] && list[1].kind === 'dim' &&
-          G.stats(list[1]).length === 1200 && list[1].off === 200);
+          G.stats(list[1]).length === 1200 && list[1].lock === 1200 && list[1].off === 200);
     check('DXF em metros com camadas e texto', dxf && dxf.indexOf('TERRENO') >= 0 &&
           dxf.indexOf('COTAS') >= 0 && dxf.indexOf('12.00 m') >= 0 && /EOF\r\n$/.test(dxf));
     var exact = run(function(h) {
@@ -174,7 +174,7 @@ exports.suite = function(runApp, check) {
     var linked = run(function(h) {
         h.pushPrompt(['Vinculo', 'Depois', 'Depois']);
         h.tap(310,550); h.swipe(106,338,306,338);
-        h.tap(426,550); h.swipe(206,338,206,298);
+        h.tap(426,550); h.tap(890,285); h.swipe(206,338,206,298);
         h.tap(540,550); h.swipe(306,338,366,338);
         h.tap(570,32); h.tap(390,32); h.tap(469,32); h.tap(390,112);
         h.swipe(388,324,411,324); h.tap(570,32); h.tap(650,32);
@@ -189,7 +189,7 @@ exports.suite = function(runApp, check) {
     var topEdge = run(function(h) {
         h.pushPrompt(['Topo','Solta']);
         h.tap(191,560); h.swipe(186,338,346,218);
-        h.tap(426,550); h.tap(264,218); h.tap(260,178);
+        h.tap(426,550); h.tap(890,285); h.tap(264,218); h.tap(260,178);
         h.tap(540,550); h.swipe(186,218,146,218); h.tap(570,32);
         h.tap(175,178); h.tap(945,288); h.tap(570,32);
     });
@@ -204,8 +204,8 @@ exports.suite = function(runApp, check) {
         h.tap(575,32); h.tap(760,32); h.tap(575,32); h.tap(866,32); h.tap(650,32);
     });
     var enlarged = read(blue,'Maior');
-    check('toque na cota azul em Terreno conserva o retangulo sem duplicar a cota',
-          enlarged.length === 1 && G.same(enlarged[0].p[2],[1425,2000]) && G.stats(enlarged[0]).area === 2850000);
+    check('editar a cota azul cria restricao e substitui a cota automatica',
+          enlarged.length === 2 && enlarged[1].lock === 1425 && G.dimensioned(enlarged)[0][0] && G.same(enlarged[0].p[2],[1425,2000]) && G.stats(enlarged[0]).area === 2850000);
     check('desfaz e refaz planta e cota automatica no DXF',read(blue,'Original')[0].p[2][0] === 1200 &&
           /14.25 m/.test(blue.env.FS.readTextFile(dir+'Maior.dxf')));
     var orange = run(function(h) {
@@ -227,7 +227,7 @@ exports.suite = function(runApp, check) {
     });
     var created = read(creation,'Nova');
     check('valor lateral da cota pendente cria e ajusta em uma unica operacao',
-          created.length === 2 && G.stats(created[0]).length === 500 && created[1].refs &&
+          created.length === 2 && G.stats(created[0]).length === 500 && created[1].refs && created[1].lock === 500 &&
           read(creation,'Volta').length === 1 && creation.log.indexOf('De 0,01 a 10000 m') >= 0);
     var pin = run(function(h) {
         h.pushPrompt(['Travado','Solto','Recuperado']);
@@ -250,7 +250,7 @@ exports.suite = function(runApp, check) {
         h.pushPrompt(['Atual','Antes']);
         h.tap(310,550); h.swipe(106,338,306,338);
         h.tap(426,550); h.swipe(205,338,205,298);
-        h.tap(205,298); type(h,'8+'); h.tap(894,394);
+        h.tap(205,298); type(h,'8+');
         h.tap(640,32); h.tap(900,550); h.tap(640,32); h.tap(900,550);
         h.tap(840,285); type(h,'1+'); h.tap(900,550);
         h.tap(570,32); h.tap(760,32); h.tap(570,32);
@@ -269,7 +269,92 @@ exports.suite = function(runApp, check) {
     check('Unir ajusta a parede comum em um gesto e desligar permite separar',
           together.length === 2 && together[0].p[1][0] === 1500 && together[1].p[0][0] === 1500 &&
           apart.length === 2 && apart[0].p[1][0] !== apart[1].p[0][0]);
-    var resizeDim = require('./resize');
+    var resizeDim = require('./resize'), C = require('./constraints')(G);
+    var relation = run(function(h) {
+        h.pushPrompt(['Iguais','Sem','DeVolta','Reaberto']);
+        h.tap(310,550); h.swipe(106,338,306,338); h.swipe(106,238,206,238);
+        h.tap(735,550); h.tap(890,320); h.tap(205,338); h.tap(155,238); h.tap(900,550);
+        h.tap(570,32);
+        h.tap(735,550); h.tap(890,320); h.tap(900,420); h.tap(180,110); h.tap(900,550);
+        h.tap(570,32); h.tap(760,32); h.tap(570,32);
+        h.tap(390,32); h.tap(470,32); h.tap(240,112); h.tap(570,32);
+    });
+    function project(name) { return JSON.parse(relation.env.FS.readTextFile(dir+name+'.json')); }
+    var eq = project('Iguais');
+    check('Mais > Restricoes iguala as linhas pela primeira medida',
+          eq && eq.rules.length === 1 && eq.rules[0].kind === 'equal' &&
+          G.stats(eq.items[0]).length === 1000 && G.stats(eq.items[1]).length === 1000);
+    check('remover, desfazer e reabrir recuperam a relacao',
+          !project('Sem').rules.length && project('DeVolta').rules.length === 1 &&
+          project('Reaberto').rules.length === 1 && !C.issue(eq.items,eq.rules));
+    var touching = run(function(h) {
+        h.pushPrompt(['Unidas']);
+        h.tap(310,550); h.swipe(106,338,306,338); h.swipe(306,338,306,238);
+        h.tap(735,550); h.tap(890,320); h.tap(888,334);
+        h.tap(306,338); h.tap(306,338); h.tap(900,550); h.tap(570,32);
+    });
+    var joined = JSON.parse(touching.env.FS.readTextFile(dir+'Unidas.json'));
+    check('dois toques em pontas sobrepostas unem linhas distintas', joined && joined.rules[0] &&
+          joined.rules[0].kind === 'co' && joined.rules[0].a[0] !== joined.rules[0].b[0]);
+    var containers = [500,1044,1500].map(function(x,i) {
+        return {kind:'room',p:[[x,100],[x+(i === 1 ? 200 : 244),1319]]};
+    });
+    function bound(list,a,b) {
+        return G.withLock({p:[G.anchor(list,a),G.anchor(list,b)],refs:[a,b],off:226},true);
+    }
+    containers.push(bound(containers,[1,2],[2,3]),bound(containers,[0,2],[1,3]),bound(containers,[2,2],[2,3]));
+    var relations = [{kind:'equal',a:[0,0],b:[1,0]},{kind:'equal',a:[1,0],b:[2,0]}];
+    function widths(list,cm) {
+        return list && list.slice(0,3).every(function(e) {
+            return e.p[1][0]-e.p[0][0] === cm && e.p[0][1] === 100 && e.p[1][1] === 1319;
+        }) && list[3].lock === 300 && list[4].lock === 300 && list[5].lock === cm &&
+            !C.issue(list,relations) && G.valid({version:1,items:list});
+    }
+    var unbound = containers.slice(0,4);
+    unbound[3] = G.withLock(unbound[3],false);
+    var moveGap = resizeDim(G,unbound,3,unbound[3],300,0,true);
+    check('vao isolado protege a largura mesmo sem cota no comodo',
+          moveGap.items[2].p[1][0]-moveGap.items[2].p[0][0] === 244 && moveGap.items[3].lock === 300);
+    var gap = resizeDim(G,containers,3,containers[3],300,0,true);
+    check('alterar o vao desloca o modulo inteiro sem estreitar o vizinho',
+          gap.items && gap.items[2].p[0][0] === 1544 && gap.items[2].p[1][0] === 1788 && containers[3].lock === 256);
+    var corrected = C.solve(gap.items,relations,{prefer:[[0,0],[0,1]]}).items;
+    check('tres containers de 2,44 com dois vaos travados de 3 m',
+          widths(corrected,244) && corrected[2].p[0][0] === 1588);
+    var equalFirst = C.solve(containers,relations,{prefer:[[0,0],[0,1]]}).items;
+    var reverse = resizeDim(G,equalFirst,3,equalFirst[3],300,1,true,true,C,relations);
+    check('igualdade antes do vao e B fixa preservam os tres modulos',
+          widths(reverse.items,244) && G.same(reverse.items[2].p[0],equalFirst[2].p[0]));
+    var wider = resizeDim(G,corrected,5,corrected[5],255,0,true,true,C,relations);
+    check('uma unica largura controla as tres sem perder as folgas',
+          wider.count === 3 && widths(wider.items,255) && corrected[5].lock === 244);
+    var over = corrected.concat([bound(corrected,[0,0],[0,1])]);
+    check('duas larguras incompativeis bloqueiam a alteracao sem modificar a planta',
+          !!resizeDim(G,over,5,over[5],255,0,true,true,C,relations).error && widths(over,244));
+    var axes = [{kind:'line',p:[[0,0],[300,400]]}];
+    axes.push(bound(axes,[0,0],[0,1]));
+    var pinOrigin = {kind:'fix',a:[0,0],p:[0,0]}, horizontal = {kind:'h',a:[0,0],b:[0,1]};
+    var vertical = {kind:'v',a:[0,0],b:[0,1]};
+    var flat = C.solve(axes,[pinOrigin,horizontal]).items;
+    var upright = C.solve(flat,[pinOrigin,vertical]).items;
+    check('horizontal e vertical giram em torno do ponto fixo mantendo o comprimento',
+          G.same(flat[0].p[1],[500,0]) && G.same(upright[0].p[1],[0,500]) && upright[1].lock === 500);
+    var oblique = C.solve([{kind:'line',p:[[0,0],[244,0]]},{kind:'line',p:[[0,0],[500,500]]}],
+          [relations[0]],{prefer:[[0,0],[0,1],[1,0]]}).items;
+    check('igual encurta a diagonal ate a leitura correta em centimetros',
+          oblique && Math.round(G.stats(oblique[1]).length) === 244 &&
+          Math.abs(oblique[1].p[1][0]-oblique[1].p[1][1]) <= 1);
+    check('restricoes contraditorias e referencias invalidas sao recusadas',
+          !!C.solve(flat,[horizontal,vertical]).error && !!C.issue(flat,[{kind:'fix',a:[2,0],p:[0,0]}]) &&
+          !!C.solve(G.follow([{kind:'line',p:[[0,0],[0,0]]},axes[1]]),[horizontal]).error);
+    var pair = [flat[0],{kind:'line',p:[[150,80],[150,220]]}];
+    var coincident = {kind:'co',a:[1,0],b:[0,1]}, on = {kind:'on',a:[1,0],b:[0,0]};
+    var corner = C.solve(pair,[coincident],{prefer:[[0,1]]}).items;
+    var foot = C.solve(pair,[on],{prefer:[[0,0],[0,1]]}).items;
+    check('coincidente une vertices e ponto na linha projeta no segmento',
+          G.same(corner[1].p[0],[500,0]) && G.same(foot[1].p[0],[150,0]));
+    check('remocao protege a origem e reindexa as regras sem alterar o historico',
+          C.remove([on],1) === null && C.remove([relations[1]],0)[0].b[0] === 1 && relations[1].b[0] === 2);
     var base = [{kind:'room',p:[[0,0],[500,400]],name:'Sala'},
                 {kind:'room',p:[[500,50],[900,300]]},
                 {kind:'dim',p:[[0,0],[500,0]],refs:[[0,0],[0,1]],off:-50},

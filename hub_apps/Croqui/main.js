@@ -8,6 +8,7 @@
     }
     var G = require('geometry'), P = require('paper'), T = System.theme();
     var D = require('drafting')(G,P), more = false, freeDim = false, dimRefs = [];
+    var C = require('constraints')(G), rules = [], relations = null, reference = false;
     var X = P.right, Y = P.bottom, label = P.label, meters = P.meters;
     var icon = require('icons'), pan = false, ortho = false, aqua = 0x2EB9;
     var names = {more:'Mais', trim:'Trim', split:'Split', pan: 'Mover', lot: 'Terreno', room: 'Cômodo', line: 'Linha', dim: 'Cota', edit: 'Editar'};
@@ -23,9 +24,12 @@
             {kind: 'dim', p: [[400,400],[1200,400]], off: -200, refs: [[1,0],[1,1]]}
         ];
     }
-    function reset(list, title) {
-        more = freeDim = false; dimRefs = [];
-        items = list; file = title; saved = JSON.stringify(items);
+    function snapshot(list,links) {
+        return JSON.stringify({version:1,items:list || items,rules:links || rules});
+    }
+    function reset(list, title, links) {
+        more = freeDim = reference = false; dimRefs = [];
+        items = list; rules = links || []; file = title; saved = snapshot();
         draft = []; undo = []; redo = []; files = null; selected = items.length ? 0 : -1;
         tool = items.length ? 'edit' : 'lot'; message = ''; drag = null; pan = false;
         P.fit(items, draft);
@@ -40,7 +44,7 @@
         return yes;
     }
     function discard() {
-        return (!draft.length && JSON.stringify(items) === saved) ||
+        return (!draft.length && snapshot() === saved) ||
             confirm('Alterações em aberto', 'Continuar sem salvar o esboço atual?', 'Descartar');
     }
     function save(dxf) {
@@ -55,9 +59,9 @@
         name = name.trim();
         var target = dir + name + (dxf ? '.dxf' : '.json');
         if (FS.exists(target) && !confirm('Substituir arquivo?', name, 'Substituir')) return;
-        var data = dxf ? require('dxf')(items, automatic) : JSON.stringify({version: 1, items: items});
+        var data = dxf ? require('dxf')(items, automatic) : snapshot();
         if (!FS.writeTextFile(target, data)) return warn('Falha ao gravar. Confira o espaço livre.');
-        if (!dxf) { file = name; saved = JSON.stringify(items); }
+        if (!dxf) { file = name; saved = data; }
         warn(dxf ? 'DXF exportado em ' + target : 'Projeto salvo: ' + name);
     }
     function openList(query) {
@@ -71,35 +75,53 @@
     function load(path) {
         var doc;
         try { doc = JSON.parse(FS.readTextFile(path)); } catch (err) { doc = null; }
-        if (!G.valid(doc)) { files = null; return warn('Projeto inválido. Esboço atual mantido.'); }
-        if (discard()) reset(doc.items, path.slice(dir.length, -5));
+        if (!G.valid(doc) || (doc.rules !== undefined && C.issue(doc.items,doc.rules))) {
+            files = null; return warn('Projeto inválido. Esboço atual mantido.');
+        }
+        if (discard()) reset(doc.items, path.slice(dir.length, -5),doc.rules);
     }
-    function commit(next, index) {
+    function commit(next, index, links) {
+        links = links || rules;
         next = G.follow(next);
-        var issue = G.lockIssue(next);
+        var issue = G.lockIssue(next) || C.issue(next,links);
         if (issue) return warn(issue);
         if (!G.valid({version: 1, items: next})) return warn('Limite de 80 objetos ou 256 pontos.');
-        var previous = JSON.stringify(items);
-        if (JSON.stringify(next) === previous) return;
+        var previous = snapshot();
+        if (snapshot(next,links) === previous) return;
         undo.push({data:previous, index:selected});
         if (undo.length > 24) undo.shift();
-        items = next; selected = index; redo = []; draft = [];
+        items = next; rules = links; selected = index; redo = []; draft = [];
         UI.invalidate();
         return true;
+    }
+    function reconcile(list,i,hit) {
+        var next = G.follow(list);
+        if (rules.length && C.issue(next,rules)) {
+            var prefer = hit ? [[i,hit.j]] : [];
+            if (next[i] && next[i].kind !== 'dim')
+                G.points(next[i]).forEach(function(p,j) { prefer.push([i,j]); });
+            return C.solve(next,rules,{prefer:prefer});
+        }
+        return {items:next,error:G.lockIssue(next)};
     }
     function change(e, i) {
         var reason = G.error(e);
         if (reason) return warn(reason);
+        if (i === items.length && e.refs && e.refs[0] && e.refs[1] && !reference)
+            e = G.withLock(e,true);
         var next = items.slice();
         next[i] = e;
-        commit(next, i);
+        var result = reconcile(next,i);
+        if (result.error) return warn(result.error);
+        commit(result.items, i);
     }
     function history(from, to) {
         if (draft.length) { if (from === undo) draft.pop(); return; }
         if (!from.length) return;
-        to.push({data:JSON.stringify(items), index:selected});
+        to.push({data:snapshot(), index:selected});
         var state = from.pop();
-        items = JSON.parse(state.data); selected = state.index;
+        var doc = JSON.parse(state.data);
+        items = doc.items; rules = doc.rules; selected = state.index;
     }
     function nearest(x, y, skip) {
         var hit = null, best = 17;
@@ -201,6 +223,7 @@
         var list = items, index = hit.index, dim = items[index], source = index;
         if (index === -1) {
             dim = pendingDim();
+            if (!reference && dim.refs && dim.refs[0] && dim.refs[1]) dim = G.withLock(dim,true);
             list = items.concat([dim]);
             source = index = items.length;
         } else if (hit.side !== undefined) {
@@ -219,12 +242,12 @@
                 tool = 'edit';
                 pan = false;
                 P.fit(items,draft);
-                message = plan.dim.lock ? 'Medida travada. Toque no cadeado para editar.' :
+                message = plan.dim.lock ? 'Medida travada. Toque no valor roxo para editar.' :
                     dim.lock ? 'Medida destravada. A cota continua vinculada.' : 'Medida aplicada. Desfazer restaura todo o desenho.';
             }
         },{
             review:hit.review,
-            plan:function(cm,fixed,join,lock) { return resize(G,list,index,dim,cm,fixed,join,lock); },
+            plan:function(cm,fixed,join,lock) { return resize(G,list,index,dim,cm,fixed,join,lock,C,rules); },
             draw:function(plan,fixed,before) {
                 var result = plan.items || list;
                 P.preview(before ? list : result,source,[],steps[stepIndex],automatic,
@@ -240,10 +263,9 @@
             obj = dimension(obj.p,refs || [],obj.off,tool === 'edit' && items[selected].lock);
         }
         if (obj) list[index] = obj;
-        list = G.follow(list);
-        var issue = G.lockIssue(list);
-        P.preview(issue ? items : list, obj ? index : -1, tool === 'dim' ? [] : draft, steps[stepIndex], automatic);
-        return issue;
+        var result = reconcile(list,index);
+        P.preview(result.error ? items : result.items, obj ? index : -1, tool === 'dim' ? [] : draft, steps[stepIndex], automatic);
+        return result.error;
     }
     function finishMeasure(obj, error) {
         pad = null;
@@ -373,6 +395,7 @@
                 if (joinRooms && items[selected].kind === 'room') {
                     if (!d.moveWalls) d.moveWalls = require('resize').roomDrag(G,items,d.hit);
                     d.rooms = d.moveWalls(d.point);
+                    if (rules.length && d.rooms.items) d.rooms = reconcile(d.rooms.items,selected,d.hit);
                     d.x = x; d.y = y;
                     return UI.invalidate();
                 }
@@ -394,6 +417,11 @@
                     d.preview = dimension(e.p, e.refs || [], e.off + Math.round(delta / step) * step,e.lock);
                 } else d.preview = G.translate(e, Math.round((b[0] - a[0]) / step) * step,
                                                Math.round((b[1] - a[1]) / step) * step);
+            }
+            if (rules.length && d.preview.kind !== 'dim') {
+                var changed = items.slice();
+                changed[selected] = d.preview;
+                d.rooms = reconcile(changed,selected,d.hit);
             }
         } else {
             var base = draft[draft.length - 1] || (d.active && d.start);
@@ -424,6 +452,7 @@
         if (!d.active && d.caption) return editLength(d.caption);
         if (cutting()) {
             if (d.cut.error) return warn(d.cut.error);
+            if (C.uses(rules,d.cut.i)) return warn('Remova as restrições desse objeto antes do corte.');
             var next = D.apply(items,d.cut);
             var reason = G.error(next[d.cut.i]);
             if (reason) return warn(reason);
@@ -452,7 +481,7 @@
         if (tool === 'trim') return 'Toque no trecho a remover. Segure para conferir o corte em vermelho.';
         if (tool === 'split') return 'Toque numa linha ou no lado de um terreno para dividir. Arraste para ajustar.';
         if (tool === 'edit' && items[selected] && items[selected].lock)
-            return 'Medida travada. Toque no cadeado para mudar o valor ou destravar.';
+            return 'Medida travada. Toque no valor roxo para editar ou destravar.';
         if (tool === 'edit' && items[selected] && items[selected].kind === 'dim')
             return items[selected].refs ? 'Toque no valor para ajustar a planta. Arraste a cota para afastar.' :
                 'Cota livre. Toque no valor para alterar só a cota ou vincule as pontas.';
@@ -573,7 +602,7 @@
         label('Croqui', 64, 21, T.text, 4, 2);
         System.drawFastVLine(164, 17, 30, T.stroke);
         label((file || 'Sem título').slice(0, 10) +
-              (draft.length || JSON.stringify(items) !== saved ? ' *' : ''), 64, 47, T.textDim);
+              (draft.length || snapshot() !== saved ? ' *' : ''), 64, 47, T.textDim);
         System.fillCircle(18, Y + 16, 4, message ? T.warn : aqua);
         label(hint(), 32, Y + 16, message ? T.warn : T.text);
     }
@@ -624,11 +653,19 @@
             if (button('Excluir', x + 112, 321, 108, 48, false, !e)) {
                 if (e.lock) return warn('Destrave a medida antes de excluir a cota.');
                 var next = items.slice();
-                next[selected] = null; commit(next, -1);
+                var links = C.remove(rules,selected);
+                if (!links) return warn('Remova as restrições do objeto em Mais > Restrições.');
+                next[selected] = null; commit(next, -1,links);
             }
         } else {
             if (tool === 'dim') {
-                if (!draft.length && button(freeDim ? 'Modo livre' : 'Vincular cotas', x, 265, 220, 48, !freeDim)) freeDim = !freeDim;
+                if (!draft.length && button(freeDim ? 'Livre' : reference ? 'Referência' : 'Restrição',x,265,220,48,!reference && !freeDim)) {
+                    if (freeDim) freeDim = false;
+                    else if (reference) { freeDim = true; reference = false; }
+                    else reference = true;
+                    warn(freeDim ? 'Cota livre, sem vínculos.' : reference ? 'Referência acompanha o desenho. Toque de novo para usar Livre.' :
+                        'Com dois vínculos, a medida controla o desenho.');
+                }
                 if (draft.length === 2 && button('Aceitar', x, 321, 104, 48)) return change(pendingDim(),items.length);
                 if (draft.length === 2 && button('Afastamento', x, 265, 220, 48, true)) return measure();
             } else if (button(tool === 'lot' ? 'Lado e ângulo' : 'Medidas', x, 265, 220, 48, true)) return measure();
@@ -643,7 +680,7 @@
     }
     function finishDesign(plan) {
         designer = null;
-        if (plan && commit(plan.items, plan.index)) {
+        if (plan && commit(plan.items, plan.index,plan.rules)) {
             pan = false; tool = 'edit';
             P.fit(items, draft);
             message = 'Alterações aplicadas. Use Desfazer para voltar à planta anterior.';
@@ -656,7 +693,7 @@
         pan = false;
         if (mode === tool) return;
         if (draft.length && !confirm('Traço em andamento', 'Cancelar os pontos do traço atual?', 'Cancelar traço')) return;
-        tool = mode; draft = []; dimRefs = []; freeDim = false;
+        tool = mode; draft = []; dimRefs = []; freeDim = reference = false;
         if (mode !== 'edit') selected = -1;
     }
     function lockList() {
@@ -694,12 +731,24 @@
         if (full) {
             icon('more', x + 14, 95, aqua);
             label('Mais', x + 42, 95, T.text, 4, 2);
-            label('Apare até o cruzamento.', x, 211, T.textDim);
-            label('Divida uma linha ou um', x, 323, T.textDim);
-            label('lado de terreno.', x, 343, T.textDim);
         }
-        if (pict('trim','Trim',x,133,220,60,tool === 'trim')) return choose('trim');
-        if (pict('split','Split',x,245,220,60,tool === 'split')) return choose('split');
+        if (pict('trim','Trim',x,133,220,64,tool === 'trim')) return choose('trim');
+        if (pict('split','Split',x,211,220,66,tool === 'split')) return choose('split');
+        if (pict('equal','Restrições',x,291,220,66,true)) {
+            more = false;
+            if (draft.length) return warn('Conclua ou cancele o traço primeiro.');
+            relations = require('relations')(G,C,P,D,items,rules,steps[stepIndex],automatic,button,pict,
+                function(plan,links,index) {
+                    relations = null;
+                    if (plan && commit(plan,index,links)) {
+                        tool = 'edit'; pan = false; P.fit(items,[]);
+                        message = 'Restrições atualizadas. Desfazer recupera o estado anterior.';
+                    }
+                    UI.invalidate();
+                });
+            UI.invalidate();
+            return;
+        }
         if (pict('dim','Cota',x,372,220,60,tool === 'dim')) return choose('dim');
         if (pict('lock','Travas',x,444,220,60)) {
             more = false;
@@ -729,7 +778,7 @@
             if (draft.length) return warn('Conclua ou cancele o traço antes de usar a IA.');
             if (typeof AI === 'undefined' || typeof Net === 'undefined' || typeof Net.hasToken !== 'function')
                 return warn('IA requer rede e chaveiro do CelerOS (API 66). Voz requer STT (API 67).');
-            designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign, talk);
+            designer = require('designer')(items, selected, steps[stepIndex], G, P, button, pict, finishDesign, talk,C,rules);
             UI.invalidate();
             return;
         }
@@ -771,6 +820,7 @@
         else if (pad) pad(full, previewMeasure);
         else if (files) picker(full);
         else if (locks) lockList();
+        else if (relations) relations(full,touch);
         else {
             input(touch);
             if (full) paint();

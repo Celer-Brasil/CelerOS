@@ -196,5 +196,5 @@ module.exports = {
     same: same, distance: distance, polar: polar, cross: cross, segmentDistance: segmentDistance,
     points: points, edges: edges, stats: stats, offset: offset, error: error, valid: valid,
     dimensioned: dimensioned, follow: follow, anchor: anchor, lerp: lerp, fraction: fraction,
-    contains: contains, translate: translate
+    contains: contains, intersects: intersects, translate: translate
 };

@@ -406,6 +406,48 @@ exports.suite = function(runApp, check) {
     var detachedPlan = resizeDim(G,[base[0],free],1,free,800,0,true);
     check('cota livre nao cria vinculo por coincidencia',
           detachedPlan.items[0] === base[0] && G.stats(detachedPlan.dim).length === 800);
+    function chooseOffset(h) {
+        h.tap(735,550); h.tap(890,105);
+    }
+    var parallel = run(function(h) {
+        h.pushPrompt(['Paralela','Original','Refeita','Paralela']);
+        h.tap(310,550); h.swipe(106,338,506,338);
+        chooseOffset(h); h.tap(300,338); type(h,'1,25+');
+        h.tap(900,210); h.tap(901,550); h.tap(570,32);
+        h.tap(760,32); h.tap(570,32); h.tap(871,32); h.tap(570,32); h.tap(656,32);
+    });
+    var pair = read(parallel,'Paralela');
+    check('Offset por teclado com virgula e inversao preserva a linha original',
+          pair.length === 2 && G.same(pair[0].p[0],[100,500]) &&
+          G.same(pair[1].p[0],[100,375]) && G.same(pair[1].p[1],[2100,375]));
+    check('paralela independente no historico e na camada LINHAS do DXF',
+          read(parallel,'Original').length === 1 && JSON.stringify(read(parallel,'Refeita')) === JSON.stringify(pair) &&
+          parallel.env.FS.readTextFile(dir+'Paralela.dxf').indexOf('LINHAS\r\n10\r\n1.00000\r\n20\r\n3.75000') >= 0);
+    var boundary = run(function(h) {
+        h.pushPrompt(['Recuo','Antes','Depois']);
+        h.tap(186,550); h.swipe(106,338,506,138);
+        chooseOffset(h); h.swipe(300,338,300,308); h.tap(895,332);
+        h.tap(900,550); h.tap(570,32);
+        h.tap(760,32); h.tap(570,32); h.tap(871,32); h.tap(570,32);
+    });
+    var inset = read(boundary,'Recuo');
+    check('arrasto de 1,50 m para dentro cria contorno fechado sem duplicar o comodo',
+          inset.length === 5 && inset[0].kind === 'room' && G.same(inset[1].p[0],[250,650]) &&
+          G.same(inset[3].p[0],[1950,1350]) && inset.slice(1).every(function(e,i) {
+              return e.kind === 'line' && G.same(e.p[1],inset[1+(i+1)%4].p[0]);
+          }));
+    check('contorno inteiro em uma operacao de desfazer e refazer',
+          read(boundary,'Antes').length === 1 && JSON.stringify(read(boundary,'Depois')) === JSON.stringify(inset));
+    var refused = run(function(h) {
+        h.pushPrompt(['Mantido']);
+        h.tap(186,550); h.swipe(106,338,506,138);
+        chooseOffset(h); h.tap(300,338); type(h,'0+6+'); h.tap(890,332);
+        h.tap(900,550); h.tap(890,480); h.tap(570,32);
+    });
+    check('bloqueia zero e recuo que inverte as paredes, cancelar preserva o projeto',
+          refused.log.indexOf('De 0,01 a 10000 m') >= 0 &&
+          refused.log.some(function(s) { return s.indexOf('O contorno não cabe') === 0; }) &&
+          read(refused,'Mantido').length === 1);
     var trim = run(function(h) {
         h.pushPrompt(['Corte','Inteira','Duas']);
         h.tap(310,550); h.swipe(106,338,506,338);
@@ -426,6 +468,29 @@ exports.suite = function(runApp, check) {
     var fence = {kind:'room',p:[[300,-50],[500,50]]};
     var scene = [source,follower,fence];
     var fixedLine = [source,G.withLock(follower,true),fence];
+    var offset = require('./offset'), side = D.pick(fixedLine,100,0,'edge');
+    var extra = offset(G,fixedLine,side,125,false);
+    check('Offset preserva a trava e nao copia cotas', extra.items.length === 4 &&
+          extra.items[1] === fixedLine[1] && !G.lockIssue(extra.items) && !extra.items[3].refs);
+    var inclined = D.pick([slant],100,100,'edge');
+    check('diagonais mantem inclinacao, comprimento e distancia perpendicular ao cm',
+          [-120,-2,1,2,75].every(function(d) {
+              var e = offset(G,[slant],inclined,d,false).items[1];
+              return G.stats(e).length === G.stats(slant).length &&
+                  e.p[1][0]-e.p[0][0] === 200 && e.p[1][1]-e.p[0][1] === 200 &&
+                  Math.round(G.cross(inclined.a,inclined.b,e.p[0])/G.stats(slant).length) === d;
+          }));
+    var concave = {kind:'lot',p:[[0,0],[0,600],[300,600],[300,300],[600,300],[600,0]]};
+    var inner = offset(G,[concave],{i:0},-50,true);
+    var outer = offset(G,[concave],{i:0},50,true);
+    check('reentrancia em terreno horario com afastamento interno e externo',
+          G.same(inner.items[4].p[0],[250,250]) && G.same(outer.items[4].p[0],[350,350]) &&
+          offset(G,[concave],{i:0},-160,true).error);
+    var fullPlan = [];
+    while (fullPlan.length < 78) fullPlan.push(fence);
+    check('limite antes de incluir qualquer lado e coordenadas fora da folha',
+          offset(G,fullPlan,{i:0},5,true).error && offset(G,[slant],inclined,0,false).error &&
+          offset(G,[source],{i:0,a:[0,20],b:[400,20]},1000000,false).error);
     var fixedSplit = D.apply(fixedLine,D.plan(fixedLine,303,2,'split',50));
     var fixedTrim = D.apply(fixedLine,D.plan(fixedLine,100,1,'trim',50));
     check('Split conserva extremos travados e Trim conflitante e recusado',

@@ -206,7 +206,7 @@
             draft.push(p);
         } else change({kind: tool, p: [a, p]}, items.length);
     }
-    var pad = null, designer = null, locks = null, joinRooms = true;
+    var pad = null, designer = null, locks = null, offset = null, joinRooms = true;
     function rectangular(e) {
         return e.kind === 'lot' && e.p.length === 4 && e.p.every(function(a, i) {
             var b = e.p[(i + 1) % 4];
@@ -728,13 +728,26 @@
         if (button('Voltar',x,526,220,60)) locks = null;
     }
     function morePanel(x) {
-        if (full) {
-            icon('more', x + 14, 95, aqua);
-            label('Mais', x + 42, 95, T.text, 4, 2);
+        if (pict('offset','Offset',x,76,220,60)) {
+            more = false;
+            if (draft.length) return warn('Conclua ou cancele o traço primeiro.');
+            if (!items.some(function(e) { return e.kind !== 'dim'; }))
+                return warn('Desenhe uma linha, terreno ou cômodo primeiro.');
+            offset = require('offset').editor(G,P,D,items,steps[stepIndex],automatic,button,function(plan,error) {
+                offset = null;
+                if (error) return warn(error);
+                if (plan && commit(plan.items,items.length)) {
+                    tool = 'edit'; pan = false; P.fit(items,[]);
+                    message = plan.count === 1 ? 'Paralela criada.' : 'Contorno criado. Desfazer remove todas as linhas.';
+                }
+                UI.invalidate();
+            });
+            UI.invalidate();
+            return;
         }
-        if (pict('trim','Trim',x,133,220,64,tool === 'trim')) return choose('trim');
-        if (pict('split','Split',x,211,220,66,tool === 'split')) return choose('split');
-        if (pict('equal','Restrições',x,291,220,66,true)) {
+        if (pict('trim','Trim',x,149,220,60,tool === 'trim')) return choose('trim');
+        if (pict('split','Split',x,222,220,60,tool === 'split')) return choose('split');
+        if (pict('equal','Restrições',x,295,220,60,true)) {
             more = false;
             if (draft.length) return warn('Conclua ou cancele o traço primeiro.');
             relations = require('relations')(G,C,P,D,items,rules,steps[stepIndex],automatic,button,pict,
@@ -821,6 +834,7 @@
         else if (files) picker(full);
         else if (locks) lockList();
         else if (relations) relations(full,touch);
+        else if (offset) offset(full,touch);
         else {
             input(touch);
             if (full) paint();

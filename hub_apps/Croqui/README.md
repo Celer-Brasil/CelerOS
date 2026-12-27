@@ -27,6 +27,16 @@ O Croqui só aceita operações de desenho válidas. Confira também se a distri
 5. Para cotar um recuo, escolha **Cota**. Toque no canto do cômodo e depois no lado do terreno para medir a perpendicular. Toque onde a linha de cota deve ficar ou use **Afastamento** para digitar a distância em metros. **Inverter lado** troca o sinal e mantém as pontas fixas.
 6. Toque em **Salvar** e dê um nome ao projeto. Salve antes de fechar pelo sistema. O app não salva automaticamente.
 
+## Paralelas e recuos com Offset
+
+1. Na planta de exemplo, abra **Mais > Offset** e toque na borda superior do terreno. Digite **1,50** e confirme. Também pode arrastar a borda na direção desejada para usar o passo da grade.
+2. A prévia destaca a origem em azul e a nova linha em verde. Toque na distância para corrigi-la ou em **Inverter lado** para trocar a direção. Em terrenos e cômodos, um toque simples começa pelo lado de dentro.
+3. Para um recuo ao redor de todo o terreno, ative **Contorno inteiro**. Confira os cantos na prévia. **Trocar origem** permite escolher outra borda. **Aplicar** cria as linhas e **Desfazer** remove o conjunto em uma etapa.
+
+Um lado isolado mantém o comprimento original. O contorno prolonga ou encurta as linhas até os novos cantos. Cada trecho é uma linha independente, editável com **Trim** e **Split**, e sai na camada LINHAS do DXF. O afastamento não cria uma restrição permanente. As áreas, cotas e regras da origem são preservadas.
+
+As coordenadas são arredondadas ao centímetro. Se o recuo fizer lados desaparecerem, inverterem ou se cruzarem, reduza a distância ou aplique o afastamento a um lado por vez. Confira na prévia se as novas linhas interferem com outros objetos do projeto.
+
 ## Mais, Trim e Split
 
 Abra **Mais** no canto direito da barra de desenho. Mantenha o dedo sobre o traço para ver a prévia, deslize para ajustar e solte para executar. Solte fora da folha para cancelar. Cada corte pode ser desfeito em uma etapa.

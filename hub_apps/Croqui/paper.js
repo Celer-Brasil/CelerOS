@@ -237,6 +237,12 @@ function render(items, selected, draft, step, automatic, mode, drag, pending) {
     label(String(unit / 100).replace('.', ',') + ' m', 16, bottom - 37, ink);
     System.clearClip();
 }
+function framed(items,draw) {
+    var x = ox, y = oy, z = scale;
+    fit(items,[]);
+    draw();
+    ox = x; oy = y; scale = z;
+}
 function preview(list, index, draft, step, automatic, dim, fixed, compare) {
     var x = ox, y = oy, z = scale;
     if (index >= 0) fit(compare ? list.concat(compare) : list, draft);
@@ -256,7 +262,7 @@ function preview(list, index, draft, step, automatic, dim, fixed, compare) {
     ox = x; oy = y; scale = z;
 }
 module.exports = {
-    preview: preview, dimensionAt:dimensionAt, line:line,
+    framed: framed, preview: preview, dimensionAt:dimensionAt, line:line,
     inside: inside, screen: screen, world: world, pan: pan, zoom: zoom, fit: fit,
     render: render, meters: meters, area: area, label: label, right: right, bottom: bottom
 };

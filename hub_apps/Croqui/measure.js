@@ -3,9 +3,10 @@
 module.exports = function(kind, original, start, G, P, button, close, drive) {
     var T = System.theme(), aqua = 0x2EB9, label = P.label;
     var box = kind === 'room' || kind === 'lot', dim = kind === 'dim';
-    var fields = dim ? ['Afastamento'] : box ? ['Largura', 'Profundidade'] : ['Comprimento', 'Ângulo'];
-    var title = {lot:'Terreno retangular', room:'Cômodo', line:'Linha', dim:'Cota'}[kind];
-    var v = dim ? [format(original.off / 100)] : ['', box ? '' : '0'];
+    var offset = kind === 'offset';
+    var fields = dim || offset ? ['Afastamento'] : box ? ['Largura', 'Profundidade'] : ['Comprimento', 'Ângulo'];
+    var title = {lot:'Terreno retangular', room:'Cômodo', line:'Linha', dim:'Cota', offset:'Offset'}[kind];
+    var v = dim || offset ? [format(original.off / 100)] : ['', box ? '' : '0'];
     var active = -1, opened = false, fresh, feedback = '', top, prior;
     function format(n) { return n.toFixed(2).replace('.', ','); }
     var fixed = 0, join = true, plan, current;
@@ -20,7 +21,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         canLock = !!(refs[0] && refs[1]);
         locked = !!original.lock;
         if (refs[0] && (!refs[1] || refs[1][2] === 'perp')) fixed = 1;
-    } else if (original && !dim) {
+    } else if (original && !dim && !offset) {
         var a = original.p[0], b = original.p[kind === 'lot' ? 2 : 1];
         if (box) {
             start = [Math.min(a[0], b[0]), Math.min(a[1], b[1])];
@@ -79,6 +80,9 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         if (!valid(active)) {
             focus(active, v[active]);
             feedback = angle(active) ? 'Use de -360 a 360°' : dim ? 'Use de -10000 a 10000 m' : 'De 0,01 a 10000 m';
+        } else if (offset) {
+            stop();
+            close(Math.round(Number(v[0].replace(',', '.')) * 100));
         } else if (active === 0 && fields.length > 1) focus(1);
         else preview();
     }
@@ -101,6 +105,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
     }
     function summary(obj) {
         if (feedback) return feedback;
+        if (offset) return 'Escolha o lado na prévia';
         if (drive) return 'Atual   ' + P.meters(current);
         if (!obj) return angle(active) ? 'Ângulo de -360 a 360°' : dim ? 'Use +/- para trocar o lado' : 'De 0,01 a 10000 m';
         if (box) return 'Área  ' + P.area(G.stats(obj).area);
@@ -139,7 +144,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
                 edge(x+i*dx, y-dy, x+i*dx, y+dy, active ? aqua : c);
             }
             dot(x-dx, y+dy);
-        } else if (dim) {
+        } else if (dim || offset) {
             var delta = w > 0 ? -45 : w < 0 ? 45 : 0;
             edge(x-74, y+delta, x+74, y+delta, aqua);
             edge(x-74, y-delta, x+74, y-delta, c);
@@ -164,7 +169,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         var signed = dim || angle(i);
         if (full && y > 4) {
             label(title, 20, 30, T.text, 4, 2);
-            label(summary(drive ? null : candidate()), 1004, 30, feedback ? T.warn : aqua, 6, 2);
+            label(summary(drive || offset ? null : candidate()), 1004, 30, feedback ? T.warn : aqua, 6, 2);
         }
         if (button(field(0), 16, y, fields.length === 1 ? 640 : 316, h, i === 0)) return focus(0);
         if (fields.length > 1 && button(field(1), 340, y, 316, h, i === 1)) return focus(1);
@@ -204,7 +209,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         var ev = System.keypadPoll();
         if (ev && ev.type === 'cancel') {
             opened = false;
-            if (drive) return close(null);
+            if (drive || offset) return close(null);
             v[active] = prior;
             return preview();
         }

@@ -1311,7 +1311,7 @@ scenario('CelerNet: no sumido sai no teto 4xTTL mesmo sob fila cheia', function(
 
 // ---------------------------------------------------------------------------
 // Detona!: a copia plana do jogo (hub_apps/Detona) saiu daqui quando o jogo
-// virou projeto do Studio (studio_games/Detona, fonte unica). O DUELO 1x1 por
+// virou projeto do Studio (open_apps/studio_games/Detona, fonte unica). O DUELO 1x1 por
 // CelerNet EXISTE no Detona do Studio desde o 1.2.0 (protocolo dhl/di/da/ds/
 // dp/db/dm); o cenario da copia antiga segue no git (commit 7918405).
 

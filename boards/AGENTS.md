@@ -90,7 +90,7 @@ Watch-only: `CELEROS_PHONE_LINK` + `BT_NIMBLE_NVS_PERSIST` (bond), `CELEROS_USB_
 1. `main/Boards/<b>/`: `Board.cpp` (BoardProfile), `BoardDisplay.h` (LovyanGFX panel + touch; a headless board just includes `../HeadlessDisplay.h`), `BoardTraits.h` — all board `#ifdef`s stay here, nowhere else.
 2. `elseif(CELEROS_BOARD STREQUAL "<b>")` in `main/CMakeLists.txt`.
 3. `boards/<b>/sdkconfig.defaults` (+ partition CSV if a new size), carrying the stamp `CONFIG_CELEROS_SDKCONFIG_BOARD="<b>"` — `main/CMakeLists.txt` refuses a build whose sdkconfig stamp differs from `CELEROS_BOARD`.
-4. `updates/<channel>/update.json` OTA channel and, if needed, a case in `tools/flash_data.sh` (port default + partition CSV).
+4. Matching `ota_channel` in `boards/boards.json` and `.otaChannel` in `Board.cpp` and, if needed, a case in `tools/flash_data.sh` (port default + partition CSV).
 5. Matrix entry in `.github/workflows/build.yml` (`firmware` job) — lint coverage is automatic via the `boards/*/data/apps` glob.
 6. Fill `BoardProfile` runtime hooks (`readBatteryPct`, `imuAccel`, `screenSleep`, `watchGestures`, ...) instead of adding ifdefs elsewhere.
 

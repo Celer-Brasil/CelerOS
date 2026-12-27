@@ -602,7 +602,7 @@ let built = null;
     console.log('Studio jogos nativos:');
     const games = ['Detona', 'Arrasa', 'Lenda de Celer', 'Supernova'];
     for (const name of games) {
-        const dir = path.join(ROOT, 'studio_games', name);
+        const dir = path.join(ROOT, 'open_apps/studio_games', name);
         let built = null;
         try { built = buildProject(dir, {}); }
         catch (e) { check(name + ': build', false, e.message); continue; }
@@ -635,7 +635,7 @@ let built = null;
 
     // Lenda: HUD memoizado fora da camada suja + pausa pelo botao do HUD.
     // Sem o memo, hearts() rodava todo quadro (~60x na janela abaixo).
-    const lendaDir = path.join(ROOT, 'studio_games', 'Lenda de Celer');
+    const lendaDir = path.join(ROOT, 'open_apps/studio_games', 'Lenda de Celer');
     const lenda = buildProject(lendaDir, {});
     let hearts = 0, wrapped = false, pausedOk = false, resumedOk = false, stage = 0;
     runAppFolder(lenda.dir, {
@@ -676,7 +676,7 @@ let built = null;
 
     // Detona: HUD memoizado e joystick de arraste. Antes, 10 textos/quadro
     // eram so o HUD e o d-pad de 20 px so reagia a tap.
-    const detonaDir = path.join(ROOT, 'studio_games', 'Detona');
+    const detonaDir = path.join(ROOT, 'open_apps/studio_games', 'Detona');
     const detona = buildProject(detonaDir, {});
     let texts = 0, dWrapped = false, dStage = 0, dGoMs = 0, gx0 = 1, gx1 = 1;
     runAppFolder(detona.dir, {
@@ -959,7 +959,7 @@ let built = null;
         gst.res === 'venci' && gst.placar === '1/1', JSON.stringify(gst));
 
     // Lenda 2.2: 3 slots de save com estatisticas (o 0.x tinha um save so).
-    const lendaSave = path.join(ROOT, 'studio_games', 'Lenda de Celer');
+    const lendaSave = path.join(ROOT, 'open_apps/studio_games', 'Lenda de Celer');
     const lendaB = buildProject(lendaSave, {});
     let lStage = 0;
     const slots = {};
@@ -1272,7 +1272,7 @@ let built = null;
             JSON.stringify(errs.map((e) => e.code)));
 
         // ---- exemplos que ficam no repo ----
-        const painelDir = path.join(ROOT, 'studio_apps', 'Painel');
+        const painelDir = path.join(ROOT, 'open_apps/studio_apps', 'Painel');
         const painel = buildProject(painelDir, {});
         const painelApp = JSON.parse(fs.readFileSync(path.join(painel.dir, 'app.json'), 'utf8'));
         check('exemplo Painel: build sem deps', painelApp.type === 'App' && !painelApp.deps,
@@ -1294,7 +1294,7 @@ let built = null;
         check('exemplo Painel: build+run e navega para Sobre', !pr.err && pf.length === 2 && diff,
             String(pr.err || 'sem diferenca'));
 
-        const assDir = path.join(ROOT, 'studio_apps', 'Assistente');
+        const assDir = path.join(ROOT, 'open_apps/studio_apps', 'Assistente');
         const ass = buildProject(assDir, {});
         const WAV = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
         let aStage = 0;

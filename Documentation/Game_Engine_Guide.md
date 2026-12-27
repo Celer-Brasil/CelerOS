@@ -952,7 +952,7 @@ more than the rest of the loop body.
 `System.drawSprite` (also API 33) draws a sprite rotated and scaled around
 its centre — the natural pair for rotating bodies; with `smooth` it also
 resizes art once at load time to the board's screen. Full example:
-`studio_games/Arrasa` (slingshot vs. goblin fortresses).
+`open_apps/studio_games/Arrasa` (slingshot vs. goblin fortresses).
 
 ### Static overlap: `P.hit`
 
@@ -993,7 +993,7 @@ The frame is **persistent** and the firmware pushes to the glass only the boxes 
 - **Action on a plain background:** `E.dirty.enable(bgColor)` in `enter`. Every engine draw (`E.gfx.*`, `E.spr.blit`, `E.fx`, text) records its screen box; next frame the engine repaints just those boxes with the background before calling your `draw`. No `fillScreen`. Direct `System.*` draws register with `E.dirty.add(x, y, w, h)`. `E.fx.stars` erases its own old pixels and only touches stars that moved (a star covered by something drawn over it heals on its next stride tick).
 - **HUD:** `E.dirty.clip(x, y, w, h)` keeps erase and world drawing inside the arena; call `E.dirty.unclip()` and redraw the HUD only when its values change (keep a key string).
 - **Tile worlds:** `E.tilemap({ cols, rows, cell, ox, oy, paint(c, r, x, y, w, h) })` keeps the scenery in the frame; `E.dirty.enable(function (x, y, w, h) { map.markRect(x, y, w, h); })` marks the cells under whatever moved, `map.mark(c, r)` the ones that changed (block broken), and `map.flush()` at the top of `draw` repaints only those. What `paint` draws is background — it never enters the dirty layer.
-- **Still things stay out of the layer:** a body that did not move (asleep in the physics, same pose as last frame) is drawn only when `E.dirty.touches(box)` says the eraser hit it, and records nothing — a sleeping castle costs no erase, no redraw and no push. When it starts moving again its old picture has no box to be erased by, so call `E.dirty.erase(x, y, w, h)` (1.2.4) on its last box at the **top** of `draw`: it repaints the background now and records the box, so whatever is drawn after sees the touch and redraws itself. `studio_games/Arrasa` does this for the castle, the slingshot and the level banner.
+- **Still things stay out of the layer:** a body that did not move (asleep in the physics, same pose as last frame) is drawn only when `E.dirty.touches(box)` says the eraser hit it, and records nothing — a sleeping castle costs no erase, no redraw and no push. When it starts moving again its old picture has no box to be erased by, so call `E.dirty.erase(x, y, w, h)` (1.2.4) on its last box at the **top** of `draw`: it repaints the background now and records the box, so whatever is drawn after sees the touch and redraws itself. `open_apps/studio_games/Arrasa` does this for the castle, the slingshot and the level banner.
 - **Sprite background:** with a full-screen background sprite, the painter is `System.blitSprite(bg, x, y, w, h)` (API 34, S3 boards: one call instead of `setClip` + `useSprite` + `pushSprite` + `useSprite(0)` + `clearClip` per box); feature-detect and keep the 5-call path for older firmware.
 - `E.dirty.full()` repaints the whole background next frame (scene change, fullscreen flash do it for you); the layer turns itself off on every scene switch.
 

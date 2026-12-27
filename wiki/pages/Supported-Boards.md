@@ -38,7 +38,7 @@ profile.
 2. An `elseif` in [main/CMakeLists.txt](main/CMakeLists.txt) adding the
    board directory to the private include path.
 3. `boards/<board>/sdkconfig.defaults`.
-4. An `updates/<channel>/update.json` OTA channel.
+4. Match `.otaChannel` in each firmware profile to `ota_channel` in `boards/boards.json`. The hub serves the manifest.
 
 ## Per-board notes
 

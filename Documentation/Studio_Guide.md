@@ -221,7 +221,7 @@ the prefab entity `fid`:
 
 Nesting is flattened recursively at build time (limit 4 levels).
 
-## Native remounts (`studio_games/`)
+## Native remounts (`open_apps/studio_games/`)
 
 The four biggest games are **native Studio projects and the single source**:
 their screens are scenes, their rooms/levels are tilemaps and their
@@ -232,10 +232,10 @@ places.
 
 | Project | Version | Scenes | Extras | JS | Assets |
 |---------|---------|--------|--------|----|--------|
-| `studio_games/Detona` | 1.2.5 | 10 | 9 | 68.3 KB | 131.6 KB |
-| `studio_games/Arrasa` | 2.1.4 | 13 | 14 | 81.5 KB | 66.8 KB |
-| `studio_games/Lenda de Celer` | 2.2.5 | 23 | 12 | 115.3 KB | 245.7 KB |
-| `studio_games/Supernova` | 3.1.3 | 5 | 8 | 32.8 KB | 192.7 KB |
+| `open_apps/studio_games/Detona` | 1.2.5 | 10 | 9 | 68.3 KB | 131.6 KB |
+| `open_apps/studio_games/Arrasa` | 2.1.4 | 13 | 14 | 81.5 KB | 66.8 KB |
+| `open_apps/studio_games/Lenda de Celer` | 2.2.5 | 23 | 12 | 115.3 KB | 245.7 KB |
+| `open_apps/studio_games/Supernova` | 3.1.3 | 5 | 8 | 32.8 KB | 192.7 KB |
 
 (Versions from each `celergame.project.json`; the JS/Assets sizes were
 measured 2026-10-27 with the minified pipeline — `studio build` — and move a
@@ -244,9 +244,9 @@ little with every gameplay revision.)
 Open, edit and play like any project:
 
 ```bash
-node tools/sdk/celer.js studio "studio_games/Detona" serve --open
-node tools/sdk/celer.js studio "studio_games/Detona" build
-node tools/sdk/celer.js studio "studio_games/Detona" run --frames 0,1200
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" serve --open
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" build
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" run --frames 0,1200
 # navigate menus (480x480): 300 tap 240,300 -> --input toques.txt
 ```
 
@@ -330,7 +330,7 @@ that has not been ported yet. It creates `runtime: "legacy"` + `legacy.entry`;
 table, redirects `E.goto`/`push`/`pop` and keeps input, modules, timers, tweens,
 camera, audio and the dirty layer engine-owned. A legacy scene in the panel is
 only a card: entities/tilemaps do not drive that runtime. The four
-`studio_games/` projects no longer use this mode; the bridge is tested so the
+`open_apps/studio_games/` projects no longer use this mode; the bridge is tested so the
 tool remains safe.
 
 ## Components
@@ -485,7 +485,7 @@ script. `ai.*` needs the `net` permission, `ai.vision` also `fs`, and
 `mic.record` needs `mic` — validate enforces that. Without the object on the
 device (or the permission) the widget hides itself and the state gets an error.
 
-Try it: `studio_apps/Painel` (device dashboard) and `studio_apps/Assistente`
+Try it: `open_apps/studio_apps/Painel` (device dashboard) and `open_apps/studio_apps/Assistente`
 (text + voice chat).
 
 ## AI copilot
@@ -773,7 +773,7 @@ inside the ZIP (no image re-encoding). OTA updates firmware only, not apps.
   create/instance and project settings. A visual atlas slicer (dragging
   arbitrary regions) and a dedicated prefab editing view are still the next
   editor steps; use `asset.set`/`component.set`/`op` batches until then.
-- The four `studio_games/` projects are native: scenes, tilemaps and entities
+- The four `open_apps/studio_games/` projects are native: scenes, tilemaps and entities
   drive the runtime. The legacy bridge is optional and only applies to
   projects still created with `import-game`. Visual transitions are still not
   emitted by the native runner (controllers can draw their own fade).
@@ -814,11 +814,11 @@ app on the host harness (`E.spr.meta`/`animOf`/`box`, anchored HUD pixels,
 frames differ when a script moves an entity), prefab flattening, and CLI x HTTP
 equivalence, the native scene API (`settings.data`/`settings.assets`, `data`
 component, `ctx.go` arg, `find`/`tm`/`solidAt`/`rectSolid`, per-tile solids and
-`map.set` collision), build+headless run of all four `studio_games/` projects,
+`map.set` collision), build+headless run of all four `open_apps/studio_games/` projects,
 program mode (init --app, `app.json` without deps/psram, `app.data.js`, screen
 scripts with events, toggle/slider/list state, Storage persistence, screen
 navigation and header back, cross-runtime component validation, typed props
-merge), the two `studio_apps/` examples (including `ai.chat` with
+merge), the two `open_apps/studio_apps/` examples (including `ai.chat` with
 `input_audio`), the copilot (parser/guardrails/retry, hermetic HTTP with a stub
 provider, CLI error path), and the legacy bridge (import-game, original E.run capture, `E.goto` scene
 switch, package asset bases). CI runs it before the firmware matrix.

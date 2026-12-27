@@ -76,8 +76,9 @@ canônico.
 
 O `update.json` de cada canal (`esp32`, `smartdisplay_4848S040`) é gerado pelo
 publish; publicar sem o caminho do `.bin` atualiza só o manifest (o aparelho
-mostra as novidades, sem botão INSTALL). Os `updates/*/update.json` deste repo
-ficaram como espelho legado do canal antigo no GitHub.
+mostra as novidades, sem botão INSTALL). O Hub armazena os manifestos publicados.
+Antes de publicar, rode `python3 tools/gen_boards.py --check` para conferir se
+cada perfil do firmware usa o canal OTA definido em `boards/boards.json`.
 
 ## Testar na LAN (sem o hub)
 

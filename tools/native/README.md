@@ -2,19 +2,21 @@
 
 ## Jogos da Guition S31
 
+Os projetos ficam no [OpenApps](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native), incluindo [Faísca](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/faisca). Use `git submodule update --init open_apps` e entre em `open_apps/` para executar os comandos de cada jogo.
+
 A [versão 1.20.0](https://github.com/Celer-Brasil/CelerOS/releases/tag/v1.20.0) oferece pacotes para o cartão microSD. Os cinco jogos também estão na Loja. Use o [perfil experimental CLRN](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs) somente com módulos e cartões confiáveis. Ele permite executar código privilegiado na PSRAM. A OTA padrão restaura a proteção e desativa esse carregador.
 
 | Jogo | ZIP da versão | Copiar para a raiz do cartão | Dados adicionais para quem instalou pela Loja |
 |---|---|---|---|
-| [Faróis](farois/README.md) | `Farois-S31.zip` | Conteúdo de `sd/` | Nenhum |
-| [FreeHeroes](freeheroes/README.md) | `FreeHeroes-S31-0.3.0.zip` | Conteúdo de `sd/` | `sd/freeheroes/v030/` |
-| [Freedoom](fps/README.md) | `Freedoom-S31.zip` | Conteúdo de `sd/` | `sd/freedoom/` com os dois WADs livres |
-| [Hypersomnia S31](hypersomnia/README.md) | `Hypersomnia-S31.zip` | `apps/` | Nenhum |
-| [Hypersomnia RV](hypersomnia/engine/README.md) | `Hypersomnia-RV-S31.zip` | `apps/` e `hyperrv/` | `hyperrv/mini.bin` |
+| [Faróis](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/farois/README.md) | `Farois-S31.zip` | Conteúdo de `sd/` | Nenhum |
+| [FreeHeroes](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/freeheroes/README.md) | `FreeHeroes-S31-0.3.0.zip` | Conteúdo de `sd/` | `sd/freeheroes/v030/` |
+| [Freedoom](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/fps/README.md) | `Freedoom-S31.zip` | Conteúdo de `sd/` | `sd/freedoom/` com os dois WADs livres |
+| [Hypersomnia S31](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/hypersomnia/README.md) | `Hypersomnia-S31.zip` | `apps/` | Nenhum |
+| [Hypersomnia RV](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/hypersomnia/engine/README.md) | `Hypersomnia-RV-S31.zip` | `apps/` e `hyperrv/` | `hyperrv/mini.bin` |
 
 Para instalar apenas os dados adicionais, preserve o caminho a partir da raiz do cartão. Por exemplo, o arquivo `sd/freeheroes/v030/city.bin` do ZIP fica em `/freeheroes/v030/city.bin` no cartão. Confira os arquivos com `sha256sum -c GAMES-SHA256SUMS` na pasta dos cinco ZIPs.
 
-O [HyperCore](hypersomnia/original/README.md) depende do serviço de arena de um firmware de bancada separado. O [adaptador SMB](smb/README.md) usa um cartucho pessoal e gera apenas um pacote local.
+O [HyperCore](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/hypersomnia/original/README.md) depende do serviço de arena de um firmware de bancada separado. O [adaptador SMB](smb/README.md) usa um cartucho pessoal e gera apenas um pacote local.
 
 ## Interface CIO1
 

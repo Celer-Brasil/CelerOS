@@ -82,7 +82,7 @@ Firmware 1.13.0, before that — the CelerKit round (JS API level 52):
 * **CelerKit UI 2.0** — factory and hub apps rewritten on the `celeros.app` kit (`style`, `icons`, `widgets`, `rows`, `list`, `form`, `caps`): App Store 3.0 (1,648 → 437 lines), Settings 2.0, Installer 2.0 (transactional install — `.new` staging, per-file MD5, batch rename with rollback), Terminal, Snake and 14 more hub apps; on the watch six apps now fit the round glass, and the devkit-s3 USB apps ride the kit too.
 * **WiFi became a JS app** — the native setup screen left the firmware: `System.openWifiSetup()` now launches `celeros.wifi` 2.0.0, which drives the native captive portal through the new `System.wifiPortalStart/Poll/Stop/Ssid` calls, and `Net.wifiConnect` arms auto-reconnect on success. The `AI` object became a build option (Kconfig `CELEROS_JS_AI`, off on the CYD) — feature-detect with `typeof AI`. (API 52)
 * **Native UI extras on S3** — `UI.custom(id, x, y, w, h, sig, draw)`, the `UI.clip`/`UI.unclip` stack and `UI.extras` (Kconfig `CELEROS_UI_EXTRAS`, S3 only): the firmware clears and clips an app-declared area and only repaints it on a full frame or when the signature changes. On the CYD the kit falls back to the base path with the same API.
-* **Games are native Studio projects** — Detona! 1.2.4, Arrasa! 2.1.3, Lenda de Celer 2.2.4 and Supernova 3.1.2 live as scenes/tilemaps/entities in `studio_games/` (the single source; the old flat `hub_apps/` copies were removed), with menus on `celeros.game.ui` 1.4 (E.ui.menuBox/menuCard) and sprite slots exposing `E.spr.id` (spr 1.7.3).
+* **Games are native Studio projects** — Detona! 1.2.4, Arrasa! 2.1.3, Lenda de Celer 2.2.4 and Supernova 3.1.2 live as scenes/tilemaps/entities in `open_apps/studio_games/` (the single source; the old flat `hub_apps/` copies were removed), with menus on `celeros.game.ui` 1.4 (E.ui.menuBox/menuCard) and sprite slots exposing `E.spr.id` (spr 1.7.3).
 * **Celer Studio program mode** — `runtime:"app"` projects build Kui-screen apps with zero engine deps (CYD-sized), the built-in AI copilot (`studio ai`) edits the project, scripts export typed props, and the factory data image ships minified so the 4 MB boards fit the whole kit.
 
 Firmware 1.12.0, before that — the forensics round (JS API level 51):
@@ -281,7 +281,7 @@ in by the ESP-IDF component manager; LovyanGFX is a git submodule — clone with
 
 ## JS Apps & Documentation
 
-Find the [independent Store apps](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) and [all three 3D projects](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) in **CelerOS-OpenApps**. Factory apps live in `data/apps` and board overlays. Packages tied to OS native cores stay in `hub_apps`.
+Find the [independent Store apps](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) and [all three 3D projects](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) in **CelerOS-OpenApps**. Factory apps live in `data/apps` and board overlays. Explore the [Studio games](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/studio_games), [sample programs](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/studio_apps) and [native Guition S31 games](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native). CelerOS maintains the SDK, emulators and native loader benchmark.
 
 To test the app revision pinned by this checkout, run
 
@@ -292,7 +292,7 @@ node tools/sdk/celer.js test open_apps/apps/Cronometro --ms 600
 
 * [Wiki](https://github.com/Celer-Brasil/CelerOS/wiki) — architecture, build, boards, tools and guides (CI-generated from [`wiki/`](wiki/) in the repo).
 * [App Development Guide](Documentation/App_Development_Guide.md) ([em português](Documentation/App_Development_Guide.pt-BR.md)) — how to package a JS app (`app.json`, folder layout, icons).
-* [Celer Studio Guide](Documentation/Studio_Guide.md) ([em português](Documentation/Studio_Guide.pt-BR.md)) — Unity-style game editor: project/scene/prefab/asset metadata formats, web GUI, headless CLI/API and the flat ES5 build. The four biggest games are native projects in `studio_games/` (scenes/tilemaps/entities + controllers).
+* [Celer Studio Guide](Documentation/Studio_Guide.md) ([em português](Documentation/Studio_Guide.pt-BR.md)) — Unity-style game editor: project/scene/prefab/asset metadata formats, web GUI, headless CLI/API and the flat ES5 build. The four biggest games are native projects in `open_apps/studio_games/` (scenes/tilemaps/entities + controllers).
 * [JavaScript API Guide](Documentation/JS_API_Guide.md) ([em português](Documentation/JS_API_Guide.pt-BR.md)) — full reference of the JS runtime and native bindings (AI, Mic, WakeWord included).
 * [tools/README_USBTOOL.md](tools/README_USBTOOL.md) ([em português](tools/README_USBTOOL.pt-BR.md)) — `celerctl` command reference and the wire protocol.
 * [tools/README_OTA.md](tools/README_OTA.md) ([em português](tools/README_OTA.pt-BR.md)) — OTA manifest scheme (`update.json`) and update channels.

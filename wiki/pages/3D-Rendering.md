@@ -24,6 +24,16 @@ CelerOS 1.22.0, 320 MHz CPU, 200 MHz PSRAM and `rgb_hz=46`. Venturi 0.5.0 ran in
 
 Draw time excludes the wait for the buffer swap. Smaller viewports freed up CPU time while the frame rate stayed at the panel limit. At 1024 × 464, two runs of 1,000 panel refreshes recorded 997 and 1,000 swaps. Switching resolutions took up to 43 ms.
 
+## Try C3D
+
+Salmoura and Visor 3D share [C3D](https://github.com/Celer-Brasil/C3D). Venturi has its own renderer. Follow the C3D repository guide to try the engine on Linux. The Orbit scene generates its own models and compares 400 frames.
+
+If you already cloned CelerOS, run the following command to check out the engine version pinned to this revision.
+
+```sh
+git submodule update --init tools/native/c3d
+```
+
 ## Salmoura · depth in the engine room
 
 ![Dalva between the spiral staircase and the generator, flanked by the map and touch controls](../../Documentation/assets/imgs/s31-salmoura.png)

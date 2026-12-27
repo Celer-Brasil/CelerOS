@@ -9,6 +9,7 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
     var active = -1, opened = false, fresh, feedback = '', top, prior;
     function format(n) { return n.toFixed(2).replace('.', ','); }
     var fixed = 0, join = true, plan, current;
+    var canLock, locked, before = false, blocked = '';
     if (drive) {
         current = G.distance(original.p[0],original.p[1]);
         title = original.refs ? 'Redimensionar pela cota' : 'Cota livre';
@@ -16,6 +17,8 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         v = [format(current/100)];
         // No recuo, manter a linha de referencia e deslocar o canto.
         var refs = original.refs || [];
+        canLock = !!(refs[0] && refs[1]);
+        locked = !!original.lock;
         if (refs[0] && (!refs[1] || refs[1][2] === 'perp')) fixed = 1;
     } else if (original && !dim) {
         var a = original.p[0], b = original.p[kind === 'lot' ? 2 : 1];
@@ -173,6 +176,10 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
             return focus(i, v[i]);
         }
         if (button('Limpar', 212, y, 150, h)) { v[i] = ''; return focus(i, ''); }
+        if (canLock && button(locked ? 'Destravar' : 'Travar medida',372,y,284,h,locked,false)) {
+            if (valid(0)) locked = !locked;
+            return next();
+        }
         if (signed && button('+/-', 372, y, 106, h)) {
             if (fresh && !Number(s.replace(',', '.'))) s = '';
             v[i] = s.charAt(0) === '-' ? s.slice(1) : '-' + s;
@@ -209,38 +216,46 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
     function reviewLength(full) {
         var x = P.right+16;
         if (full || !plan) {
-            plan = drive.plan(Math.round(Number(v[0].replace(',','.'))*100),fixed,join);
-            drive.draw(plan,fixed);
-            label(title,22,32,T.text,4,2);
-            label('Prévia',P.right-22,32,aqua,6,2);
+            var cm = Math.round(Number(v[0].replace(',','.'))*100);
+            plan = drive.plan(cm,fixed,join,locked);
+            drive.draw(plan,fixed,before);
+            label(before ? 'Planta original' : title,22,32,T.text,4,2);
             label('Comprimento',x,32,T.text,4,2);
             label('ATUAL   ' + P.meters(current),x,86,T.textDim);
             label('PONTA FIXA',x,200,T.textDim);
-            var status = plan.error || (plan.count ? plan.count === 1 ? '1 objeto ajustado' :
-                plan.count + ' objetos ajustados' : P.meters(current) === v[0]+' m' ? 'Medida atual' : 'Apenas a cota');
+            var diff = cm-Math.round(current);
+            var status = plan.error || (before ? 'Original    '+P.meters(current) :
+                plan.count ? (diff > 0 ? '+' : '')+P.meters(diff)+'    '+plan.count+
+                (plan.count === 1 ? ' objeto ajustado' : ' objetos ajustados') :
+                locked ? 'Medida travada' : original.lock ? 'Medida destravada' : diff ? 'Apenas a cota' : 'Medida atual');
             label(status,22,P.bottom+34,plan.error ? T.warn : aqua,4,System.textWidth(status,2) < P.right-40 ? 2 : 1);
             label(plan.error ? 'A planta original foi mantida.' :
+                before ? 'Volte à prévia para aplicar.' : locked ? 'A trava protege este comprimento nas próximas edições.' :
+                !join ? 'As paredes vizinhas podem ficar separadas ou sobrepostas.' :
                 'A ponta azul fica fixa. A verde acompanha a nova medida.',22,P.bottom+75,T.textDim);
-            if (original.refs) {
-                label(join ? 'Cantos e paredes em comum' : 'Só o objeto da ponta móvel',x,376,T.textDim);
-                label(join ? 'se movem juntos.' : 'será alterado.',x,399,T.textDim);
-            }
         }
-        if (button(v[0]+' m',x,106,220,57)) return focus(0);
-        if (button('A',x,220,104,56,fixed === 0)) { fixed = 0; UI.invalidate(); }
-        if (button('B',x+112,220,108,56,fixed === 1)) { fixed = 1; UI.invalidate(); }
-        if (original.refs && button('Manter uniões',x,300,220,56,join)) { join = !join; UI.invalidate(); }
+        if (button(before ? 'Ver prévia' : 'Ver original',P.right-222,7,206,50,before,!!plan.error)) {
+            before = !before; UI.invalidate(); return;
+        }
+        if (button(v[0]+' m',x,106,220,57)) { before = false; return focus(0); }
+        if (button('A',x,220,104,56,fixed === 0)) { before = false; fixed = 0; UI.invalidate(); }
+        if (button('B',x+112,220,108,56,fixed === 1)) { before = false; fixed = 1; UI.invalidate(); }
+        if (original.refs && button('Manter uniões',x,300,220,56,join)) { before = false; join = !join; UI.invalidate(); }
+        if (canLock && button(locked ? 'Travada' : 'Travar medida',x,368,220,56,locked)) {
+            before = false; locked = !locked; UI.invalidate();
+        }
         if (button('Cancelar',x,454,220,56)) return close(null);
-        if (button('Aplicar',x,522,220,62,!plan.error,!!plan.error)) close(plan);
+        if (button('Aplicar',x,522,220,62,!plan.error && !before,!!plan.error || before)) close(plan);
     }
     function review(full, draw) {
         var x = P.right + 16, obj = candidate(), issue = obj && G.error(obj);
         if (full) {
-            draw(issue ? null : obj);
+            blocked = draw(issue ? null : obj);
+            issue = issue || blocked;
             label(title, 22, 32, T.text, 4, 2);
             label('Prévia', P.right - 22, 32, aqua, 6, 2);
             label('Medidas', x, 32, T.text, 4, 2);
-            label(issue || summary(obj), 22, P.bottom + 34, issue || !obj ? T.warn : aqua, 4, 2);
+            label(issue || summary(obj), 22, P.bottom + 34, issue || !obj ? T.warn : aqua, 4, blocked ? 1 : 2);
             label(dim ? 'As pontas da cota ficam fixas.' : box ? 'O canto inferior esquerdo fica fixo.' :
                 '0° para a direita, 90° para cima.', 22, P.bottom + 75, T.textDim);
             for (var i = 0; i < fields.length; i++)
@@ -256,11 +271,14 @@ module.exports = function(kind, original, start, G, P, button, close, drive) {
         if (box && button('Trocar lados', x, 380, 220, 54)) v.reverse();
         if (dim && button('Inverter lado', x, 184, 220, 54, false, !obj)) v[0] = format(-obj.off/100);
         if (button('Cancelar', x, 454, 220, 56)) return close(null);
-        if (button('Aplicar', x, 522, 220, 62, !!obj && !issue, !obj || !!issue)) close(obj);
+        if (button('Aplicar', x, 522, 220, 62, !!obj && !issue && !blocked, !obj || !!issue || !!blocked)) close(obj);
     }
     var first = true;
     return function(full, draw) {
-        if (first) { first = false; focus(0); if (!opened) return; }
+        if (first) {
+            first = false;
+            if (!drive || !drive.review) { focus(0); if (!opened) return; }
+        }
         if (opened) input(full);
         else if (drive) reviewLength(full);
         else review(full, draw);

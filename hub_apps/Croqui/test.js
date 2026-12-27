@@ -229,6 +229,46 @@ exports.suite = function(runApp, check) {
     check('valor lateral da cota pendente cria e ajusta em uma unica operacao',
           created.length === 2 && G.stats(created[0]).length === 500 && created[1].refs &&
           read(creation,'Volta').length === 1 && creation.log.indexOf('De 0,01 a 10000 m') >= 0);
+    var pin = run(function(h) {
+        h.pushPrompt(['Travado','Solto','Recuperado']);
+        h.tap(831,340); box(h,'12','20');
+        h.tap(386,463); h.tap(485,173); h.tap(900,550); h.tap(570,32);
+        h.tap(390,32); h.tap(470,32); h.tap(400,112);
+        h.tap(950,345); // exclusao do terreno perderia as referencias
+        h.tap(735,550); h.tap(897,475); h.tap(280,118);
+        h.tap(900,395); h.tap(900,550); h.tap(570,32);
+        h.tap(760,32); h.tap(570,32);
+    });
+    var pinned = read(pin,'Travado'), loose = read(pin,'Solto'), recovered = read(pin,'Recuperado');
+    check('trava azul persiste e substitui a automatica sem mudar o lote',
+          pinned.length === 2 && pinned[1].lock === 1200 && G.dimensioned(pinned)[0][0] &&
+          G.valid({version:1,items:pinned}) && G.stats(pinned[0]).area === 2400000);
+    check('nao apaga a origem, lista destrava e desfazer restaura a trava',
+          /12,00 m travada/.test(pin.log.join(' ')) && loose.length === 2 && !loose[1].lock &&
+          loose[1].refs && recovered.length === 2 && recovered[1].lock === 1200);
+    var compare = run(function(h) {
+        h.pushPrompt(['Atual','Antes']);
+        h.tap(310,550); h.swipe(106,338,306,338);
+        h.tap(426,550); h.swipe(205,338,205,298);
+        h.tap(205,298); type(h,'8+'); h.tap(894,394);
+        h.tap(640,32); h.tap(900,550); h.tap(640,32); h.tap(900,550);
+        h.tap(840,285); type(h,'1+'); h.tap(900,550);
+        h.tap(570,32); h.tap(760,32); h.tap(570,32);
+    });
+    var now = read(compare,'Atual'), prior = read(compare,'Antes');
+    check('comparar nao aplica a previa e o afastamento preserva a trava',
+          compare.log.indexOf('Planta original') >= 0 && now.length === 2 && now[1].lock === 800 &&
+          now[1].off === 100 && prior[1].off === 200 && prior[1].lock === 800);
+    var dragRooms = run(function(h) {
+        h.pushPrompt(['Juntos','Separados']);
+        h.tap(190,555); h.swipe(186,338,346,218); h.swipe(346,338,506,218);
+        h.tap(535,555); h.swipe(346,338,386,338); h.tap(570,32);
+        h.tap(760,32); h.tap(834,480); h.swipe(346,338,386,338); h.tap(570,32);
+    });
+    var together = read(dragRooms,'Juntos'), apart = read(dragRooms,'Separados');
+    check('Unir ajusta a parede comum em um gesto e desligar permite separar',
+          together.length === 2 && together[0].p[1][0] === 1500 && together[1].p[0][0] === 1500 &&
+          apart.length === 2 && apart[0].p[1][0] !== apart[1].p[0][0]);
     var resizeDim = require('./resize');
     var base = [{kind:'room',p:[[0,0],[500,400]],name:'Sala'},
                 {kind:'room',p:[[500,50],[900,300]]},
@@ -237,6 +277,21 @@ exports.suite = function(runApp, check) {
     var original = JSON.stringify(base);
     var shared = resizeDim(G,base,2,base[2],625,0,true);
     var single = resizeDim(G,base,2,base[2],625,0,false);
+    var lockedBase = base.slice();
+    lockedBase[3] = G.withLock(base[3],true);
+    var linkedRoom = resizeDim(G,lockedBase,2,base[2],625,0,true);
+    check('a trava desloca a parede oposta do vizinho ao editar outra cota',
+          linkedRoom.count === 2 && linkedRoom.items[1].p[1][0] === 1025 &&
+          linkedRoom.items[3].lock === 400 && G.stats(linkedRoom.items[3]).length === 400);
+    var moveWall = resizeDim.roomDrag(G,lockedBase,{i:0,j:1});
+    check('trava bloqueia arrasto conflitante e permite mover na outra direcao',
+          !!moveWall([625,0]).error && !moveWall([500,20]).error && !moveWall([500,0]).error);
+    var newLock = resizeDim(G,lockedBase,3,lockedBase[3],350,0,true);
+    check('editar a propria cota atualiza a trava sem mutar o original',
+          newLock.dim.lock === 350 && lockedBase[3].lock === 400 && G.valid({version:1,items:newLock.items}));
+    check('recusa trava divergente ou sem as duas referencias',
+          !G.valid({version:1,items:[{kind:'dim',p:[[0,0],[400,0]],off:0,lock:400}]}) &&
+          !G.valid({version:1,items:[base[0],{kind:'dim',p:base[2].p,refs:base[2].refs,off:0,lock:200}]}));
     check('parede parcial comum acompanha a edicao e recalcula a cota vizinha',
           shared.count === 2 && G.stats(shared.items[3]).length === 275 && shared.items[0].name === 'Sala' &&
           G.valid({version:1,items:shared.items}));
@@ -285,6 +340,11 @@ exports.suite = function(runApp, check) {
     var follower = {kind:'dim',p:source.p,off:40,refs:[[0,0],[0,1]]};
     var fence = {kind:'room',p:[[300,-50],[500,50]]};
     var scene = [source,follower,fence];
+    var fixedLine = [source,G.withLock(follower,true),fence];
+    var fixedSplit = D.apply(fixedLine,D.plan(fixedLine,303,2,'split',50));
+    var fixedTrim = D.apply(fixedLine,D.plan(fixedLine,100,1,'trim',50));
+    check('Split conserva extremos travados e Trim conflitante e recusado',
+          fixedSplit[1].lock === 1000 && G.valid({version:1,items:fixedSplit}) && !!G.lockIssue(fixedTrim));
     var resultSplit = D.apply(scene,D.plan(scene,303,2,'split',50));
     check('Split prioriza o cruzamento e distribui vinculos nas duas linhas',
           G.same(resultSplit[0].p[1],[300,0]) && resultSplit[1].refs[1][0] === 3 &&
@@ -331,6 +391,15 @@ exports.suite = function(runApp, check) {
     check('recusa arquivo invalido, largura zero e avisa se nao gravou',
           /Projeto inválido[\s\S]*De 0,01[\s\S]*100,00 m²[\s\S]*Falha ao gravar/.test(bad.log.join(' ')));
     var A = require('./agent');
+    function rejectsLocked(op) {
+        try { A.proposal(fixedLine,JSON.stringify({ops:[op]}),G); }
+        catch (err) { return err.message === 'trava'; }
+        return false;
+    }
+    check('IA conhece a trava e nao pode apagar, soltar ou distorcer a medida',
+          JSON.parse(A.request(fixedLine,0,'Mover').messages[1].content).objetos[1].trava_m === 10 &&
+          rejectsLocked({op:'remove',id:2}) && rejectsLocked({op:'remove',id:1}) &&
+          rejectsLocked({op:'set',id:1,kind:'line',p:[[0,0],[12,0]]}));
     var aiMove = A.proposal([fence,source,{kind:'dim',p:source.p,off:40,refs:[[1,0],[1,1]]}],
         JSON.stringify({ops:[{op:'remove',id:1},{op:'set',id:2,kind:'line',p:[[0,0],[12,0]]}]}),G);
     check('edicao por IA atualiza geometria e renumera cotas da previa',

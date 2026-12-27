@@ -80,14 +80,16 @@ function dimensionAt(x,y) {
     }
     return null;
 }
-function caption(s, x, y, c, large, index, side) {
-    var f = large ? 2 : 1, w = System.textWidth(s, f) + 10, h = large ? 30 : 20;
+function caption(s, x, y, c, large, index, side, locked, off) {
+    var f = large ? 2 : 1, w = System.textWidth(s, f) + (locked ? 36 : 10), h = large || locked ? 30 : 20;
+    if (locked && x >= 0 && x <= right) x = Math.max(w/2,Math.min(right-w/2,x));
     if (x < w / 2 || y < top + h / 2 || x > right - w / 2 || y > bottom - h / 2) return;
-    System.fillRoundRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h, 5, paper);
-    label(s, x, y, c, 5, f);
-    if (index !== undefined) captions.push({x:x,y:y,w:w,index:index,side:side});
+    System.fillRoundRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h, 5, locked ? c : paper);
+    if (locked) require('icons')('lock',x-w/2+15,y,paper);
+    label(s, x + (locked ? 13 : 0), y, locked ? paper : c, 5, f);
+    if (index !== undefined) captions.push({x:x,y:y,w:w,index:index,side:side,off:Math.round(off)});
 }
-function dimension(a, b, off, c, auto, index, side) {
+function dimension(a, b, off, c, auto, index, side, locked) {
     var len = G.distance(a, b);
     if (!len || (auto && len * scale < 50)) return;
     var ends = G.offset(a, b, off), u = screen(ends[0]), v = screen(ends[1]);
@@ -98,7 +100,7 @@ function dimension(a, b, off, c, auto, index, side) {
     line(u, v, c);
     mark(a, u); mark(b, v);
     var text = meters(len), wide = len * scale > System.textWidth(text, 2) + 16;
-    caption(text, (u[0] + v[0]) / 2, (u[1] + v[1]) / 2, c, wide, index, side);
+    caption(text, (u[0] + v[0]) / 2, (u[1] + v[1]) / 2, c, wide, index, side, locked, off);
 }
 var fills = [0xC75A, 0xD6FF, 0xFF12, 0xE67E];
 function roomFill(e, i) {
@@ -119,7 +121,7 @@ function roomFill(e, i) {
 function outline(e, selected, automatic, marked, index) {
     var lot = e.kind === 'lot', c = lot ? blue : ink;
     if (e.kind === 'dim') {
-        dimension(e.p[0], e.p[1], e.off, orange, false, index);
+        dimension(e.p[0], e.p[1], e.off, e.lock ? 0x5A58 : orange, false, index, undefined, e.lock);
         return;
     }
     var off = lot && automatic ? (G.stats(e).area > 0 ? -1 : 1) : 0;
@@ -222,9 +224,9 @@ function render(items, selected, draft, step, automatic, mode, drag, pending) {
     label(String(unit / 100).replace('.', ',') + ' m', 16, bottom - 37, ink);
     System.clearClip();
 }
-function preview(list, index, draft, step, automatic, dim, fixed) {
+function preview(list, index, draft, step, automatic, dim, fixed, compare) {
     var x = ox, y = oy, z = scale;
-    if (index >= 0) fit(list, draft);
+    if (index >= 0) fit(compare ? list.concat(compare) : list, draft);
     render(list, index, draft, step, automatic, 'preview', null);
     if (dim) {
         var a = screen(dim.p[0]), b = screen(dim.p[1]);

@@ -58,7 +58,10 @@ module.exports = function(items, selected, step, G, P, button, pict, done, talk)
                 if (p.question) return show(p.question);
                 plan = p; before = false;
                 show('');
-            } catch (e) { show('Proposta inválida. Revise as medidas ou simplifique o pedido.'); }
+            } catch (e) {
+                show(e.message === 'trava' ? 'O pedido afeta uma cota travada. Confira em Mais > Travas.' :
+                    'Proposta inválida. Revise as medidas ou simplifique o pedido.');
+            }
         }
         try {
             var accepted = stt ? AI.transcribe({audio:wav, language:'pt'}, result) :

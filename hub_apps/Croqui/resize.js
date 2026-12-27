@@ -2,7 +2,7 @@
 // juntas: os dois cantos de uma parede e, opcionalmente, as unioes
 // exatas com outros objetos. Nao soldar pontos por proximidade na tela.
 
-function groups(G, items, axis, join) {
+function groups(G, items, axis, join, edited, roomsOnly) {
     var nodes = [], byPoint = {}, walls = {};
     function root(n) {
         while (n.parent) n = n.parent;
@@ -13,11 +13,11 @@ function groups(G, items, axis, join) {
         if (a !== b) b.parent = a;
     }
     items.forEach(function(e,i) {
-        if (e.kind === 'dim') return;
+        if (e.kind === 'dim' || (roomsOnly && e.kind !== 'room')) return;
         var points = G.points(e);
         nodes[i] = points.map(function(p) {
             var node = {}, key = p.join(',');
-            if (join && byPoint[key]) unite(byPoint[key],node);
+            if (join && !roomsOnly && byPoint[key]) unite(byPoint[key],node);
             byPoint[key] = node;
             return node;
         });
@@ -35,7 +35,42 @@ function groups(G, items, axis, join) {
             spans.push({lo:lo,hi:hi,node:node});
         });
     });
+    // Uma cota travada entre vertices transmite o deslocamento ate
+    // a outra ponta. Pontos projetados sao conferidos apos follow.
+    items.forEach(function(e,i) {
+        if (roomsOnly || !e.lock || i === edited) return;
+        var a = e.refs[0], b = e.refs[1];
+        if (a.length === 2 && b.length === 2)
+            unite(nodes[a[0]][a[1]], nodes[b[0]][b[1]]);
+    });
     return nodes.map(function(row) { return row.map(root); });
+}
+
+// O arrasto altera so paredes de comodos que compartilham um trecho.
+// Resolver a vizinhanca uma vez ao pegar a alca, antes da primeira previa.
+function roomDrag(G,items,hit) {
+    var walls = [];
+    for (var axis = 0; axis < 2; axis++) {
+        var rows = groups(G,items,axis,true,-1,true);
+        rows.forEach(function(row,i) {
+            for (var j = 0; j < 2; j++)
+                if (row[j*2] === rows[hit.i][hit.j]) walls.push({i:i,j:j,axis:axis});
+        });
+    }
+    return function(point) {
+        var next = items.slice(), issue = '';
+        walls.forEach(function(w) {
+            var e = items[w.i], a = w.axis, j = w.j;
+            if (point[a] === e.p[j][a]) return;
+            if ((e.p[j][a]-e.p[1-j][a])*(point[a]-e.p[1-j][a]) <= 0)
+                issue = 'A parede ultrapassaria o lado oposto de um cômodo.';
+            if (next[w.i] === e) next[w.i] = G.translate(e,0,0);
+            next[w.i].p[j][a] = point[a];
+        });
+        if (issue) return {error:issue};
+        next = G.follow(next);
+        return {items:next,error:G.lockIssue(next)};
+    };
 }
 
 // Um ponto fracionario participa com os pesos dos dois extremos.
@@ -90,7 +125,7 @@ function endpoint(G,a,b,length) {
     return result;
 }
 
-function resize(G,items,index,dim,length,fixed,join) {
+function adjust(G,items,index,dim,length,fixed,join) {
     var p = dim.p, refs = dim.refs || [], k = 1-fixed, ref = refs[k];
     var conflict = {error:'Não foi possível manter a ponta fixa. Troque a ponta ou separe as uniões.'};
     if (!(length > 0 && length <= 1000000 && Math.round(length) === length))
@@ -102,7 +137,7 @@ function resize(G,items,index,dim,length,fixed,join) {
     for (var axis = 0; axis < 2; axis++) {
         var d = target[k][axis]-p[k][axis];
         if (!ref || !d) continue;
-        axes[axis] = groups(G,items,axis,join);
+        axes[axis] = groups(G,items,axis,join,index);
         if (!shift(axes[axis],ref,refs[fixed],d)) return conflict;
     }
     if (!ref) {
@@ -142,4 +177,23 @@ function resize(G,items,index,dim,length,fixed,join) {
         return {error:'Medida incompatível com os vínculos. Tente outra ponta ou medida.'};
     return {items:next,dim:result,count:count};
 }
+function resize(G,items,index,dim,length,fixed,join,locked) {
+    var plan = adjust(G,items,index,dim,length,fixed,join);
+    if (plan.error) return plan;
+    if (locked === undefined) locked = !!dim.lock;
+    if (locked || dim.lock) {
+        if (!dim.refs || !dim.refs[0] || !dim.refs[1]) return {error:'Vincule as duas pontas antes de travar.'};
+        // Ao travar um lado azul, materializar a cota sem duplicar
+        // a automatica. Nunca alterar a lista original da previa.
+        plan.items = plan.items.slice();
+        plan.index = index < 0 ? plan.items.length : index;
+        plan.dim = G.withLock({p:plan.dim.p,off:dim.off,refs:dim.refs},locked);
+        plan.items[plan.index] = plan.dim;
+    }
+    var issue = G.lockIssue(plan.items);
+    if (issue) return {error:issue};
+    if (!G.valid({version:1,items:plan.items})) return {error:'Limite de objetos, pontos ou coordenadas.'};
+    return plan;
+}
+resize.roomDrag = roomDrag;
 module.exports = resize;

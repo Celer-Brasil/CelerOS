@@ -49,11 +49,19 @@ Escolha **Cota** na barra inferior ou no menu **Mais**.
 1. Na planta de exemplo, toque em **8,00 m** abaixo da sala. Digite **9,50** no teclado do CelerOS e confirme para ver a **Prévia**.
 2. A ponta azul fica fixa. Use **A** ou **B** para escolher qual lado deve permanecer no lugar. Com A fixa, a parede direita da sala avança 1,50 m. A cozinha e o quarto ficam mais estreitos.
 3. **Manter uniões** acompanha cantos coincidentes e trechos de paredes horizontais ou verticais sobrepostos. Desative para mexer só no objeto da ponta móvel. Confira possíveis vãos e sobreposições na prévia.
-4. **Aplicar** recalcula a planta, as áreas e as outras cotas vinculadas. **Desfazer** restaura o conjunto em um toque. O valor digitado vale para esta edição. As outras medidas continuam acompanhando o desenho, sem travas permanentes.
+4. Use **Ver original** e **Ver prévia** para comparar na mesma escala. Confira a diferença de comprimento e quantos objetos vão mudar. **Aplicar** recalcula a planta, as áreas e as cotas vinculadas. **Desfazer** restaura o conjunto em um toque.
 
 Toque no número azul de um lado do terreno ou no valor laranja de uma cota vinculada. Se estiver criando uma cota, escolha as pontas e toque no comprimento no painel lateral para ajustar o desenho e criar a cota de uma vez. **Afastar** continua movendo apenas a anotação. Em uma cota livre, a mudança afeta só a própria cota.
 
 Os cálculos usam centímetros inteiros, inclusive nas diagonais. Se a medida fizer o contorno se cruzar, zerar outra cota ou for incompatível com a ponta fixa, a prévia avisa e bloqueia **Aplicar**.
+
+## Travar uma medida
+
+Toque no valor de uma cota com as duas pontas vinculadas ou em um lado azul do terreno. Mantenha o comprimento ou digite outro. Escolha **Travar medida** e depois **Aplicar**. O cadeado roxo identifica a medida protegida. **Salvar** conserva as travas no projeto. O DXF inclui apenas a representação gráfica da cota.
+
+- **Mais > Travas** lista as medidas protegidas. Toque em uma para ver as pontas. Para liberar o comprimento, desative **Travada** e toque em **Aplicar**. A cota continua vinculada.
+- Toque no cadeado da planta para digitar um novo comprimento. A trava passa a proteger o novo valor. Para apenas mudar a posição da anotação, arraste a linha de cota.
+- Ao redimensionar pela cota, o Croqui pode deslocar as duas pontas de outra medida travada entre vértices para preservar o comprimento. Se uma operação alterar uma distância protegida ou romper um vínculo, o Croqui mantém a planta anterior. Isso vale para arrasto, corte, exclusão e propostas de IA. Confira a prévia, especialmente em recuos e diagonais.
 
 ## Teclado e medidas
 
@@ -70,6 +78,7 @@ O Croqui usa o teclado do CelerOS. No S31 com teclado dividido, as duas metades 
 - **Orto** alinha os lados do terreno e as linhas à horizontal ou à vertical. O encaixe de fechamento leva ao primeiro vértice. As medidas digitadas prevalecem sobre a grade e o modo ortogonal.
 - Use **Lado e ângulo** em Terreno ou **Medidas** em Linha para informar comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Use **+/-** para inverter o sinal. As coordenadas são arredondadas ao centímetro.
 - **Editar** mantém o último objeto selecionado. Toque na borda ou no interior de outro objeto para selecioná-lo. Arraste um vértice para mudar o contorno ou arraste pelo centro para mover o objeto. **Duplicar** cria uma cópia deslocada. **Medidas** redimensiona cômodos, terrenos retangulares alinhados aos eixos e linhas.
+- **Editar > Unir** começa ativo. Arraste o canto de um cômodo para ajustar também os vizinhos que compartilham um trecho de parede. Para mover um canto isoladamente, desative **Unir**. O arrasto pelo centro sempre move só o cômodo escolhido.
 - Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis automáticas. Uma cota laranja vinculada ao lado inteiro substitui a automática desse lado na folha e no DXF.
 - **Mover** desloca a folha sem perder o traço em andamento. Toque de novo para continuar desenhando. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Em escalas menores, a tela omite algumas linhas da grade e cotas de lados curtos. Aproxime para vê-las.
 - Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão. Desfazer e refazer também recuperam a seleção.

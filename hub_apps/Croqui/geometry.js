@@ -134,9 +134,26 @@ function follow(list, remap) {
         if (same(p[0],p[1])) { p = e.p; refs = [null,null]; }
         var dim = {kind:'dim', p:p, off:e.off};
         if (refs[0] || refs[1]) dim.refs = refs;
+        if (e.lock) dim.lock = e.lock;
         result[i] = dim;
     });
     return result;
+}
+// Conferir depois de follow, inclusive quando uma exclusao ou corte
+// desvinculou a cota mas deixou o ultimo comprimento no desenho.
+function lockIssue(items) {
+    for (var i = 0; i < items.length; i++) {
+        var e = items[i];
+        if (e.lock && (!e.refs || !e.refs[0] || !e.refs[1] ||
+            Math.round(distance(e.p[0],e.p[1])) !== e.lock))
+            return 'Cota de ' + (e.lock/100).toFixed(2).replace('.',',') + ' m travada. Confira em Mais > Travas.';
+    }
+    return '';
+}
+function withLock(e,locked) {
+    var dim = {kind:'dim',p:e.p,off:e.off,refs:e.refs};
+    if (locked) dim.lock = Math.round(distance(e.p[0],e.p[1]));
+    return dim;
 }
 // A cota vinculada ao lado inteiro substitui a automatica no papel e no DXF.
 function dimensioned(items, pending) {
@@ -162,8 +179,9 @@ function valid(doc) {
         if (error(doc.items[i])) return false;
         count += doc.items[i].p.length;
     }
-    if (count > 256) return false;
+    if (count > 256 || lockIssue(doc.items)) return false;
     return doc.items.every(function(e) {
+        if (e.lock !== undefined && (e.kind !== 'dim' || !integer(e.lock) || e.lock <= 0)) return false;
         if (e.refs === undefined) return true;
         return e.kind === 'dim' && Array.isArray(e.refs) && e.refs.length === 2 && e.refs.every(function(r,k) {
             if (r === null) return true;
@@ -174,6 +192,7 @@ function valid(doc) {
 }
 
 module.exports = {
+    lockIssue:lockIssue, withLock:withLock,
     same: same, distance: distance, polar: polar, cross: cross, segmentDistance: segmentDistance,
     points: points, edges: edges, stats: stats, offset: offset, error: error, valid: valid,
     dimensioned: dimensioned, follow: follow, anchor: anchor, lerp: lerp, fraction: fraction,

@@ -6,6 +6,7 @@ var rule = [
     'Metros, origem no canto inferior esquerdo, X para direita, Y para cima, até duas casas decimais.',
     'Crie com op:"add". Para editar use op:"set", id original e o objeto completo. Para apagar use {"op":"remove","id":1}.',
     'Cada id original pode ser alterado uma vez. Não repita objetos intactos. Não remova nada sem pedido explícito.',
+    'Cotas com trava_m são restrições. Preserve a distância entre as pontas, sem alterar nem apagar a cota ou suas referências.',
     'Formatos exatos de exemplo:',
     '{"op":"add","kind":"lot","p":[[0,0],[12,0],[12,20],[0,20]]} terreno com 3 a 64 vértices sem repetir o primeiro, já cotado.',
     '{"op":"add","kind":"room","name":"Sala","p":[[1,2],[5,5]]} cômodo, dois cantos opostos, nome até 18 letras.',
@@ -21,6 +22,10 @@ function request(items, selected, text) {
         var obj = {id:i + 1, kind:e.kind, p:e.p.map(function(p) { return [p[0] / 100, p[1] / 100]; })};
         if (e.name) obj.name = e.name;
         if (e.kind === 'dim') obj.off = e.off / 100;
+        if (e.lock) {
+            obj.trava_m = e.lock/100;
+            obj.objetos = [e.refs[0][0]+1,e.refs[1][0]+1];
+        }
         return obj;
     });
     return {
@@ -65,6 +70,7 @@ function proposal(items, content, G) {
             if ((action !== 'set' && action !== 'remove') || typeof id !== 'number' ||
                 Math.floor(id) !== id || id < 1 || id > items.length || seen[id]) throw Error('id');
             seen[id] = true;
+            if (items[id-1].lock) throw Error('trava');
             if (action === 'remove') next[id - 1] = null;
             else {
                 active = object(op, G);
@@ -77,6 +83,7 @@ function proposal(items, content, G) {
     var focus = active ? next.indexOf(active) : -1;
     var index = next.slice(0,focus).filter(function(e) { return e !== null; }).length;
     next = G.follow(next);
+    if (G.lockIssue(next)) throw Error('trava');
     if (!G.valid({version:1,items:next}) || JSON.stringify(next) === JSON.stringify(items)) throw Error('planta');
     return {items:next, index:active ? index : next.length - 1, count:count};
 }

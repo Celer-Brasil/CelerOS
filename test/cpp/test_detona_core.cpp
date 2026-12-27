@@ -1,11 +1,11 @@
-// Teste HOST do core do Detona (studio_games/Detona/native/detona_core.cpp).
+// Teste HOST do core do Detona (open_apps/studio_games/Detona/native/detona_core.cpp).
 //
 // O core e C++ puro e roda no PC: a regra do jogo pode ser validada sem
 // aparelho (o "industrial" de ter as regras no binario e poder testa-las).
 // Compila junto com o core; sem dependencia de Duktape/FreeRTOS.
 //
 //   g++ -std=c++17 -Wall -Wextra -I tools/native -o /tmp/detona_core_test
-//       test/cpp/test_detona_core.cpp studio_games/Detona/native/detona_core.cpp
+//       test/cpp/test_detona_core.cpp open_apps/studio_games/Detona/native/detona_core.cpp
 
 #include <cstdio>
 #include <cstring>

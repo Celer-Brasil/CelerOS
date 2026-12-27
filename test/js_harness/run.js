@@ -2611,7 +2611,7 @@ function runInline(src, env) {
 })();
 
 // --- Arrasa: a bateria do app saiu com a copia plana de hub_apps (os jogos
-// agora vivem so em studio_games/). O caminho P.rigid -> System.rigid* segue
+// agora vivem so em open_apps/studio_games/). O caminho P.rigid -> System.rigid* segue
 // coberto em test/sdk (bloco "SDK P.rigid") e o jogo roda em test/studio.
 
 // A Loja entrega a mesma interface exercitada pelos testes de toque e controle.

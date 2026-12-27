@@ -954,7 +954,7 @@ Duktape uma chamada custa mais que o resto do corpo do laço.
 O `System.drawSprite` (também API 33) desenha um sprite girado e escalado
 em torno do centro — o par natural dos corpos que giram; com `smooth` ele
 também redimensiona a arte uma vez no load para a tela da placa. Exemplo
-completo: `studio_games/Arrasa` (estilingue contra fortalezas de goblins).
+completo: `open_apps/studio_games/Arrasa` (estilingue contra fortalezas de goblins).
 
 ### Sobreposição estática: `P.hit`
 
@@ -989,7 +989,7 @@ O quadro é **persistente** e o firmware só empurra ao vidro as caixas que voc�
 - **Ação em fundo liso:** `E.dirty.enable(corDeFundo)` no `enter`. Todo desenho da engine (`E.gfx.*`, `E.spr.blit`, `E.fx`, texto) registra sua caixa de tela; no quadro seguinte a engine repinta só essas caixas com o fundo antes do seu `draw`. Sem `fillScreen`. Desenho direto via `System.*` registra com `E.dirty.add(x, y, w, h)`. O `E.fx.stars` apaga os próprios pixels antigos e só repinta estrela que moveu (a que foi coberta por algo desenhado por cima cura no próximo tick dela).
 - **HUD:** `E.dirty.clip(x, y, w, h)` mantém o apagar e o mundo dentro da arena; chame `E.dirty.unclip()` e redesenhe o HUD só quando os valores mudam (guarde uma string-chave).
 - **Mundos de tiles:** `E.tilemap({ cols, rows, cell, ox, oy, paint(c, r, x, y, w, h) })` mantém o cenário no quadro; `E.dirty.enable(function (x, y, w, h) { mapa.markRect(x, y, w, h); })` marca as células sob o que se moveu, `mapa.mark(c, r)` as que mudaram (bloco quebrado), e `mapa.flush()` no topo do `draw` repinta só elas. O que o `paint` desenha é fundo — nunca entra na camada suja.
-- **O que está parado fica fora da camada:** corpo que não se mexeu (dormindo na física, mesma pose do quadro anterior) só é desenhado quando `E.dirty.touches(caixa)` diz que a borracha o tocou, e não registra nada — castelo dormindo não custa apagar, redesenhar nem push. Quando ele volta a se mexer, o desenho velho não tem caixa para a borracha apagar: chame `E.dirty.erase(x, y, w, h)` (1.2.4) na última caixa dele no **topo** do `draw` — repinta o fundo na hora e registra a caixa, e o que for desenhado depois vê o toque e se redesenha. O `studio_games/Arrasa` faz isso com o castelo, o estilingue e o nome da fase.
+- **O que está parado fica fora da camada:** corpo que não se mexeu (dormindo na física, mesma pose do quadro anterior) só é desenhado quando `E.dirty.touches(caixa)` diz que a borracha o tocou, e não registra nada — castelo dormindo não custa apagar, redesenhar nem push. Quando ele volta a se mexer, o desenho velho não tem caixa para a borracha apagar: chame `E.dirty.erase(x, y, w, h)` (1.2.4) na última caixa dele no **topo** do `draw` — repinta o fundo na hora e registra a caixa, e o que for desenhado depois vê o toque e se redesenha. O `open_apps/studio_games/Arrasa` faz isso com o castelo, o estilingue e o nome da fase.
 - **Fundo em sprite:** com um sprite de fundo de tela inteira, o painter é `System.blitSprite(fundo, x, y, w, h)` (API 34, placas S3: uma chamada no lugar de `setClip` + `useSprite` + `pushSprite` + `useSprite(0)` + `clearClip` por caixa); detecte e mantenha o caminho de 5 chamadas para firmware antigo.
 - `E.dirty.full()` repinta o fundo inteiro no próximo quadro (troca de cena e flash de tela cheia fazem por você); a camada desliga sozinha a cada troca de cena.
 

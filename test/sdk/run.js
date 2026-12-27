@@ -197,7 +197,7 @@ function check(name, ok, detail) {
     var { decodePng } = require('../../tools/sdk/lib/png.js');
     // fundo do Arrasa do Studio: PNG de PALETA 480x480 (antes vinha do
     // hub_apps/Arrasa, removido na consolidacao dos jogos)
-    var fundo = decodePng(fs.readFileSync(path.join(ROOT, 'studio_games/Arrasa/Assets/Sprites/fundo.png')));
+    var fundo = decodePng(fs.readFileSync(path.join(ROOT, 'open_apps/studio_games/Arrasa/Assets/Sprites/fundo.png')));
     var coresFundo = new Set();
     for (var pc = 0; pc < fundo.rgba.length; pc += 4) coresFundo.add(fundo.rgba[pc] + ',' + fundo.rgba[pc + 1] + ',' + fundo.rgba[pc + 2]);
     check('decodePng le PNG de PALETA real (fundo 480x480, varias cores)',
@@ -680,7 +680,7 @@ function check(name, ok, detail) {
 
 // --- Detona (arena/ia/niveis) e Arrasa (mundo/niveis) ---------------------
 // As simulacoes destes dois blocos rodavam os modulos das copias PLANAS de
-// hub_apps/, removidas na consolidacao (os jogos vivem so em studio_games/,
+// hub_apps/, removidas na consolidacao (os jogos vivem so em open_apps/studio_games/,
 // como projeto do Studio). O invariante que importava — "o corpo nunca entra
 // em parede" — virou verificacao por quadro em test/studio/run.js, rodando o
 // jogo de verdade; os contratos do P.rigid seguem cobertos logo abaixo.
@@ -2973,7 +2973,7 @@ function depsSize(nomes) {
     // vivem como PROJETO do Studio: builda e mede o pacote gerado.
     var buildProject = require('../../tools/studio/lib/build').buildProject;
     ['Supernova', 'Detona'].forEach(function (nome) {
-        var b = buildProject(path.join(ROOT, 'studio_games', nome), {});
+        var b = buildProject(path.join(ROOT, 'open_apps/studio_games', nome), {});
         var total = 0;
         fs.readdirSync(b.dir).forEach(function (f) {
             if (/\.js$/.test(f)) total += JSSTRIP.strip(fs.readFileSync(path.join(b.dir, f))).length;

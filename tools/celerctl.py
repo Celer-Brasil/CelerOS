@@ -4490,7 +4490,7 @@ _DEV_ONLY = {"test.js"}
 
 # pastas que nunca sobem: .dev (telas do `celerctl dev`, fora do git),
 # _dev (fonte dev-only VERSIONADA ao lado do app: pipeline de arte, renders
-# brutos — ex. studio_games/<jogo>/_dev) e native/ (as fontes do core de
+# brutos — ex. open_apps/studio_games/<jogo>/_dev) e native/ (as fontes do core de
 # logica: o pacote leva so o core.bin compilado). O hub ja e flat (so a raiz)
 _DEV_DIRS = (".dev", "_dev", "native")
 

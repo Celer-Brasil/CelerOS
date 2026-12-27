@@ -83,7 +83,7 @@ Firmware 1.13.0, antes disso — a rodada do CelerKit (API JS nível 52):
 * **CelerKit UI 2.0** — apps de fábrica e do hub reescritos sobre o kit `celeros.app` (`style`, `icons`, `widgets`, `rows`, `list`, `form`, `caps`): App Store 3.0 (1.648 → 437 linhas), Settings 2.0, Installer 2.0 (instalação transacional — staging `.new`, MD5 por arquivo, rename em lote com rollback), Terminal, Snake e mais 14 apps do hub; no watch seis apps agora cabem no vidro redondo, e os apps USB do devkit-s3 também subiram no kit.
 * **WiFi virou app JS** — a tela nativa de configuração saiu do firmware: `System.openWifiSetup()` agora abre o `celeros.wifi` 2.0.0, que dirige o portal cativo nativo pelas novas chamadas `System.wifiPortalStart/Poll/Stop/Ssid`, e o `Net.wifiConnect` arma reconexão automática no sucesso. O objeto `AI` virou opção de build (Kconfig `CELEROS_JS_AI`, desligado na CYD) — apps testam com `typeof AI`. (API 52)
 * **Extras nativos de UI nas S3** — `UI.custom(id, x, y, w, h, sig, draw)`, a pilha `UI.clip`/`UI.unclip` e `UI.extras` (Kconfig `CELEROS_UI_EXTRAS`, só S3): o firmware limpa e recorta uma área declarada pelo app e só a repinta no quadro total ou quando a assinatura muda. Na CYD o kit usa o caminho base com a mesma API.
-* **Jogos viram projetos nativos do Studio** — Detona! 1.2.4, Arrasa! 2.1.3, Lenda de Celer 2.2.4 e Supernova 3.1.2 vivem como cenas/tilemaps/entidades em `studio_games/` (fonte única; as antigas cópias planas em `hub_apps/` foram removidas), com menus no `celeros.game.ui` 1.4 (E.ui.menuBox/menuCard) e slots de sprite expondo `E.spr.id` (spr 1.7.3).
+* **Jogos viram projetos nativos do Studio** — Detona! 1.2.4, Arrasa! 2.1.3, Lenda de Celer 2.2.4 e Supernova 3.1.2 vivem como cenas/tilemaps/entidades em `open_apps/studio_games/` (fonte única; as antigas cópias planas em `hub_apps/` foram removidas), com menus no `celeros.game.ui` 1.4 (E.ui.menuBox/menuCard) e slots de sprite expondo `E.spr.id` (spr 1.7.3).
 * **Modo programa do Celer Studio** — projetos `runtime:"app"` geram apps de telas Kui sem dependência de engine (cabem na CYD), o copiloto de IA embutido (`studio ai`) edita o projeto, scripts exportam props tipados e a imagem de dados de fábrica vai minificada para as placas de 4 MB caberem o kit inteiro.
 
 Firmware 1.12.0, antes disso — a rodada da forense (API JS nível 51):
@@ -272,7 +272,7 @@ clonar com `--recurse-submodules` ou rodar `git submodule update --init`.
 
 ## Apps JS e Documentação
 
-Os [apps independentes da Loja](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) e [os três projetos 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) vivem no **CelerOS-OpenApps**. Os apps de fábrica ficam em `data/apps` e nas pastas das placas. Os pacotes vinculados aos núcleos nativos do OS ficam em `hub_apps`.
+Os [apps independentes da Loja](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) e [os três projetos 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) vivem no **CelerOS-OpenApps**. Os apps de fábrica ficam em `data/apps` e nas pastas das placas. Explore [os jogos do Studio](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/studio_games), [os exemplos de programas](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/studio_apps) e [os jogos nativos da Guition S31](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native). O SDK, os emuladores e o teste do carregador nativo ficam no CelerOS.
 
 Para testar a versão dos apps usada por este checkout, rode
 

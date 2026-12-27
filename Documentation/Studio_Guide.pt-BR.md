@@ -222,7 +222,7 @@ chaveados pelo `fid` da entidade do prefab:
 
 Aninhamento é achatado recursivamente no build (limite 4 níveis).
 
-## Remontagens nativas (`studio_games/`)
+## Remontagens nativas (`open_apps/studio_games/`)
 
 Os quatro jogos maiores são **projetos nativos do Studio e a fonte única**: as
 telas são cenas, as fases/salas são tilemaps e as peças/spawns são entidades.
@@ -232,10 +232,10 @@ destes projetos, então as antigas cópias planas em `hub_apps/` foram removidas
 
 | Projeto | Versão | Cenas | Extras | JS | Assets |
 |---------|--------|-------|--------|----|--------|
-| `studio_games/Detona` | 1.2.5 | 10 | 9 | 68.3 KB | 131.6 KB |
-| `studio_games/Arrasa` | 2.1.4 | 13 | 14 | 81.5 KB | 66.8 KB |
-| `studio_games/Lenda de Celer` | 2.2.5 | 23 | 12 | 115.3 KB | 245.7 KB |
-| `studio_games/Supernova` | 3.1.3 | 5 | 8 | 32.8 KB | 192.7 KB |
+| `open_apps/studio_games/Detona` | 1.2.5 | 10 | 9 | 68.3 KB | 131.6 KB |
+| `open_apps/studio_games/Arrasa` | 2.1.4 | 13 | 14 | 81.5 KB | 66.8 KB |
+| `open_apps/studio_games/Lenda de Celer` | 2.2.5 | 23 | 12 | 115.3 KB | 245.7 KB |
+| `open_apps/studio_games/Supernova` | 3.1.3 | 5 | 8 | 32.8 KB | 192.7 KB |
 
 (Versões lidas de cada `celergame.project.json`; os tamanhos de JS/Assets
 foram medidos em 2026-10-27 com o pipeline minificado — `studio build` — e
@@ -244,9 +244,9 @@ andam um pouco a cada revisão de jogabilidade.)
 Abra, edite e jogue como qualquer projeto:
 
 ```bash
-node tools/sdk/celer.js studio "studio_games/Detona" serve --open
-node tools/sdk/celer.js studio "studio_games/Detona" build
-node tools/sdk/celer.js studio "studio_games/Detona" run --frames 0,1200
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" serve --open
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" build
+node tools/sdk/celer.js studio "open_apps/studio_games/Detona" run --frames 0,1200
 # navegar menus (480x480): 300 tap 240,300 -> --input toques.txt
 ```
 
@@ -316,7 +316,7 @@ app ainda não portado. Ele grava `runtime: "legacy"` + `legacy.entry`; o
 `build` embute `templates/legacy.js`, que captura a tabela do `E.run` original,
 redireciona `E.goto`/`push`/`pop` e mantém input, módulos, timers, tweens,
 câmera, áudio e camada suja na engine. A cena no painel é só um cartão nesse
-modo. Os quatro projetos em `studio_games/` não usam mais a bridge; ela segue
+modo. Os quatro projetos em `open_apps/studio_games/` não usam mais a bridge; ela segue
 testada para a ferramenta não regredir.
 
 ## Componentes
@@ -472,8 +472,8 @@ script. `ai.*` exige permissão `net`, `ai.vision` também `fs`, e `mic.record`
 exige `mic` — a validação cobra isso. Sem o objeto no aparelho (ou sem a
 permissão) o widget se esconde e o estado recebe o erro.
 
-Para ver: `studio_apps/Painel` (painel do dispositivo) e
-`studio_apps/Assistente` (chat por texto e voz).
+Para ver: `open_apps/studio_apps/Painel` (painel do dispositivo) e
+`open_apps/studio_apps/Assistente` (chat por texto e voz).
 
 ## Copiloto de IA
 
@@ -757,7 +757,7 @@ Os assets são filtrados pelo build, copiados sem perda e comprimidos no ZIP
   atlas (arrastar regiões arbitrárias) e uma view dedicada de edição de prefab
   ainda são os próximos passos; até lá use lotes de
   `asset.set`/`component.set`/ops.
-- Os quatro projetos em `studio_games/` são nativos: cenas, tilemaps e
+- Os quatro projetos em `open_apps/studio_games/` são nativos: cenas, tilemaps e
   entidades alimentam o runtime. A bridge legada é opcional e só vale para
   projetos criados com `import-game`. Transições visuais ainda não são
   emitidas pelo runner nativo (o controlador pode desenhar o próprio fade).
@@ -783,6 +783,6 @@ frames diferentes quando um script move uma entidade), achatamento de prefab e
 equivalência CLI x HTTP, a API de cena nativa (`settings.data`/`settings.assets`,
 componente `data`, arg do `ctx.go`, `find`/`tm`/`solidAt`/`rectSolid`, sólidos
 por tile e colisão após `map.set`), build+execução headless dos quatro jogos
-de `studio_games/`, e a bridge legada (import-game, captura do E.run original,
+de `open_apps/studio_games/`, e a bridge legada (import-game, captura do E.run original,
 troca de cena via E.goto, bases de asset do pacote). O CI roda antes da matriz
 de firmware.

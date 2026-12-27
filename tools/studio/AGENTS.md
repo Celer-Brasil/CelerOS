@@ -79,10 +79,10 @@ Docs: `Documentation/Studio_Guide.md` (EN) e `.pt-BR.md` (manter em sincronia).
 | `E.slots` | automatico no spr; nenhum codigo do Studio mexe em `_used` |
 | `celeros.game.scene` | opcional para scripts (o projeto pode declarar); o runner do Studio ainda achata prefabs e nao o exige |
 
-## PROJETOS NATIVOS (`studio_games`)
+## PROJETOS NATIVOS (`open_apps/studio_games`)
 - Os 4 jogos maiores sao projetos **nativos**: `Detona` (1.0.0, 9 cenas),
   `Arrasa` (2.0.0, 13), `Lenda de Celer` (2.0.0, 23) e `Supernova` (3.0.0, 5);
-  ver `studio_games/README.md`. As cenas/tilemaps/entidades sao a fonte do
+  ver `open_apps/studio_games/README.md`. As cenas/tilemaps/entidades sao a fonte do
   runtime; os controladores vivem em `Assets/Scripts/*.js`.
 - **API de cena**: `settings.data` (JSON da cena), `settings.assets` (assets
   carregados para scripts), componente `data` (`entity.data`). O `ctx` do
@@ -114,7 +114,7 @@ Docs: `Documentation/Studio_Guide.md` (EN) e `.pt-BR.md` (manter em sincronia).
   (`/local/apps/<pkg>/`, `/sd/...`) entrarem antes dos bases do app.
 - A cena do Studio e um CARTAO: edicoes de entidade/tilemap/prefab NAO afetam
   o runtime legado. Assets/scripts sim. Use a bridge so para um app ainda nao
-  portado; os quatro `studio_games/` ja sao nativos.
+  portado; os quatro `open_apps/studio_games/` ja sao nativos.
 
 ## MODO PROGRAMA (`runtime: "app"`)
 - Cada `*.scene.json` e uma TELA; cada entidade e um widget com `transform.x/y`
@@ -137,8 +137,8 @@ Docs: `Documentation/Studio_Guide.md` (EN) e `.pt-BR.md` (manter em sincronia).
   `mic.record` grava WAV base64 em `key` (hold ou toggle).
 - **Permissoes cobradas pela validacao**: `ai.*` -> `net`, `ai.vision` -> `fs`,
   `mic.record` -> `mic`, `ui.image`/musica de tela -> `fs`.
-- Exemplos versionados: `studio_apps/Painel` e `studio_apps/Assistente`
-  (ver `studio_apps/README.md`). Viram teste no `test/studio`.
+- Exemplos versionados: `open_apps/studio_apps/Painel` e `open_apps/studio_apps/Assistente`
+  (ver `open_apps/studio_apps/README.md`). Viram teste no `test/studio`.
 
 ## COMO ESTENDER
 ### Componente novo
@@ -261,9 +261,9 @@ sem alinhar com o dono do arquivo: e trabalho em voo.
   **modo programa** (init --app, app.json sem deps/psram, app.data.js, script
   de tela com eventos, toggle/slider/lista, persistencia em Storage, `go`/
   voltar do header, validacao cruzada de modos, props tipados), os dois
-  `studio_apps/` (Painel navega; Assistente manda `input_audio` e chama
+  `open_apps/studio_apps/` (Painel navega; Assistente manda `input_audio` e chama
   `AI.speak`), **copiloto** (parser/guardrails/retry, HTTP com provedor falso,
-  CLI sem chave), build+run dos 4 jogos de `studio_games/`, deploy/app.zip
+  CLI sem chave), build+run dos 4 jogos de `open_apps/studio_games/`, deploy/app.zip
   deterministico (com deps.json cobrindo todo require compartilhado) e a
   bridge legada.
 - `node tools/sdk/celer.js check` cobre drift de types/renderer/deps.
@@ -288,4 +288,4 @@ sem alinhar com o dono do arquivo: e trabalho em voo.
   diff fica sujo).
 - Editar a cena de um projeto `runtime: "legacy"` esperando mudar o jogo: o
   runtime legado usa o main/scripts originais, nao a cena. Os 4 jogos de
-  `studio_games/` ja sao nativos; a bridge so serve para um app nao portado.
+  `open_apps/studio_games/` ja sao nativos; a bridge so serve para um app nao portado.

@@ -7,10 +7,11 @@
         return;
     }
     var G = require('geometry'), P = require('paper'), T = System.theme();
+    var D = require('drafting')(G,P), more = false, freeDim = false, dimRefs = [];
     var X = P.right, Y = P.bottom, label = P.label, meters = P.meters;
     var icon = require('icons'), pan = false, ortho = false, aqua = 0x2EB9;
-    var names = {pan: 'Mover', lot: 'Terreno', room: 'Cômodo', line: 'Linha', dim: 'Cota', edit: 'Editar'};
-    var modes = ['lot', 'room', 'line', 'dim', 'edit', 'pan'], steps = [50, 100, 10, 5], stepIndex = 0;
+    var names = {more:'Mais', trim:'Trim', split:'Split', pan: 'Mover', lot: 'Terreno', room: 'Cômodo', line: 'Linha', dim: 'Cota', edit: 'Editar'};
+    var modes = ['lot', 'room', 'line', 'dim', 'edit', 'pan', 'more'], steps = [50, 100, 10, 5], stepIndex = 0;
     var items, draft, selected, tool, file, saved, undo, redo, drag, automatic = true;
     var message = '', files = null, search = '', page = 0, dir = typeof FS === 'undefined' ? '' : FS.appData();
     function example() {
@@ -23,6 +24,7 @@
         ];
     }
     function reset(list, title) {
+        more = freeDim = false; dimRefs = [];
         items = list; file = title; saved = JSON.stringify(items);
         draft = []; undo = []; redo = []; files = null; selected = items.length ? 0 : -1;
         tool = items.length ? 'edit' : 'lot'; message = ''; drag = null; pan = false;
@@ -73,6 +75,7 @@
         if (discard()) reset(doc.items, path.slice(dir.length, -5));
     }
     function commit(next, index) {
+        next = G.follow(next);
         if (!G.valid({version: 1, items: next})) return warn('Limite de 80 objetos ou 256 pontos.');
         var previous = JSON.stringify(items);
         if (JSON.stringify(next) === previous) return;
@@ -80,6 +83,7 @@
         if (undo.length > 24) undo.shift();
         items = next; selected = index; redo = []; draft = [];
         UI.invalidate();
+        return true;
     }
     function change(e, i) {
         var reason = G.error(e);
@@ -99,7 +103,8 @@
         var hit = null, best = 17;
         function consider(p, i, j) {
             var d = G.distance(P.screen(p), [x, y]);
-            if (d < best || (hit && i === selected && d === best)) { hit = {p: p, i: i, j: j}; best = d; }
+            if (items[i].refs && items[i].refs[j]) return;
+            if (d < best || (hit && d === best && (i === selected || (items[hit.i].kind === 'dim' && hit.i !== selected)))) { hit = {p: p, i: i, j: j}; best = d; }
         }
         for (var i = items.length - 1; i >= 0; i--) {
             if (i === skip) continue;
@@ -149,8 +154,8 @@
                 var d = G.segmentDistance(P.screen(a), P.screen(b), [x, y]);
                 if (d <= best) { best = d; index = i; }
             }
-            G.edges(e, check);
-            if (e.kind === 'dim') {
+            if (e.kind !== 'dim') G.edges(e, check);
+            else {
                 var q = G.offset(e.p[0], e.p[1], e.off);
                 check(q[0], q[1]);
             }
@@ -167,7 +172,7 @@
     }
     function closeLot() { change({kind: 'lot', p: draft.slice()}, items.length); }
     function add(p) {
-        var a = draft[0], b = draft[1];
+        var a = draft[0];
         if (!a) { draft.push(p); selected = -1; return; }
         if (tool === 'lot') {
             if (G.same(a, p) && draft.length >= 3) return closeLot();
@@ -175,11 +180,6 @@
             for (var i = 0; i < draft.length; i++)
                 if (G.same(draft[i], p)) return warn('Escolha outro ponto.');
             draft.push(p);
-        } else if (tool === 'dim') {
-            if (!b) {
-                if (G.same(a, p)) return warn('Escolha outro ponto.');
-                draft.push(p);
-            } else change({kind: 'dim', p: [a, b], off: Math.round(G.cross(a, b, p) / G.distance(a, b))}, items.length);
         } else change({kind: tool, p: [a, p]}, items.length);
     }
     var pad = null, designer = null;
@@ -197,14 +197,22 @@
     }
     function previewMeasure(obj) {
         var list = items.slice(), index = tool === 'edit' ? selected : items.length;
+        if (obj && obj.kind === 'dim') {
+            var refs = tool === 'edit' ? items[selected].refs : dimRefs;
+            obj = dimension(obj.p,refs || [],obj.off);
+        }
         if (obj) list[index] = obj;
-        P.preview(list, obj ? index : -1, draft, steps[stepIndex], automatic);
+        P.preview(G.follow(list), obj ? index : -1, tool === 'dim' ? [] : draft, steps[stepIndex], automatic);
     }
     function finishMeasure(obj, error) {
         pad = null;
         UI.invalidate();
         if (error) return warn(error);
         if (!obj) return;
+        if (obj.kind === 'dim') {
+            var refs = tool === 'edit' ? items[selected].refs : dimRefs;
+            if (refs && (refs[0] || refs[1])) obj.refs = refs.slice();
+        }
         if (tool === 'lot' && obj.kind === 'line') {
             if (!draft.length) add(obj.p[0]);
             add(obj.p[1]);
@@ -222,14 +230,80 @@
     }
     function moved(hit, p) {
         var e = items[hit.i], copy = G.translate(e, 0, 0);
-        if (e.kind === 'room') copy.p = [p, G.points(e)[(hit.j + 2) % 4]];
+        if (e.kind === 'room') {
+            // Cada alca controla um X e um Y. Preservar a numeracao dos cantos.
+            copy.p[hit.j === 1 || hit.j === 2 ? 1 : 0][0] = p[0];
+            copy.p[hit.j >= 2 ? 1 : 0][1] = p[1];
+        }
         else copy.p[hit.j] = p;
         return copy;
+    }
+    function cutting() { return tool === 'trim' || tool === 'split'; }
+    function dimPoint(x, y, base, whole) {
+        var hit = !freeDim && D.target(items,x,y,base,whole);
+        if (hit) return hit;
+        var d = {};
+        return {p:snap(x,y,-1,null,d), ref:null, lock:d.lock};
+    }
+    function previewDim(d,x,y) {
+        var path = draft.slice(), refs = dimRefs.slice(0,path.length);
+        var first = d.first, q;
+        if (!path.length) {
+            if (first.refs) { path = first.p; refs = first.refs; }
+            else { path.push(first.p); refs.push(first.ref); }
+        }
+        d.lock = first ? first.lock : '';
+        d.place = false;
+        if (path.length === 2 && (draft.length === 2 || d.active)) {
+            var pos = P.world(x,y), step = steps[stepIndex];
+            // O afastamento segue a normal ao lado, mesmo em diagonais.
+            d.off = Math.round(G.cross(path[0],path[1],pos) / G.distance(path[0],path[1]) / step) * step;
+            d.place = true;
+            d.lock = '';
+        } else if (path.length === 1 && (draft.length || d.active)) {
+            q = dimPoint(x,y,path[0],false);
+            d.lock = q.lock;
+            if (!G.same(path[0],q.p)) { path.push(q.p); refs.push(q.ref); }
+        }
+        d.path = path; d.refs = refs;
+        d.point = d.place || (first && first.refs) ? null : q ? q.p : path[0];
+    }
+    function defaultOffset(path, refs) {
+        var gap = Math.max(1, Math.round(P.world(42,0)[0] - P.world(0,0)[0]));
+        if (refs[0] && refs[1] && refs[0][0] === refs[1][0]) {
+            var e = items[refs[0][0]];
+            if (e.kind === 'room' || e.kind === 'lot') {
+                var mid = G.lerp(path[0],path[1],0.5);
+                var side = G.offset(path[0],path[1],1)[0];
+                if (G.contains(e,[mid[0]+side[0]-path[0][0],mid[1]+side[1]-path[0][1]])) gap = -gap;
+            }
+        }
+        var p = G.offset(path[0], path[1], gap);
+        return p.every(function(q) {
+            var v = P.screen(q);
+            return P.inside(v[0],v[1]);
+        }) ? gap : -gap;
+    }
+    function dimension(path, refs, off) {
+        var dim = {kind:'dim',p:path,off:off};
+        if (refs[0] || refs[1]) dim.refs = refs.slice();
+        return dim;
+    }
+    function pendingDim() {
+        var d = drag && drag.path ? drag : null;
+        var path = d ? d.path : draft;
+        if (tool !== 'dim' || path.length !== 2) return null;
+        var refs = d ? d.refs : dimRefs;
+        return dimension(path,refs,d && d.place ? d.off : defaultOffset(path,refs));
     }
     function beginDrag(t) {
         var x = t.sx, y = t.sy;
         var d = {x: x, y: y, navigate: pan};
-        if (pan) return d;
+        if (pan || cutting()) return d;
+        if (tool === 'dim') {
+            if (!draft.length) d.first = dimPoint(x,y,null,true);
+            return d;
+        }
         if (tool === 'edit') {
             d.hit = nearest(x, y);
             d.index = d.hit ? d.hit.i : select(x, y);
@@ -243,12 +317,23 @@
         if (d.navigate) {
             if (!d.active) return;
             P.pan(x - d.x, y - d.y);
+        } else if (cutting()) {
+            d.cut = D.plan(items,x,y,tool,steps[stepIndex],d);
+        } else if (tool === 'dim') {
+            previewDim(d,x,y);
         } else if (tool === 'edit') {
             if (!d.active) return;
             selected = d.index;
             if (d.hit) {
                 d.point = snap(x, y, selected, null, d);
                 d.preview = moved(d.hit, d.point);
+                if (d.preview.kind === 'dim') {
+                    var link = D.target(items,x,y,null,false);
+                    var refs = (items[selected].refs || [null,null]).slice();
+                    refs[d.hit.j] = link ? link.ref : null;
+                    if (link) d.preview.p[d.hit.j] = d.point = link.p;
+                    if (refs[0] || refs[1]) d.preview.refs = refs;
+                }
             } else {
                 var a = P.world(t.sx, t.sy), b = P.world(x, y), step = steps[stepIndex];
                 var e = items[selected];
@@ -256,7 +341,7 @@
                     // Mover a linha de chamada nao desloca os pontos medidos.
                     var u = e.p[0], v = e.p[1];
                     var delta = (G.cross(u, v, b) - G.cross(u, v, a)) / G.distance(u, v);
-                    d.preview = {kind: 'dim', p: e.p, off: e.off + Math.round(delta / step) * step};
+                    d.preview = dimension(e.p, e.refs || [], e.off + Math.round(delta / step) * step);
                 } else d.preview = G.translate(e, Math.round((b[0] - a[0]) / step) * step,
                                                Math.round((b[1] - a[1]) / step) * step);
             }
@@ -268,6 +353,10 @@
         UI.invalidate();
     }
     function input(t) {
+        if (more) {
+            if (t.released && P.inside(t.sx,t.sy)) { more = false; UI.invalidate(); }
+            return;
+        }
         if ((!t.down && !t.released) || !P.inside(t.sx, t.sy)) return;
         if (t.down) {
             if (!drag) {
@@ -282,7 +371,19 @@
         if (!d) return;
         UI.invalidate();
         if (pan || !P.inside(t.x, t.y)) return;
-        if (tool === 'edit') {
+        if (cutting()) {
+            if (d.cut.error) return warn(d.cut.error);
+            var next = D.apply(items,d.cut);
+            var reason = G.error(next[d.cut.i]);
+            if (reason) return warn(reason);
+            if (commit(next,d.cut.i)) warn(tool === 'trim' ? 'Trecho aparado. Desfazer restaura a linha.' : 'Divisão concluída. Use Editar para mover os pontos.');
+        } else if (tool === 'dim') {
+            if (d.place) change(dimension(d.path,d.refs,d.off),items.length);
+            else {
+                if (draft.length && d.path.length === 1) return warn('Escolha outro ponto.');
+                draft = d.path; dimRefs = d.refs; selected = -1;
+            }
+        } else if (tool === 'edit') {
             if (d.preview) change(d.preview, d.index);
             else if (!d.active) selected = d.index;
         } else {
@@ -291,12 +392,17 @@
         }
     }
     function hint() {
+        if (more) return 'Escolha uma ferramenta ou toque na folha para voltar.';
         if (message) return message;
         if (pan) return 'Arraste a folha. Toque em Mover de novo para retomar o traço.';
+        if (tool === 'trim') return 'Toque no trecho a remover. Segure para conferir o corte em vermelho.';
+        if (tool === 'split') return 'Toque numa linha ou no lado de um terreno para dividir. Arraste para ajustar.';
         if (tool === 'edit' && items[selected] && items[selected].kind === 'dim')
-            return 'Arraste a cota para afastá-la. Mova as pontas para alterar a medida.';
+            return items[selected].refs ? 'Arraste a cota para afastar. Soltar desvincula as pontas da planta.' :
+                'Arraste a cota para afastá-la. Mova as pontas para alterar a medida.';
         if (tool === 'edit') return 'Toque para selecionar. Arraste um canto para editar ou o centro para mover.';
-        if (tool === 'dim') return ['Arraste entre os pontos a medir ou toque em cada um.', 'Toque no fim da medida.', 'Posicione a cota ou digite o afastamento.'][draft.length];
+        if (tool === 'dim') return [freeDim ? 'Cota livre. Toque nos extremos ou arraste entre eles.' :
+            'Arraste um lado para cotá-lo ou toque em dois cantos.', 'Toque no segundo ponto ou em uma linha.', 'Toque para posicionar a cota ou digite o afastamento.'][draft.length];
         if (tool === 'room') return draft.length ? 'Toque no canto oposto.' : 'Arraste na diagonal ou toque em dois cantos opostos.';
         if (tool === 'line') return draft.length ? 'Toque no ponto final ou informe comprimento e ângulo.' : 'Arraste para traçar a linha ou toque em cada extremo.';
         if (!draft.length) return 'Arraste o primeiro lado ou toque nos vértices do terreno.';
@@ -337,15 +443,16 @@
         }
         if (button('Voltar', x, Y + 24, 220, 54)) files = null;
     }
-    function details(e) {
+    function details(e, pending) {
         var x = X + 16, kind = e ? e.kind : tool, title = e && e.name || names[kind];
         var rows = [], big = '', caption = '', a = draft[draft.length - 1], n = draft.length;
         var point = drag && drag.point;
+        if (pending) {
+            e = pending; point = null; kind = 'dim'; title = 'Cota';
+        }
         if (point && tool !== 'edit') {
             if (!a && drag.active) a = drag.start;
             if (a && tool === 'room') e = {kind: 'room', p: [a, point]};
-            else if (a && tool === 'dim' && n === 2)
-                e = {kind: 'dim', p: draft, off: G.cross(draft[0], a, point) / G.distance(draft[0], a)};
             else e = null;
             kind = tool; title = names[kind];
         }
@@ -359,7 +466,8 @@
                                ['Profundidade', meters(Math.abs(e.p[0][1] - e.p[1][1]))]);
             } else {
                 caption = 'COMPRIMENTO'; big = meters(m.length);
-                if (kind === 'dim') rows.push(['Afastamento', meters(e.off)]);
+                if (kind === 'dim') rows.push(['Afastamento', meters(e.off)],
+                    ['Vínculo', e.refs ? e.refs[0] && e.refs[1] ? '2 pontos' : '1 ponto' : 'Livre']);
                 else rows.push(['Ângulo', Math.round(Math.atan2(e.p[1][1] - e.p[0][1], e.p[1][0] - e.p[0][0]) * 180 / Math.PI) + '°']);
             }
         } else {
@@ -388,10 +496,12 @@
         if (drag && drag.preview) {
             list = items.slice();
             list[drag.index] = drag.preview;
+            list = G.follow(list);
         }
-        P.render(list, drag && drag.point && tool !== 'edit' ? -1 : selected,
-                 draft, steps[stepIndex], automatic, tool, drag);
-        details(list[selected]);
+        var pending = pendingDim();
+        P.render(list, pending || drag && drag.point && tool !== 'edit' ? -1 : selected,
+                 draft, steps[stepIndex], automatic, tool, drag, pending);
+        if (!more && (!cutting() || pan)) details(list[selected], pending);
         System.fillRoundRect(14, 13, 38, 38, 9, aqua);
         icon('ruler', 34, 32, T.onAccent);
         label('Croqui', 64, 21, T.text, 4, 2);
@@ -429,7 +539,8 @@
                 if (pict('keyboard', 'Nome', x, 265, 104, 48)) return renameRoom();
                 if (button('Medidas', x + 112, 265, 108, 48, true)) return measure();
             } else if (e && e.kind === 'dim') {
-                if (button('Afastamento', x, 265, 220, 48, true)) return measure();
+                if (button(e.refs ? 'Afastar' : 'Afastamento', x, 265, e.refs ? 112 : 220, 48, true)) return measure();
+                if (e.refs && button('Soltar', x+120, 265, 100, 48)) return change(G.translate(e,0,0),selected);
             } else if (e && (rectangular(e) || e.kind === 'line')) {
                 if (button('Medidas', x, 265, 220, 48, true)) return measure(e.kind === 'lot');
             }
@@ -439,10 +550,12 @@
             }
             if (button('Excluir', x + 112, 321, 108, 48, false, !e)) {
                 var next = items.slice();
-                next.splice(selected, 1); commit(next, -1);
+                next[selected] = null; commit(next, -1);
             }
         } else {
             if (tool === 'dim') {
+                if (!draft.length && button(freeDim ? 'Modo livre' : 'Vincular cotas', x, 265, 220, 48, !freeDim)) freeDim = !freeDim;
+                if (draft.length === 2 && button('Aceitar', x, 321, 104, 48)) return change(pendingDim(),items.length);
                 if (draft.length === 2 && button('Afastamento', x, 265, 220, 48, true)) return measure();
             } else if (button(tool === 'lot' ? 'Lado e ângulo' : 'Medidas', x, 265, 220, 48, true)) return measure();
             if (tool === 'lot') {
@@ -464,6 +577,43 @@
         }
         UI.invalidate();
     }
+    function choose(mode) {
+        more = false;
+        if (mode === 'pan') { pan = !pan; return; }
+        pan = false;
+        if (mode === tool) return;
+        if (draft.length && !confirm('Traço em andamento', 'Cancelar os pontos do traço atual?', 'Cancelar traço')) return;
+        tool = mode; draft = []; dimRefs = []; freeDim = false;
+        if (mode !== 'edit') selected = -1;
+    }
+    function morePanel(x) {
+        if (full) {
+            icon('more', x + 14, 95, aqua);
+            label('Mais', x + 42, 95, T.text, 4, 2);
+            label('Apare até o cruzamento.', x, 211, T.textDim);
+            label('Divida uma linha ou um', x, 323, T.textDim);
+            label('lado de terreno.', x, 343, T.textDim);
+            label('Meça um lado ou a distância', x, 459, T.textDim);
+            label('entre dois pontos.', x, 479, T.textDim);
+        }
+        if (pict('trim','Trim',x,133,220,60,tool === 'trim')) return choose('trim');
+        if (pict('split','Split',x,245,220,60,tool === 'split')) return choose('split');
+        if (pict('dim','Cota',x,380,220,60,tool === 'dim')) return choose('dim');
+        if (button('Voltar',x,526,220,60)) more = false;
+    }
+    function cutPanel(x) {
+        var trim = tool === 'trim';
+        if (full) {
+            icon(tool,x+14,94,aqua);
+            label(names[tool],x+42,94,T.text,4,2);
+            label(trim ? 'Toque na parte da linha' : 'Toque na linha ou no',x,142,T.text);
+            label(trim ? 'que quer remover.' : 'lado para dividir.',x,163,T.text);
+            label('Segure para ver a prévia.',x,205,T.textDim);
+            label('Solte fora para cancelar.',x,226,T.textDim);
+        }
+        if (pict(trim ? 'split' : 'trim',trim ? 'Split' : 'Trim',x,265,220,48)) choose(trim ? 'split' : 'trim');
+        if (button('Concluir',x,321,220,48,true)) choose('edit');
+    }
     function controls() {
         var talk = pict('mic', 'Falar IA', 175, 5, 90, 54, true, false, true);
         if (talk || pict('keyboard', 'Texto IA', 273, 5, 71, 54, false, false, true)) {
@@ -481,21 +631,21 @@
         if (pict('undo', 'Desfazer', X - 54, 5, 96, 54, false, !undo.length && !draft.length, true)) history(undo, redo);
         if (pict('redo', 'Refazer', X + 50, 5, 96, 54, false, !redo.length || draft.length, true)) history(redo, undo);
         if (pict('exit', 'Sair', X + 166, 5, 72, 54, false, false, true) && discard()) System.exitApp();
-        var w = Math.floor((X - 12) / modes.length);
+        var left = 10, widths = [123,124,115,112,112,108,X-704];
         for (var i = 0; i < modes.length; i++) {
-            var mode = modes[i];
-            if (pict(mode, names[mode], 10 + w * i, Y + 33, w - 7, 66, mode === (pan ? 'pan' : tool), false, true)) {
-                if (mode === 'pan') { pan = !pan; return; }
-                pan = false;
-                if (mode === tool) return;
-                if (draft.length && !confirm('Traço em andamento', 'Cancelar os pontos do traço atual?', 'Cancelar traço')) return;
-                tool = mode; draft = [];
-                if (mode !== 'edit') selected = -1;
+            var mode = modes[i], w = widths[i];
+            var on = mode === 'more' ? more || (!pan && cutting()) : !more && mode === (pan ? 'pan' : tool);
+            if (pict(mode,names[mode],left,Y+33,w-6,66,on,false,true)) {
+                if (mode === 'more') more = !more;
+                else choose(mode);
                 return;
             }
+            left += w;
         }
         var x = X + 16;
-        actions(x);
+        if (more) return morePanel(x);
+        if (cutting() && !pan) cutPanel(x);
+        else actions(x);
         if (pict('grid', 'Grade  ' + meters(steps[stepIndex]), x, 396, 220, 50)) stepIndex = (stepIndex + 1) % steps.length;
         if (pict('ortho', 'Orto', x, 454, 104, 54, ortho)) ortho = !ortho;
         if (pict('dim', 'Cotas', x + 112, 454, 108, 54, automatic)) automatic = !automatic;

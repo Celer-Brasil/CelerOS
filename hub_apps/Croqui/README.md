@@ -24,8 +24,25 @@ O Croqui só aceita operações de desenho válidas. Confira também se a distri
 2. Toque em **Retângulo** e digite `12,50`. Use **Próximo**, digite `20` e confirme. A prévia mostra 250 m² e perímetro de 65 m. Toque em **Aplicar**. O canto inferior esquerdo fica em (0, 0), a menos que você já tenha colocado um ponto.
 3. Escolha **Cômodo** e arraste na diagonal entre dois cantos opostos. Para entrar com valores exatos, toque no primeiro canto e em **Medidas**.
 4. Escolha **Editar**, toque dentro do cômodo e use **Nome** para identificá-lo. O desenho mostra o nome e a área onde houver espaço.
-5. Para cotar um recuo, escolha **Cota**. Arraste entre os extremos da distância ou toque em cada um. Toque onde a linha de cota deve ficar ou use **Afastamento** para digitar a distância em metros. **Inverter lado** troca o sinal e mantém as pontas fixas.
+5. Para cotar um recuo, escolha **Cota**. Toque no canto do cômodo e depois no lado do terreno para medir a perpendicular. Toque onde a linha de cota deve ficar ou use **Afastamento** para digitar a distância em metros. **Inverter lado** troca o sinal e mantém as pontas fixas.
 6. Toque em **Salvar** e dê um nome ao projeto. Salve antes de fechar pelo sistema. O app não salva automaticamente.
+
+## Mais, Trim e Split
+
+Abra **Mais** no canto direito da barra de desenho. Mantenha o dedo sobre o traço para ver a prévia, deslize para ajustar e solte para executar. Solte fora da folha para cancelar. Cada corte pode ser desfeito em uma etapa.
+
+- **Trim** remove o trecho da linha aberta em que você tocou. Linhas, lados de terrenos e paredes de cômodos funcionam como limites. Com um cruzamento, toque na sobra. Com dois, toque entre eles para abrir um vão. Sem cruzamentos a linha permanece inteira.
+- **Split** separa uma linha em duas no ponto escolhido. O encaixe prioriza os cruzamentos, depois o meio e a grade. No contorno de um terreno, insere um vértice que pode ser arrastado em **Editar**. Os cômodos permanecem retangulares.
+- Toque em **Concluir** para voltar à edição. Os cortes usam a precisão de um centímetro do desenho.
+
+## Cotas vinculadas
+
+Escolha **Cota** na barra inferior ou no menu **Mais**.
+
+- Para medir um lado inteiro, arraste a partir do meio da linha ou da parede até onde quer a cota. Também pode tocar no lado e depois em **Aceitar**, na folha para posicionar ou em **Afastamento** para digitar a distância.
+- Para medir entre cantos, toque em cada um. Para um recuo, toque no canto e depois no interior da linha de referência. Se a perpendicular cair dentro do segmento, a cota acompanha essa projeção. Para medir metade de um lado, toque no canto e depois no ponto médio do mesmo lado.
+- As pontas vinculadas acompanham os objetos ao mover ou redimensionar, inclusive ao reabrir o projeto. Ao apagar um objeto, a ponta correspondente permanece na última posição. Uma cota de comprimento total continua entre os extremos externos depois de um Split.
+- Em **Editar**, arraste a linha laranja para afastá-la. Arrastar um canto vinculado edita a planta. Para tornar uma cota independente, selecione a linha laranja e toque em **Soltar**. Para começar sem criar vínculos, desative **Vincular cotas** antes do primeiro ponto. As cotas antigas permanecem livres.
 
 ## Teclado e medidas
 
@@ -42,7 +59,7 @@ O Croqui usa o teclado do CelerOS. No S31 com teclado dividido, as duas metades 
 - **Orto** alinha os lados do terreno e as linhas à horizontal ou à vertical. O encaixe de fechamento leva ao primeiro vértice. As medidas digitadas prevalecem sobre a grade e o modo ortogonal.
 - Use **Lado e ângulo** em Terreno ou **Medidas** em Linha para informar comprimento e ângulo absoluto. Use 0° para a direita, 90° para cima, 180° para a esquerda e 270° para baixo. Use **+/-** para inverter o sinal. As coordenadas são arredondadas ao centímetro.
 - **Editar** mantém o último objeto selecionado. Toque na borda ou no interior de outro objeto para selecioná-lo. Arraste um vértice para mudar o contorno ou arraste pelo centro para mover o objeto. **Duplicar** cria uma cópia deslocada. **Medidas** redimensiona cômodos, terrenos retangulares alinhados aos eixos e linhas.
-- Cada objeto é independente. Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis do terreno. Elas acompanham o contorno. As cotas manuais em laranja mantêm seus próprios extremos. Arraste a linha para mudar o afastamento ou uma ponta para alterar a distância.
+- Mover o terreno preserva a posição dos cômodos. **Cotas** mostra ou oculta as cotas azuis automáticas. Uma cota laranja vinculada ao lado inteiro substitui a automática desse lado na folha e no DXF.
 - **Mover** desloca a folha sem perder o traço em andamento. Toque de novo para continuar desenhando. **+** e **-** mudam o zoom. **Ajustar** enquadra o desenho. **Grade** alterna o passo do encaixe. Em escalas menores, a tela omite algumas linhas da grade e cotas de lados curtos. Aproxime para vê-las.
 - Cada arquivo admite até 80 objetos, 256 pontos armazenados e 64 vértices por terreno. O histórico mantém as últimas 24 operações concluídas na sessão. Desfazer e refazer também recuperam a seleção.
 

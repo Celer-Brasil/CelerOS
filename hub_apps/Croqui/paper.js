@@ -106,16 +106,16 @@ function roomFill(e, i) {
     if (w >= System.textWidth(text, 1) + 12 && h >= 34)
         label(text, mid[0], mid[1] + (named ? 13 : 0), ink, 5);
 }
-function outline(e, selected, automatic) {
+function outline(e, selected, automatic, marked) {
     var lot = e.kind === 'lot', c = lot ? blue : ink;
     if (e.kind === 'dim') {
         dimension(e.p[0], e.p[1], e.off, orange);
         return;
     }
     var off = lot && automatic ? (G.stats(e).area > 0 ? -1 : 1) : 0;
-    G.edges(e, function(a, b) {
+    G.edges(e, function(a, b, j) {
         line(screen(a), screen(b), selected && !lot ? green : c, lot ? 3 : 5);
-        if (off) {
+        if (off && !(marked && marked[j])) {
             var side = Math.abs(a[1] - b[1]) > Math.abs(a[0] - b[0]);
             dimension(a, b, off * (side ? 58 : 36) / scale, c, true);
         }
@@ -136,15 +136,30 @@ function cursor(p, lock) {
         label(lock, cx, cy, paper, 5);
     }
 }
-function sketch(mode, draft, drag) {
+function sketch(mode, draft, drag, pending) {
     var path = draft.slice(), point = drag && drag.point;
+    var cut = drag && drag.cut;
+    if (cut && !cut.error) {
+        if (mode === 'trim') {
+            line(screen(cut.from),screen(cut.to),0xE165,7);
+            dot(cut.from,0xE165,8); dot(cut.to,0xE165,8);
+        } else {
+            line(screen(cut.a),screen(cut.b),green,4);
+            cursor(cut.from,'Dividir');
+        }
+        return;
+    }
+    if (mode === 'dim') {
+        if (pending) {
+            line(screen(pending.p[0]),screen(pending.p[1]),green,3);
+            dimension(pending.p[0],pending.p[1],pending.off,orange);
+            dot(pending.p[0],green,8); dot(pending.p[1],green,8);
+        } else if (path.length) dot(path[0],green,9);
+        if (point) cursor(point,drag.lock);
+        return;
+    }
     if (point && mode !== 'edit') {
         if (!path.length && drag.active) path.push(drag.start);
-        if (mode === 'dim' && path.length === 2) {
-            dimension(path[0], path[1], G.cross(path[0], path[1], point) / G.distance(path[0], path[1]), orange);
-            cursor(point, drag.lock);
-            return;
-        }
         path.push(point);
     }
     if (mode === 'room' && path.length === 2) {
@@ -165,23 +180,23 @@ function sketch(mode, draft, drag) {
     }
     if (point) cursor(point, drag.lock);
 }
-function render(items, selected, draft, step, automatic, mode, drag) {
+function render(items, selected, draft, step, automatic, mode, drag, pending) {
     System.setClip(left, top, right, bottom - top);
     System.fillRect(left, top, right, bottom - top, paper);
     grid(step);
-    var color = 0;
+    var color = 0, marked = automatic ? G.dimensioned(items,pending) : [];
     items.forEach(function(e) { if (e.kind === 'room') roomFill(e, color++); });
     items.forEach(function(e, i) {
-        if (i !== selected) outline(e, false, automatic);
+        if (i !== selected) outline(e, false, automatic, marked[i]);
     });
     var active = items[selected];
     if (active) {
-        outline(active, true, automatic);
+        outline(active, true, automatic, marked[selected]);
         G.points(active).forEach(function(p) {
             dot(p, active.kind === 'dim' ? orange : blue, 8);
         });
     }
-    sketch(mode, draft, drag);
+    sketch(mode, draft, drag, pending);
     var x = right - 34, y = top + 33, unit = 1;
     label('N', x, y - 14, ink, 5);
     System.fillTriangle(x, y - 2, x - 9, y + 26, x, y + 20, ink);

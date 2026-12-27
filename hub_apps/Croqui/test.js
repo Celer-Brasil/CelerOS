@@ -66,7 +66,7 @@ exports.suite = function(runApp, check) {
     check('lote de 12 x 15 m antes da edicao', drawn.log.indexOf('180,00 m²') !== -1);
     check('arrasto, historico e reabertura do trapezio', list.length === 2 &&
           G.stats(list[0]).area === 1950000 && drawn.log.lastIndexOf('195,00 m²') > drawn.log.lastIndexOf('Projeto salvo: Lote'));
-    check('cota independente de 12 m afastada 2 m', list[1] && list[1].kind === 'dim' &&
+    check('cota entre vertices de 12 m afastada 2 m', list[1] && list[1].kind === 'dim' &&
           G.stats(list[1]).length === 1200 && list[1].off === 200);
     check('DXF em metros com camadas e texto', dxf && dxf.indexOf('TERRENO') >= 0 &&
           dxf.indexOf('COTAS') >= 0 && dxf.indexOf('12.00 m') >= 0 && /EOF\r\n$/.test(dxf));
@@ -171,6 +171,75 @@ exports.suite = function(runApp, check) {
     var half = read(middle, 'Metade')[1];
     check('ponto medio fora da grade e sinal antes dos digitos', half &&
           G.stats(half).length === 625 && half.off === -125);
+    var linked = run(function(h) {
+        h.pushPrompt(['Vinculo', 'Depois', 'Depois']);
+        h.tap(310,550); h.swipe(106,338,306,338);
+        h.tap(426,550); h.swipe(206,338,206,298);
+        h.tap(540,550); h.swipe(306,338,366,338);
+        h.tap(570,32); h.tap(390,32); h.tap(469,32); h.tap(390,112);
+        h.swipe(388,324,411,324); h.tap(570,32); h.tap(650,32);
+    });
+    var first = read(linked,'Vinculo'), after = read(linked,'Depois');
+    check('arrastar o lado cria cota associativa e editar a ponta move a linha',
+          first.length === 2 && first[1].refs && first[1].off === 200 && G.stats(first[0]).length === 1300 &&
+          G.same(first[1].p[1],first[0].p[1]));
+    check('reabre vinculos, move a linha inteira e exporta cota atualizada',
+          after.length === 2 && !G.same(first[0].p[0],after[0].p[0]) && G.same(after[0].p[0],after[1].p[0]) &&
+          after[1].refs && /13.00 m/.test(linked.env.FS.readTextFile(dir+'Depois.dxf')));
+    var topEdge = run(function(h) {
+        h.pushPrompt(['Topo','Solta']);
+        h.tap(191,560); h.swipe(186,338,346,218);
+        h.tap(426,550); h.tap(264,218); h.tap(260,178);
+        h.tap(540,550); h.swipe(186,218,146,218); h.tap(570,32);
+        h.tap(250,178); h.tap(945,288); h.tap(570,32);
+    });
+    var top = read(topEdge,'Topo')[1], detached = read(topEdge,'Solta')[1];
+    check('lado de comodo acompanha canto virtual sem trocar as pontas',
+          top && top.off === -200 && top.refs && G.same(top.p[0],[1300,1100]) && G.same(top.p[1],[300,1100]));
+    check('soltar preserva a cota sem vinculos', detached && !detached.refs && G.stats(detached).length === 1000);
+    var trim = run(function(h) {
+        h.pushPrompt(['Corte','Inteira','Duas']);
+        h.tap(310,550); h.swipe(106,338,506,338);
+        h.swipe(206,238,206,438); h.swipe(406,238,406,438);
+        h.tap(733,550); h.tap(890,160); h.tap(300,338); h.tap(570,32);
+        h.tap(760,32); h.tap(570,32); h.tap(871,32);
+        h.tap(894,288); h.tap(156,338); h.tap(570,32);
+    });
+    var cut = read(trim,'Corte'), split = read(trim,'Duas');
+    check('Mais e Trim removem so o intervalo entre os dois limites',
+          cut.length === 4 && G.same(cut[0].p[1],[600,500]) && G.same(cut[3].p[0],[1600,500]));
+    check('desfazer e refazer o Trim em uma etapa e dividir o trecho restante',
+          read(trim,'Inteira').length === 3 && split.length === 5 && G.same(split[0].p[1],[350,500]) &&
+          G.same(split[4].p[0],split[0].p[1]));
+    var D = require('./drafting')(G,{screen:function(p) { return p; }, world:function(x,y) { return [x,y]; }});
+    var source = {kind:'line',p:[[0,0],[1000,0]]};
+    var follower = {kind:'dim',p:source.p,off:40,refs:[[0,0],[0,1]]};
+    var fence = {kind:'room',p:[[300,-50],[500,50]]};
+    var scene = [source,follower,fence];
+    var resultSplit = D.apply(scene,D.plan(scene,303,2,'split',50));
+    check('Split prioriza o cruzamento e distribui vinculos nas duas linhas',
+          G.same(resultSplit[0].p[1],[300,0]) && resultSplit[1].refs[1][0] === 3 &&
+          G.valid({version:1,items:resultSplit}) && source.p[1][0] === 1000);
+    var shortened = D.apply(scene,D.plan(scene,100,1,'trim',50));
+    check('Trim encurta a linha cotada ate a parede', G.stats(shortened[1]).length === 700 &&
+          G.same(shortened[1].p[0],[300,0]));
+    check('recusa corte sem limite, fora da linha e divisao no extremo',
+          D.plan([source],100,0,'trim',50).error && D.plan(scene,150,40,'split',50).error &&
+          D.plan(scene,0,0,'split',50).error);
+    var terrain = {kind:'lot',p:[[0,0],[500,0],[500,300],[0,300]]};
+    var lotDim = {kind:'dim',p:[[250,0],[500,300]],off:20,refs:[[0,0,0.5],[0,2]]};
+    var divided = D.apply([terrain,lotDim],D.plan([terrain,lotDim],200,0,'split',50));
+    check('Split insere vertice no terreno e remapeia ponto medio e canto',
+          divided[0].p.length === 5 && G.stats(divided[0]).area === 150000 &&
+          divided[1].refs[0][1] === 1 && divided[1].refs[1][1] === 3 && G.same(divided[1].p[0],[250,0]));
+    var perpendicular = D.target(scene,200,4,[350,50],false);
+    var gap = {kind:'dim',p:[[350,50],perpendicular.p],refs:[null,perpendicular.ref],off:10};
+    var changed = G.follow([null,G.translate(source,0,-100),{kind:'dim',p:gap.p,off:10,refs:[null,[1,0,'perp']]}]);
+    check('projecao perpendicular e exclusao anterior preservam a referencia correta',
+          G.same(perpendicular.p,[350,0]) && G.same(changed[1].p[1],[350,-100]) && changed[1].refs[1][0] === 0);
+    check('apagar a origem congela as pontas e rejeita vinculos invalidos no arquivo',
+          !G.follow([null,follower,fence])[0].refs && !G.valid({version:1,items:[follower]}) &&
+          !G.valid({version:1,items:[fence,follower]}));
     var search = run(function(h, env) {
         h.pushPrompt(['outra', 'SUL', 'Copia']);
         var plan = {version:1,items:[{kind:'line',p:[[0,0],[400,0]]}]};
@@ -193,6 +262,14 @@ exports.suite = function(runApp, check) {
     check('recusa arquivo invalido, largura zero e avisa se nao gravou',
           /Projeto inválido[\s\S]*De 0,01[\s\S]*100,00 m²[\s\S]*Falha ao gravar/.test(bad.log.join(' ')));
     var A = require('./agent');
+    var aiMove = A.proposal([fence,source,{kind:'dim',p:source.p,off:40,refs:[[1,0],[1,1]]}],
+        JSON.stringify({ops:[{op:'remove',id:1},{op:'set',id:2,kind:'line',p:[[0,0],[12,0]]}]}),G);
+    check('edicao por IA atualiza geometria e renumera cotas da previa',
+          aiMove.index === 0 && aiMove.items[1].refs[1][0] === 0 && aiMove.items[1].p[1][0] === 1200);
+    var oneSide = {kind:'dim',p:[terrain.p[0],terrain.p[3]],off:35,refs:[[0,0],[0,3]]};
+    var marked = G.dimensioned([terrain,oneSide]);
+    check('cota vinculada substitui somente a automatica do mesmo lado',
+          marked[0][3] && !marked[0][0] && !marked[0][1] && !marked[0][2]);
     var room = {op:'add', kind:'room', p:[[1,2],[5.25,7]], name:'Sala'};
     var lot = {op:'add', kind:'lot', p:[[0,0],[12,0],[12,20],[0,20]]};
     var answer = JSON.stringify({ops:[lot, room]});

@@ -92,6 +92,69 @@ function error(e) {
     }
     return '';
 }
+// refs da cota: [indice do objeto, vertice] ou [objeto, lado, fracao].
+// A projecao perpendicular depende da primeira ponta, nunca de outra cota.
+function fraction(a, b, p) {
+    var x = b[0] - a[0], y = b[1] - a[1];
+    return Math.max(0, Math.min(1, ((p[0]-a[0])*x + (p[1]-a[1])*y) / (x*x + y*y || 1)));
+}
+function lerp(a, b, t) {
+    return [Math.round(a[0]+(b[0]-a[0])*t), Math.round(a[1]+(b[1]-a[1])*t)];
+}
+function anchor(list, ref, base) {
+    if (!Array.isArray(ref) || (ref.length !== 2 && ref.length !== 3) ||
+        !integer(ref[0]) || !integer(ref[1])) return null;
+    var e = list[ref[0]], j = ref[1];
+    if (!e || e.kind === 'dim') return null;
+    var p = points(e), a = p[j], b = p[(j+1) % p.length], t = ref[2];
+    if (!a) return null;
+    if (ref.length === 2) return a;
+    if (e.kind === 'line' && j !== 0) return null;
+    if (t === 'perp' && base) t = fraction(a, b, base);
+    return typeof t === 'number' && t >= 0 && t <= 1 ? lerp(a,b,t) : null;
+}
+// Manter os buracos de exclusao ate remapear todos os indices. Uma
+// referencia removida deixa a ponta em sua ultima coordenada valida.
+function follow(list, remap) {
+    var index = [], result = [];
+    list.forEach(function(e, i) {
+        if (e) { index[i] = result.length; result.push(e); }
+    });
+    result.forEach(function(e, i) {
+        if (e.kind !== 'dim' || !e.refs) return;
+        var p = e.p.slice(), refs = [null,null];
+        e.refs.forEach(function(r, k) {
+            if (r && remap) r = remap(r,e.p[k]);
+            var q = r && anchor(list, r, k ? p[0] : null);
+            if (!q) return;
+            p[k] = q;
+            refs[k] = r.slice();
+            refs[k][0] = index[r[0]];
+        });
+        if (same(p[0],p[1])) { p = e.p; refs = [null,null]; }
+        var dim = {kind:'dim', p:p, off:e.off};
+        if (refs[0] || refs[1]) dim.refs = refs;
+        result[i] = dim;
+    });
+    return result;
+}
+// A cota vinculada ao lado inteiro substitui a automatica no papel e no DXF.
+function dimensioned(items, pending) {
+    var marked = [];
+    function mark(e) {
+        if (!e.refs) return;
+        var a = e.refs[0], b = e.refs[1];
+        if (!a || !b || a.length !== 2 || b.length !== 2 || a[0] !== b[0]) return;
+        var i = a[0], lot = items[i];
+        if (!lot || lot.kind !== 'lot') return;
+        if (!marked[i]) marked[i] = [];
+        if ((a[1]+1)%lot.p.length === b[1]) marked[i][a[1]] = true;
+        if ((b[1]+1)%lot.p.length === a[1]) marked[i][b[1]] = true;
+    }
+    items.forEach(mark);
+    if (pending) mark(pending);
+    return marked;
+}
 function valid(doc) {
     if (!doc || doc.version !== 1 || !Array.isArray(doc.items) || doc.items.length > 80) return false;
     var count = 0;
@@ -99,11 +162,20 @@ function valid(doc) {
         if (error(doc.items[i])) return false;
         count += doc.items[i].p.length;
     }
-    return count <= 256;
+    if (count > 256) return false;
+    return doc.items.every(function(e) {
+        if (e.refs === undefined) return true;
+        return e.kind === 'dim' && Array.isArray(e.refs) && e.refs.length === 2 && e.refs.every(function(r,k) {
+            if (r === null) return true;
+            var q = anchor(doc.items, r, k ? e.p[0] : null);
+            return q && same(q,e.p[k]);
+        });
+    });
 }
 
 module.exports = {
     same: same, distance: distance, polar: polar, cross: cross, segmentDistance: segmentDistance,
     points: points, edges: edges, stats: stats, offset: offset, error: error, valid: valid,
+    dimensioned: dimensioned, follow: follow, anchor: anchor, lerp: lerp, fraction: fraction,
     contains: contains, translate: translate
 };

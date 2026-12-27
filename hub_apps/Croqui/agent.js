@@ -74,9 +74,11 @@ function proposal(items, content, G) {
         }
         count[action]++;
     });
-    next = next.filter(function(e) { return e !== null; });
+    var focus = active ? next.indexOf(active) : -1;
+    var index = next.slice(0,focus).filter(function(e) { return e !== null; }).length;
+    next = G.follow(next);
     if (!G.valid({version:1,items:next}) || JSON.stringify(next) === JSON.stringify(items)) throw Error('planta');
-    return {items:next, index:active ? next.indexOf(active) : next.length - 1, count:count};
+    return {items:next, index:active ? index : next.length - 1, count:count};
 }
 
 module.exports = {request:request, proposal:proposal};

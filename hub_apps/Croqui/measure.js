@@ -31,10 +31,16 @@ module.exports = function(kind, original, start, G, P, button, close) {
         var h = Number(v[1].replace(',', '.'));
         if (!box) return {kind:'line', p:[start, G.polar(start, w, h)]};
         var end = [start[0] + w, start[1] + Math.round(h * 100)];
+        // Manter a ordem dos cantos para as cotas que seguem o objeto.
+        if (original) {
+            var resized = G.translate(original, 0, 0);
+            resized.p = original.p.map(function(p) {
+                return [p[0] === start[0] ? start[0] : end[0], p[1] === start[1] ? start[1] : end[1]];
+            });
+            return resized;
+        }
         if (kind === 'lot') return {kind:kind, p:[start, [end[0], start[1]], end, [start[0], end[1]]]};
-        var room = {kind:kind, p:[start, end]};
-        if (original && original.name) room.name = original.name;
-        return room;
+        return {kind:kind, p:[start, end]};
     }
     function stop() {
         if (opened) System.keypadClose();

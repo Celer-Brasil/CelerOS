@@ -24,6 +24,16 @@ CelerOS 1.22.0, CPU a 320 MHz, PSRAM a 200 MHz e painel configurado com `rgb_hz=
 
 O tempo de desenho exclui a espera pela troca de buffer. Por isso, reduzir a área liberou tempo de CPU e a taxa continuou no limite do painel. Em 1024 × 464, duas sequências de 1.000 atualizações do painel registraram 997 e 1.000 trocas. A mudança de resolução chegou a levar 43 ms.
 
+## Experimente a C3D
+
+Salmoura e Visor 3D compartilham a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md). O Venturi tem um renderizador próprio. Para experimentar a engine no Linux, siga o guia do repositório da C3D. A cena Orbit gera os modelos no computador e compara 400 quadros.
+
+Se você já clonou o CelerOS, obtenha a versão da engine usada por esta revisão com o comando abaixo.
+
+```sh
+git submodule update --init tools/native/c3d
+```
+
 ## Salmoura · profundidade na sala de máquinas
 
 ![Dalva entre a escada em caracol e o gerador, com o mapa e os controles nas laterais](../../Documentation/assets/imgs/s31-salmoura.png)

@@ -23,6 +23,8 @@ com o perfil SIMD. É o limite de atualização do painel na configuração de b
 | :---: | :---: | :---: |
 | <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Nave entre os arcos do vale com 46,4 FPS no painel"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva atrás do gerador na sala de máquinas"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Águia do cume e painel de desempenho"/> |
 
+Salmoura e Visor 3D usam a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md), nossa engine 3D de código aberto. Experimente a cena Orbit no Linux sem precisar da placa.
+
 As três capturas mostram protótipos no perfil nativo experimental (CLRN), desativado no firmware padrão.
 [Veja as cenas em tamanho original e as medições na wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Renderizacao-3D).
 

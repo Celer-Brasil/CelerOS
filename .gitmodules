@@ -1,3 +1,6 @@
 [submodule "components/LovyanGFX"]
 	path = components/LovyanGFX
 	url = https://github.com/lovyan03/LovyanGFX.git
+[submodule "tools/native/c3d"]
+	path = tools/native/c3d
+	url = https://github.com/Celer-Brasil/C3D.git

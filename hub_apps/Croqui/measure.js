@@ -1,6 +1,6 @@
 // Entrada numerica acoplada. O CelerOS cuida do teclado fisico e das
 // duas metades na tela. Os controles ficam acima de keypadRect().
-module.exports = function(kind, original, start, G, P, button, close) {
+module.exports = function(kind, original, start, G, P, button, close, drive) {
     var T = System.theme(), aqua = 0x2EB9, label = P.label;
     var box = kind === 'room' || kind === 'lot', dim = kind === 'dim';
     var fields = dim ? ['Afastamento'] : box ? ['Largura', 'Profundidade'] : ['Comprimento', 'Ângulo'];
@@ -8,7 +8,16 @@ module.exports = function(kind, original, start, G, P, button, close) {
     var v = dim ? [format(original.off / 100)] : ['', box ? '' : '0'];
     var active = -1, opened = false, fresh, feedback = '', top, prior;
     function format(n) { return n.toFixed(2).replace('.', ','); }
-    if (original && !dim) {
+    var fixed = 0, join = true, plan, current;
+    if (drive) {
+        current = G.distance(original.p[0],original.p[1]);
+        title = original.refs ? 'Redimensionar pela cota' : 'Cota livre';
+        fields = ['Comprimento'];
+        v = [format(current/100)];
+        // No recuo, manter a linha de referencia e deslocar o canto.
+        var refs = original.refs || [];
+        if (refs[0] && (!refs[1] || refs[1][2] === 'perp')) fixed = 1;
+    } else if (original && !dim) {
         var a = original.p[0], b = original.p[kind === 'lot' ? 2 : 1];
         if (box) {
             start = [Math.min(a[0], b[0]), Math.min(a[1], b[1])];
@@ -59,6 +68,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
     }
     function preview() {
         stop();
+        if (drive) v[0] = format(Number(v[0].replace(',','.')));
         active = -1;
         feedback = '';
     }
@@ -66,7 +76,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
         if (!valid(active)) {
             focus(active, v[active]);
             feedback = angle(active) ? 'Use de -360 a 360°' : dim ? 'Use de -10000 a 10000 m' : 'De 0,01 a 10000 m';
-        } else if (active === 0 && !dim) focus(1);
+        } else if (active === 0 && fields.length > 1) focus(1);
         else preview();
     }
     function update(raw) {
@@ -87,6 +97,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
     }
     function summary(obj) {
         if (feedback) return feedback;
+        if (drive) return 'Atual   ' + P.meters(current);
         if (!obj) return angle(active) ? 'Ângulo de -360 a 360°' : dim ? 'Use +/- para trocar o lado' : 'De 0,01 a 10000 m';
         if (box) return 'Área  ' + P.area(G.stats(obj).area);
         return 'Comprimento  ' + P.meters(G.stats(obj).length);
@@ -97,7 +108,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
         if (top < 226 || top > 340) return;
         var x = Math.round(System.screenWidth()/2), y = Math.round((top + System.screenHeight())/2);
         var w = valid(0) ? Number(v[0].replace(',', '.')) : 0;
-        var h = !dim && valid(1) ? Number(v[1].replace(',', '.')) : 0;
+        var h = fields.length > 1 && valid(1) ? Number(v[1].replace(',', '.')) : 0;
         var c = T.textDim;
         function dot(u, t) { System.fillCircle(u, t, 5, aqua); }
         function edge(x0, y0, x1, y1, color) {
@@ -106,7 +117,15 @@ module.exports = function(kind, original, start, G, P, button, close) {
         label(fields[active].toUpperCase(), x, y - 112, c, 5);
         var value = (v[active] || '...') + (angle(active) ? '°' : ' m');
         label(value, x, y + 108, aqua, 5, 2);
-        if (box) {
+        if (drive) {
+            var size = Math.max(current,w*100), old = Math.round(156*current/size);
+            var length = Math.round(156*w*100/size);
+            edge(x-78,y-14,x-78+old,y-14,c);
+            edge(x-78,y+14,x-78+length,y+14,aqua);
+            dot(x-78,y+14); dot(x-78+length,y+14);
+            label('Atual',x,y-40,c,5);
+            label('Nova',x,y+40,aqua,5);
+        } else if (box) {
             var k = w && h ? 146 / Math.max(w, h) : 0;
             var dx = k ? Math.max(2, Math.round(w*k/2)) : 70;
             var dy = k ? Math.max(2, Math.round(h*k/2)) : 51;
@@ -141,12 +160,12 @@ module.exports = function(kind, original, start, G, P, button, close) {
         var signed = dim || angle(i);
         if (full && y > 4) {
             label(title, 20, 30, T.text, 4, 2);
-            label(summary(candidate()), 1004, 30, feedback ? T.warn : aqua, 6, 2);
+            label(summary(drive ? null : candidate()), 1004, 30, feedback ? T.warn : aqua, 6, 2);
         }
-        if (button(field(0), 16, y, dim ? 640 : 316, h, i === 0)) return focus(0);
-        if (!dim && button(field(1), 340, y, 316, h, i === 1)) return focus(1);
+        if (button(field(0), 16, y, fields.length === 1 ? 640 : 316, h, i === 0)) return focus(0);
+        if (fields.length > 1 && button(field(1), 340, y, 316, h, i === 1)) return focus(1);
         if (button('Cancelar', 668, y, 155, h)) { stop(); return close(null); }
-        if (button(!dim && !i ? 'Próximo' : 'Prévia', 833, y, 175, h, true)) return next();
+        if (button(fields.length > 1 && !i ? 'Próximo' : 'Prévia', 833, y, 175, h, true)) return next();
         y += h + 8;
         if (button('Vírgula  ,', 16, y, 186, h, false, !fresh && s.indexOf(',') >= 0)) {
             s = fresh ? '' : s;
@@ -177,6 +196,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
         var ev = System.keypadPoll();
         if (ev && ev.type === 'cancel') {
             opened = false;
+            if (drive) return close(null);
             v[active] = prior;
             return preview();
         }
@@ -185,6 +205,33 @@ module.exports = function(kind, original, start, G, P, button, close) {
             return;
         }
         if (ev && ev.type === 'change') update(System.keypadText());
+    }
+    function reviewLength(full) {
+        var x = P.right+16;
+        if (full || !plan) {
+            plan = drive.plan(Math.round(Number(v[0].replace(',','.'))*100),fixed,join);
+            drive.draw(plan,fixed);
+            label(title,22,32,T.text,4,2);
+            label('Prévia',P.right-22,32,aqua,6,2);
+            label('Comprimento',x,32,T.text,4,2);
+            label('ATUAL   ' + P.meters(current),x,86,T.textDim);
+            label('PONTA FIXA',x,200,T.textDim);
+            var status = plan.error || (plan.count ? plan.count === 1 ? '1 objeto ajustado' :
+                plan.count + ' objetos ajustados' : P.meters(current) === v[0]+' m' ? 'Medida atual' : 'Apenas a cota');
+            label(status,22,P.bottom+34,plan.error ? T.warn : aqua,4,System.textWidth(status,2) < P.right-40 ? 2 : 1);
+            label(plan.error ? 'A planta original foi mantida.' :
+                'A ponta azul fica fixa. A verde acompanha a nova medida.',22,P.bottom+75,T.textDim);
+            if (original.refs) {
+                label(join ? 'Cantos e paredes em comum' : 'Só o objeto da ponta móvel',x,376,T.textDim);
+                label(join ? 'se movem juntos.' : 'será alterado.',x,399,T.textDim);
+            }
+        }
+        if (button(v[0]+' m',x,106,220,57)) return focus(0);
+        if (button('A',x,220,104,56,fixed === 0)) { fixed = 0; UI.invalidate(); }
+        if (button('B',x+112,220,108,56,fixed === 1)) { fixed = 1; UI.invalidate(); }
+        if (original.refs && button('Manter uniões',x,300,220,56,join)) { join = !join; UI.invalidate(); }
+        if (button('Cancelar',x,454,220,56)) return close(null);
+        if (button('Aplicar',x,522,220,62,!plan.error,!!plan.error)) close(plan);
     }
     function review(full, draw) {
         var x = P.right + 16, obj = candidate(), issue = obj && G.error(obj);
@@ -215,6 +262,7 @@ module.exports = function(kind, original, start, G, P, button, close) {
     return function(full, draw) {
         if (first) { first = false; focus(0); if (!opened) return; }
         if (opened) input(full);
+        else if (drive) reviewLength(full);
         else review(full, draw);
     };
 };

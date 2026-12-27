@@ -191,12 +191,81 @@ exports.suite = function(runApp, check) {
         h.tap(191,560); h.swipe(186,338,346,218);
         h.tap(426,550); h.tap(264,218); h.tap(260,178);
         h.tap(540,550); h.swipe(186,218,146,218); h.tap(570,32);
-        h.tap(250,178); h.tap(945,288); h.tap(570,32);
+        h.tap(175,178); h.tap(945,288); h.tap(570,32);
     });
     var top = read(topEdge,'Topo')[1], detached = read(topEdge,'Solta')[1];
     check('lado de comodo acompanha canto virtual sem trocar as pontas',
           top && top.off === -200 && top.refs && G.same(top.p[0],[1300,1100]) && G.same(top.p[1],[300,1100]));
     check('soltar preserva a cota sem vinculos', detached && !detached.refs && G.stats(detached).length === 1000);
+    var blue = run(function(h) {
+        h.pushPrompt(['Maior','Original','Maior','Maior']);
+        h.tap(831,340); box(h,'12','20');
+        h.tap(386,463); type(h,'14,25+'); h.tap(905,550);
+        h.tap(575,32); h.tap(760,32); h.tap(575,32); h.tap(866,32); h.tap(650,32);
+    });
+    var enlarged = read(blue,'Maior');
+    check('toque na cota azul em Terreno conserva o retangulo sem duplicar a cota',
+          enlarged.length === 1 && G.same(enlarged[0].p[2],[1425,2000]) && G.stats(enlarged[0]).area === 2850000);
+    check('desfaz e refaz planta e cota automatica no DXF',read(blue,'Original')[0].p[2][0] === 1200 &&
+          /14.25 m/.test(blue.env.FS.readTextFile(dir+'Maior.dxf')));
+    var orange = run(function(h) {
+        h.pushPrompt(['Parede']);
+        h.tap(191,560); h.swipe(186,338,346,218);
+        h.tap(426,550); h.swipe(264,218,264,178);
+        h.tap(264,178); type(h,'7,5+'); h.tap(951,246); h.tap(900,550);
+        h.tap(894,147); type(h,'9+'); h.tap(900,481); h.tap(575,32);
+    });
+    var wall = read(orange,'Parede');
+    check('tocar no valor laranja e fixar B move A, cancelar a nova previa preserva o vinculo',
+          wall.length === 2 && wall[1].refs && wall[1].off === -200 &&
+          G.same(wall[1].p[1],[500,1100]) && G.same(wall[1].p[0],[1250,1100]) && G.stats(wall[0]).area === 450000);
+    var creation = run(function(h) {
+        h.pushPrompt(['Nova','Volta']);
+        h.tap(310,550); h.swipe(106,338,306,338);
+        h.tap(426,550); h.tap(200,338); h.tap(870,149); type(h,'0+5+'); h.tap(900,550);
+        h.tap(570,32); h.tap(760,32); h.tap(570,32);
+    });
+    var created = read(creation,'Nova');
+    check('valor lateral da cota pendente cria e ajusta em uma unica operacao',
+          created.length === 2 && G.stats(created[0]).length === 500 && created[1].refs &&
+          read(creation,'Volta').length === 1 && creation.log.indexOf('De 0,01 a 10000 m') >= 0);
+    var resizeDim = require('./resize');
+    var base = [{kind:'room',p:[[0,0],[500,400]],name:'Sala'},
+                {kind:'room',p:[[500,50],[900,300]]},
+                {kind:'dim',p:[[0,0],[500,0]],refs:[[0,0],[0,1]],off:-50},
+                {kind:'dim',p:[[500,50],[900,50]],refs:[[1,0],[1,1]],off:15}];
+    var original = JSON.stringify(base);
+    var shared = resizeDim(G,base,2,base[2],625,0,true);
+    var single = resizeDim(G,base,2,base[2],625,0,false);
+    check('parede parcial comum acompanha a edicao e recalcula a cota vizinha',
+          shared.count === 2 && G.stats(shared.items[3]).length === 275 && shared.items[0].name === 'Sala' &&
+          G.valid({version:1,items:shared.items}));
+    check('desligar unioes isola o objeto e a previa nunca altera o original',
+          single.count === 1 && G.stats(single.items[3]).length === 400 && JSON.stringify(base) === original);
+    check('bloqueia o colapso e a inversao do comodo vizinho',
+          resizeDim(G,base,2,base[2],900,0,true).error && resizeDim(G,base,2,base[2],1100,0,true).error);
+    var field = {kind:'lot',p:[[0,0],[2000,0],[2300,1100],[1500,1600],[-400,1600],[-400,500]]};
+    var depth = {kind:'dim',p:[[1500,1600],[1500,0]],off:174,refs:[[0,3],[0,0,'perp']]};
+    var north = resizeDim(G,[field,depth],1,depth,1850,1,true);
+    var south = resizeDim(G,[field,depth],1,depth,1850,0,true);
+    check('perpendicular altera o topo ou a base do lote irregular sem perder o afastamento',
+          north.items[0].p[4][1] === 1850 && south.items[0].p[1][1] === -250 &&
+          south.dim.off === 174 && G.valid({version:1,items:north.items}));
+    var slant = {kind:'line',p:[[0,0],[200,200]]};
+    var diagonal = {kind:'dim',p:slant.p,refs:[[0,0],[0,1]],off:0};
+    var resultDiagonal = resizeDim(G,[slant,diagonal],1,diagonal,500,0,true);
+    check('diagonal arredondada exibe o valor digitado ao centimetro',
+          Math.round(G.stats(resultDiagonal.dim).length) === 500);
+    var partial = {kind:'dim',p:[[0,0],[250,0]],refs:[[0,0],[0,0,0.5]],off:-50};
+    var halfMoving = resizeDim(G,[base[0],partial],1,partial,300,0,true);
+    var halfFixed = resizeDim(G,[base[0],partial],1,partial,300,1,true);
+    check('cota parcial redimensiona o lado mesmo fixando o ponto medio',
+          halfMoving.items[0].p[1][0] === 600 && halfFixed.items[0].p[0][0] === -50 &&
+          halfFixed.items[0].p[1][0] === 550 && halfFixed.dim.p[1][0] === 250);
+    var free = {kind:'dim',p:[[0,0],[500,0]],off:-50};
+    var detachedPlan = resizeDim(G,[base[0],free],1,free,800,0,true);
+    check('cota livre nao cria vinculo por coincidencia',
+          detachedPlan.items[0] === base[0] && G.stats(detachedPlan.dim).length === 800);
     var trim = run(function(h) {
         h.pushPrompt(['Corte','Inteira','Duas']);
         h.tap(310,550); h.swipe(106,338,506,338);

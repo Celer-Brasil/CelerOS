@@ -71,13 +71,23 @@ function grid(step) {
     }
     axis(ox, 0, right, true); axis(oy, top, bottom, false);
 }
-function caption(s, x, y, c, large) {
+// Guardar somente os textos realmente visiveis na ultima pintura.
+var captions = [];
+function dimensionAt(x,y) {
+    for (var i = captions.length-1; i >= 0; i--) {
+        var h = captions[i];
+        if (Math.abs(x-h.x) <= h.w/2+4 && Math.abs(y-h.y) <= 19) return h;
+    }
+    return null;
+}
+function caption(s, x, y, c, large, index, side) {
     var f = large ? 2 : 1, w = System.textWidth(s, f) + 10, h = large ? 30 : 20;
     if (x < w / 2 || y < top + h / 2 || x > right - w / 2 || y > bottom - h / 2) return;
     System.fillRoundRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h, 5, paper);
     label(s, x, y, c, 5, f);
+    if (index !== undefined) captions.push({x:x,y:y,w:w,index:index,side:side});
 }
-function dimension(a, b, off, c, auto) {
+function dimension(a, b, off, c, auto, index, side) {
     var len = G.distance(a, b);
     if (!len || (auto && len * scale < 50)) return;
     var ends = G.offset(a, b, off), u = screen(ends[0]), v = screen(ends[1]);
@@ -88,7 +98,7 @@ function dimension(a, b, off, c, auto) {
     line(u, v, c);
     mark(a, u); mark(b, v);
     var text = meters(len), wide = len * scale > System.textWidth(text, 2) + 16;
-    caption(text, (u[0] + v[0]) / 2, (u[1] + v[1]) / 2, c, wide);
+    caption(text, (u[0] + v[0]) / 2, (u[1] + v[1]) / 2, c, wide, index, side);
 }
 var fills = [0xC75A, 0xD6FF, 0xFF12, 0xE67E];
 function roomFill(e, i) {
@@ -106,10 +116,10 @@ function roomFill(e, i) {
     if (w >= System.textWidth(text, 1) + 12 && h >= 34)
         label(text, mid[0], mid[1] + (named ? 13 : 0), ink, 5);
 }
-function outline(e, selected, automatic, marked) {
+function outline(e, selected, automatic, marked, index) {
     var lot = e.kind === 'lot', c = lot ? blue : ink;
     if (e.kind === 'dim') {
-        dimension(e.p[0], e.p[1], e.off, orange);
+        dimension(e.p[0], e.p[1], e.off, orange, false, index);
         return;
     }
     var off = lot && automatic ? (G.stats(e).area > 0 ? -1 : 1) : 0;
@@ -117,7 +127,7 @@ function outline(e, selected, automatic, marked) {
         line(screen(a), screen(b), selected && !lot ? green : c, lot ? 3 : 5);
         if (off && !(marked && marked[j])) {
             var side = Math.abs(a[1] - b[1]) > Math.abs(a[0] - b[0]);
-            dimension(a, b, off * (side ? 58 : 36) / scale, c, true);
+            dimension(a, b, off * (side ? 58 : 36) / scale, c, true, index, j);
         }
     });
 }
@@ -181,17 +191,18 @@ function sketch(mode, draft, drag, pending) {
     if (point) cursor(point, drag.lock);
 }
 function render(items, selected, draft, step, automatic, mode, drag, pending) {
+    captions = [];
     System.setClip(left, top, right, bottom - top);
     System.fillRect(left, top, right, bottom - top, paper);
     grid(step);
     var color = 0, marked = automatic ? G.dimensioned(items,pending) : [];
     items.forEach(function(e) { if (e.kind === 'room') roomFill(e, color++); });
     items.forEach(function(e, i) {
-        if (i !== selected) outline(e, false, automatic, marked[i]);
+        if (i !== selected) outline(e, false, automatic, marked[i], i);
     });
     var active = items[selected];
     if (active) {
-        outline(active, true, automatic, marked[selected]);
+        outline(active, true, automatic, marked[selected], selected);
         G.points(active).forEach(function(p) {
             dot(p, active.kind === 'dim' ? orange : blue, 8);
         });
@@ -211,14 +222,26 @@ function render(items, selected, draft, step, automatic, mode, drag, pending) {
     label(String(unit / 100).replace('.', ',') + ' m', 16, bottom - 37, ink);
     System.clearClip();
 }
-function preview(list, index, draft, step, automatic) {
+function preview(list, index, draft, step, automatic, dim, fixed) {
     var x = ox, y = oy, z = scale;
     if (index >= 0) fit(list, draft);
     render(list, index, draft, step, automatic, 'preview', null);
+    if (dim) {
+        var a = screen(dim.p[0]), b = screen(dim.p[1]);
+        // Separar as letras em cotas curtas sem cobrir a medida.
+        if (G.distance(a,b) < 40) {
+            a[1] -= 25; b[1] += 25;
+        }
+        [a,b].forEach(function(q,i) {
+            var color = i === fixed ? blue : green;
+            System.fillCircle(q[0],q[1],15,color);
+            label(i ? 'B' : 'A',q[0],q[1],paper,5,2);
+        });
+    }
     ox = x; oy = y; scale = z;
 }
 module.exports = {
-    preview: preview,
+    preview: preview, dimensionAt:dimensionAt,
     inside: inside, screen: screen, world: world, pan: pan, zoom: zoom, fit: fit,
     render: render, meters: meters, area: area, label: label, right: right, bottom: bottom
 };

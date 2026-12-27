@@ -20,7 +20,7 @@
             {kind: 'room', name: 'Sala', p: [[400,400],[1200,1200]]},
             {kind: 'room', name: 'Cozinha', p: [[1200,400],[1900,800]]},
             {kind: 'room', name: 'Quarto', p: [[1200,800],[1900,1200]]},
-            {kind: 'dim', p: [[1900,400],[2400,400]], off: 0}
+            {kind: 'dim', p: [[400,400],[1200,400]], off: -200, refs: [[1,0],[1,1]]}
         ];
     }
     function reset(list, title) {
@@ -195,6 +195,37 @@
         if (tool === 'dim') source = {kind:'dim', p:draft.slice(), off:0};
         pad = require('measure')(kind, source, draft[draft.length - 1] || [0, 0], G, P, button, finishMeasure);
     }
+    function editLength(hit) {
+        var list = items, index = hit.index, dim = items[index], source = index;
+        if (index === -1) {
+            dim = pendingDim();
+            list = items.concat([dim]);
+            source = index = items.length;
+        } else if (hit.side !== undefined) {
+            // Cota azul: o lado ja existe, sem inserir uma cota duplicada.
+            var j = hit.side, k = (j+1)%dim.p.length;
+            dim = dimension([dim.p[j],dim.p[k]],[[index,j],[index,k]],0);
+            index = -1;
+        }
+        var resize = require('resize');
+        pad = require('measure')('length',dim,null,G,P,button,function(plan,error) {
+            pad = null;
+            UI.invalidate();
+            if (error) return warn(error);
+            if (!plan) return;
+            if (commit(plan.items,source)) {
+                tool = 'edit';
+                P.fit(items,draft);
+                warn('Medida aplicada. Desfazer restaura todo o desenho.');
+            }
+        },{
+            plan:function(cm,fixed,join) { return resize(G,list,index,dim,cm,fixed,join); },
+            draw:function(plan,fixed) {
+                P.preview(plan.items || list,source,[],steps[stepIndex],automatic,plan.dim || dim,fixed);
+            }
+        });
+        UI.invalidate();
+    }
     function previewMeasure(obj) {
         var list = items.slice(), index = tool === 'edit' ? selected : items.length;
         if (obj && obj.kind === 'dim') {
@@ -300,6 +331,8 @@
         var x = t.sx, y = t.sy;
         var d = {x: x, y: y, navigate: pan};
         if (pan || cutting()) return d;
+        var text = !draft.length && P.dimensionAt(x,y);
+        if (text) d.caption = text;
         if (tool === 'dim') {
             if (!draft.length) d.first = dimPoint(x,y,null,true);
             return d;
@@ -371,6 +404,7 @@
         if (!d) return;
         UI.invalidate();
         if (pan || !P.inside(t.x, t.y)) return;
+        if (!d.active && d.caption) return editLength(d.caption);
         if (cutting()) {
             if (d.cut.error) return warn(d.cut.error);
             var next = D.apply(items,d.cut);
@@ -398,11 +432,11 @@
         if (tool === 'trim') return 'Toque no trecho a remover. Segure para conferir o corte em vermelho.';
         if (tool === 'split') return 'Toque numa linha ou no lado de um terreno para dividir. Arraste para ajustar.';
         if (tool === 'edit' && items[selected] && items[selected].kind === 'dim')
-            return items[selected].refs ? 'Arraste a cota para afastar. Soltar desvincula as pontas da planta.' :
-                'Arraste a cota para afastá-la. Mova as pontas para alterar a medida.';
-        if (tool === 'edit') return 'Toque para selecionar. Arraste um canto para editar ou o centro para mover.';
+            return items[selected].refs ? 'Toque no valor para ajustar a planta. Arraste a cota para afastar.' :
+                'Cota livre. Toque no valor para alterar só a cota ou vincule as pontas.';
+        if (tool === 'edit') return 'Toque no valor de uma cota para editar. Arraste um canto ou o objeto.';
         if (tool === 'dim') return [freeDim ? 'Cota livre. Toque nos extremos ou arraste entre eles.' :
-            'Arraste um lado para cotá-lo ou toque em dois cantos.', 'Toque no segundo ponto ou em uma linha.', 'Toque para posicionar a cota ou digite o afastamento.'][draft.length];
+            'Arraste um lado para cotar. Toque no valor para editar.', 'Toque no segundo ponto ou em uma linha.', 'Toque no valor lateral para ajustar ou na folha para posicionar.'][draft.length];
         if (tool === 'room') return draft.length ? 'Toque no canto oposto.' : 'Arraste na diagonal ou toque em dois cantos opostos.';
         if (tool === 'line') return draft.length ? 'Toque no ponto final ou informe comprimento e ângulo.' : 'Arraste para traçar a linha ou toque em cada extremo.';
         if (!draft.length) return 'Arraste o primeiro lado ou toque nos vértices do terreno.';
@@ -481,9 +515,11 @@
         }
         icon(kind, x + 14, 93, aqua);
         label(title, x + 40, 93, T.text, 4, System.textWidth(title, 2) <= 178 ? 2 : 1);
-        System.fillRoundRect(x, 117, 220, 62, 10, T.raised);
-        label(caption, x + 10, 131, T.textDim);
-        label(big, x + 10, 157, aqua, 4, System.textWidth(big, 2) <= 200 ? 2 : 1);
+        if (!e || kind !== 'dim' || pan || (tool !== 'edit' && !pending && tool !== 'dim')) {
+            System.fillRoundRect(x, 117, 220, 62, 10, T.raised);
+            label(caption, x + 10, 131, T.textDim);
+            label(big, x + 10, 157, aqua, 4, System.textWidth(big, 2) <= 200 ? 2 : 1);
+        }
         rows.forEach(function(row, i) {
             var y = 198 + 24 * i;
             label(row[0], x, y, T.textDim);
@@ -532,6 +568,11 @@
     }
     function actions(x) {
         var e = items[selected];
+        if (!pan && (tool === 'edit' || tool === 'dim')) {
+            var pending = pendingDim(), dim = pending || e;
+            if (dim && dim.kind === 'dim' && pict('keyboard',meters(G.stats(dim).length),x,117,220,62,true))
+                return editLength({index:pending ? -1 : selected});
+        }
         if (pan) {
             if (button('Retomar desenho', x, 268, 220, 48, true)) pan = false;
         } else if (tool === 'edit') {

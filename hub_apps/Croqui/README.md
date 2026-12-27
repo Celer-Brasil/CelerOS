@@ -44,6 +44,17 @@ Escolha **Cota** na barra inferior ou no menu **Mais**.
 - As pontas vinculadas acompanham os objetos ao mover ou redimensionar, inclusive ao reabrir o projeto. Ao apagar um objeto, a ponta correspondente permanece na última posição. Uma cota de comprimento total continua entre os extremos externos depois de um Split.
 - Em **Editar**, arraste a linha laranja para afastá-la. Arrastar um canto vinculado edita a planta. Para tornar uma cota independente, selecione a linha laranja e toque em **Soltar**. Para começar sem criar vínculos, desative **Vincular cotas** antes do primeiro ponto. As cotas antigas permanecem livres.
 
+## Redimensionar pela cota
+
+1. Na planta de exemplo, toque em **8,00 m** abaixo da sala. Digite **9,50** no teclado do CelerOS e confirme para ver a **Prévia**.
+2. A ponta azul fica fixa. Use **A** ou **B** para escolher qual lado deve permanecer no lugar. Com A fixa, a parede direita da sala avança 1,50 m. A cozinha e o quarto ficam mais estreitos.
+3. **Manter uniões** acompanha cantos coincidentes e trechos de paredes horizontais ou verticais sobrepostos. Desative para mexer só no objeto da ponta móvel. Confira possíveis vãos e sobreposições na prévia.
+4. **Aplicar** recalcula a planta, as áreas e as outras cotas vinculadas. **Desfazer** restaura o conjunto em um toque. O valor digitado vale para esta edição. As outras medidas continuam acompanhando o desenho, sem travas permanentes.
+
+Toque no número azul de um lado do terreno ou no valor laranja de uma cota vinculada. Se estiver criando uma cota, escolha as pontas e toque no comprimento no painel lateral para ajustar o desenho e criar a cota de uma vez. **Afastar** continua movendo apenas a anotação. Em uma cota livre, a mudança afeta só a própria cota.
+
+Os cálculos usam centímetros inteiros, inclusive nas diagonais. Se a medida fizer o contorno se cruzar, zerar outra cota ou for incompatível com a ponta fixa, a prévia avisa e bloqueia **Aplicar**.
+
 ## Teclado e medidas
 
 O Croqui usa o teclado do CelerOS. No S31 com teclado dividido, as duas metades numéricas funcionam ao mesmo tempo e o desenho no centro acompanha o campo ativo. A tecla de confirmação avança para o segundo campo e depois abre a prévia. Com um teclado físico, use Enter. Os botões **Próximo** e **Prévia** também funcionam.

@@ -132,7 +132,7 @@ uncaught error, with breakpoints, stepping, eval, watches and `r`
 
 ```bash
 python3 tools/celerhub.py list               # local versions vs hub
-python3 tools/celerhub.py publish hub_apps/2048
+python3 tools/celerhub.py publish open_apps/apps/2048
 ```
 
 ## celer.js — the app SDK

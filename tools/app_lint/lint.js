@@ -21,7 +21,7 @@
 //   node tools/app_lint/lint.js check        # drift codigo x docs x harness
 //
 // Caminhos: pasta de app (com app.json), pasta com varios apps (data/apps)
-// ou um .js avulso. Padrao: data/apps hub_apps.
+// ou um .js avulso. Padrao: data/apps hub_apps open_apps/apps.
 // Exit: 0 limpo; 1 com erros (ou avisos, com --strict); 2 falha da ferramenta.
 
 'use strict';
@@ -1215,7 +1215,7 @@ function lintAppJson(dir, manifest) {
 
 function collectTargets(args) {
   const targets = [];
-  const paths = args.length ? args : ['data/apps', 'hub_apps'];
+  const paths = args.length ? args : ['data/apps', 'hub_apps', 'open_apps/apps'];
   for (const p of paths) {
     const abs = path.resolve(ROOT, p);
     let st;
@@ -1427,7 +1427,7 @@ function main() {
       'Uso: node tools/app_lint/lint.js [caminhos...] [opcoes]',
       '',
       'Caminhos: pasta de app (com app.json), pasta com varios apps (ex.:',
-      'data/apps, hub_apps) ou um .js avulso. Padrao: data/apps hub_apps.',
+      'data/apps, hub_apps, open_apps/apps) ou um .js avulso. Padrao: data/apps hub_apps open_apps/apps.',
       '',
       'Opcoes:',
       '  --json           saida em JSON (para celerhub/celerctl)',

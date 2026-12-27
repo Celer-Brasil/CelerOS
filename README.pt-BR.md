@@ -34,7 +34,7 @@ As três capturas mostram protótipos no perfil nativo experimental (CLRN), desa
 
 * A CYD volta a ler as senhas de Wi-Fi salvas e a abrir conexões HTTPS. A Loja carrega o catálogo em blocos menores para caber na RAM.
 * Configure o OpenRouter uma vez em **Ajustes > Segurança > Chaveiro**. Chat IA, Qwen, Quiz IA e Croqui CAD podem usar o mesmo token.
-* Na Guition S31, use o teclado dividido em modo paisagem ou dite uma planta no [Croqui CAD](hub_apps/Croqui/README.md). Confira a prévia antes de aplicar as mudanças. O desenho por toque funciona offline. Os pedidos por voz enviam áudio ao OpenRouter e podem consumir saldo.
+* Na Guition S31, use o teclado dividido em modo paisagem ou dite uma planta no [Croqui CAD](https://github.com/Celer-Brasil/CelerOS-OpenApps/blob/main/apps/Croqui/README.md). Confira a prévia antes de aplicar as mudanças. O desenho por toque funciona offline. Os pedidos por voz enviam áudio ao OpenRouter e podem consumir saldo.
 * Depois de atualizar o firmware, abra a Loja para atualizar os apps. A imagem de fábrica da S31 também inclui Teste STT e Teste TTS.
 
 **Firmware 1.21.0 · API JS 64**
@@ -223,7 +223,7 @@ O CelerOS usa **ESP-IDF v6.2-beta1**. Ao trocar de SDK, use um novo diretório d
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
-git submodule update --init          # LovyanGFX
+git submodule update --init          # LovyanGFX, C3D, OpenApps
 source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1 instalado
 
 # Guition JC1060F570C (ESP32-S31)
@@ -271,6 +271,15 @@ baixados pelo component manager do ESP-IDF; o LovyanGFX é um submodule —
 clonar com `--recurse-submodules` ou rodar `git submodule update --init`.
 
 ## Apps JS e Documentação
+
+Os [apps independentes da Loja](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) e [os três projetos 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) vivem no **CelerOS-OpenApps**. Os apps de fábrica ficam em `data/apps` e nas pastas das placas. Os pacotes vinculados aos núcleos nativos do OS ficam em `hub_apps`.
+
+Para testar a versão dos apps usada por este checkout, rode
+
+```sh
+git submodule update --init open_apps
+node tools/sdk/celer.js test open_apps/apps/Cronometro --ms 600
+```
 
 * [Wiki](https://github.com/Celer-Brasil/CelerOS/wiki) — arquitetura, build, placas, ferramentas e guias (gerada por CI a partir de [`wiki/`](wiki/) no repo).
 * [Guia de Desenvolvimento de Apps](Documentation/App_Development_Guide.pt-BR.md) ([in English](Documentation/App_Development_Guide.md)) — como empacotar um app JS (`app.json`, estrutura de pastas, ícones).

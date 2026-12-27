@@ -14,7 +14,7 @@ Hub: --hub ou CELER_HUB (padrao https://os.celer.tec.br).
 
 Exemplos:
   source ../CelerOS-Server/env/env.sh
-  python3 tools/celerhub.py publish data/apps/Terminal hub_apps/2048
+  python3 tools/celerhub.py publish data/apps/Terminal open_apps/apps/2048
   python3 tools/celerhub.py publish-dep tools/sdk/engine/celeros.engine.js --min-api 28
   python3 tools/celerhub.py list
   python3 tools/celerhub.py delete celeros.minhaapp --yes
@@ -797,7 +797,7 @@ def cmd_deps_status(args):
 # HEAD contra o que o hub tem naquela versao. Divergiu sem bump, aponta.
 
 def app_package_dirs(root=None, include_board_only=False):
-    """[(packageName, pasta, meta)] de data/apps, hub_apps e boards/*/data/apps.
+    """[(packageName, pasta, meta)] de data/apps, hub_apps, open_apps/apps e boards/*/data/apps.
 
     Os apps de `boards/<b>/data/apps` sao de FABRICA: eles entram na imagem
     daquela placa pelo `flash_data.sh` e nao existem no catalogo do hub (ver
@@ -808,7 +808,7 @@ def app_package_dirs(root=None, include_board_only=False):
     """
     root = Path(root) if root else Path(__file__).resolve().parent.parent
     out = []
-    bases = [root / "data" / "apps", root / "hub_apps"]
+    bases = [root / "data" / "apps", root / "hub_apps", root / "open_apps" / "apps"]
     if include_board_only:
         bases += sorted((root / "boards").glob("*/data/apps"))
     for base in bases:
@@ -883,6 +883,8 @@ def pending_apps(hub_apps, local_apps, md5s_of=app_js_md5s):
 
 def cmd_publish_pending(args):
     """Lista o que mudou desde o que esta no hub, com o proximo bump sugerido."""
+    if args.root is None and not (Path(__file__).resolve().parents[1] / "open_apps/apps").is_dir():
+        sys.exit("Apps ausentes. Rode git submodule update --init open_apps antes de conferir a Loja.")
     tok = user_token(args)
     _, data = http("GET", f"{hub_url(args)}/store/all.json", token=tok or None)
     apps = data.get("apps", {})
@@ -1340,22 +1342,7 @@ def cmd_publish_dep(args):
 
 # -------------------------------------------------------------------- list -
 def local_packages():
-    out = {}
-    root = Path(__file__).resolve().parent.parent
-    for base in ("data/apps", "hub_apps"):
-        d = root / base
-        if not d.is_dir():
-            continue
-        for pkg in sorted(d.iterdir()):
-            mp = pkg / "app.json"
-            if not mp.is_file():
-                continue
-            try:
-                meta = json.loads(mp.read_text(encoding="utf-8"))
-                out[meta["packageName"]] = meta["version"]
-            except (ValueError, KeyError):
-                continue
-    return out
+    return {name: meta["version"] for name, _, meta in app_package_dirs()}
 
 
 def cmd_list(args):

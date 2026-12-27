@@ -30,7 +30,7 @@ releases are for first flashes.
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
-git submodule update --init          # LovyanGFX
+git submodule update --init          # LovyanGFX, C3D, OpenApps
 source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1 installed
 ```
 
@@ -124,8 +124,7 @@ python3 tools/celerctl.py apps install "data/apps/Settings"
 
 ## Testing without hardware (desktop harness)
 
-The Node harness covers the pre-installed apps (Terminal, Snake, App Store
-and the hub_apps) with the device APIs stubbed:
+The Node harness simulates device APIs to test factory and Store apps.
 
 ```bash
 node test/js_harness/run.js

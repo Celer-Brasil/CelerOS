@@ -59,7 +59,7 @@ function pinger(from, to, gap, payload) {
 // ---------------------------------------------------------------------------
 // Sonar: ping atravessando 2 saltos, censo e perda real num enlace ruim
 scenario('Sonar: ping por 2 saltos e censo', function() {
-    var app = 'hub_apps/Sonar/main.js';
+    var app = 'open_apps/apps/Sonar/main.js';
     return sim.runMesh({
         durationMs: 40000, seed: 11,
         nodes: [
@@ -96,7 +96,7 @@ scenario('Sonar: ping por 2 saltos e censo', function() {
 });
 
 scenario('Sonar: enlace ruim mostra perda (sem copias mascarando)', function() {
-    var app = 'hub_apps/Sonar/main.js';
+    var app = 'open_apps/apps/Sonar/main.js';
     return sim.runMesh({
         durationMs: 34000, seed: 5,
         nodes: [
@@ -127,7 +127,7 @@ function batataWire(startAt) {
         '})(t); }';
 }
 scenario('Batata Quente: roda de 3, passes multi-salto e estouro unico', function() {
-    var app = 'hub_apps/Batata Quente/main.js';
+    var app = 'open_apps/apps/Batata Quente/main.js';
     return sim.runMesh({
         durationMs: 46000, seed: 21,
         nodes: [
@@ -165,7 +165,7 @@ scenario('Batata Quente: roda de 3, passes multi-salto e estouro unico', functio
 });
 
 scenario('Batata Quente: passe perdido e reenviado ate alguem pegar', function() {
-    var app = 'hub_apps/Batata Quente/main.js';
+    var app = 'open_apps/apps/Batata Quente/main.js';
     return sim.runMesh({
         durationMs: 62000, seed: 8,
         nodes: [
@@ -188,7 +188,7 @@ scenario('Batata Quente: passe perdido e reenviado ate alguem pegar', function()
 // Mural: Caio esta fora do ar quando Ana e Bia escrevem; ao voltar, a fofoca
 // (Trickle) entrega os recados por store-and-forward, e o recado dele volta
 scenario('Mural: recados alcancam quem estava fora do ar', function() {
-    var app = 'hub_apps/Mural/main.js';
+    var app = 'open_apps/apps/Mural/main.js';
     function writer(at, txt) {
         return 'function(env, sim) { sim.prompts([' + JSON.stringify(txt) + ']);' +
                'sim.at(' + at + ', function(e) { e.__harness.tap(120, 292); }); }';
@@ -238,10 +238,10 @@ scenario('Sentinela: movimento na vigia toca na central a 2 saltos e PIN desarma
     return sim.runMesh({
         durationMs: 40000, seed: 31,
         nodes: [
-            { name: 'Porta', id: 'D00A', app: 'hub_apps/Sentinela/main.js', board: 'waveshare-amoled206',
+            { name: 'Porta', id: 'D00A', app: 'open_apps/apps/Sentinela/main.js', board: 'waveshare-amoled206',
               wire: vigiaWire(15000) },
-            { name: 'Corredor', id: 'D00B', app: 'hub_apps/Sonar/main.js' },
-            { name: 'Sala', id: 'D00C', app: 'hub_apps/Sentinela/main.js', wire: function(env, sim) {
+            { name: 'Corredor', id: 'D00B', app: 'open_apps/apps/Sonar/main.js' },
+            { name: 'Sala', id: 'D00C', app: 'open_apps/apps/Sentinela/main.js', wire: function(env, sim) {
                 sim.prompts(['4321']);
                 sim.at(24000, function(e) { e.__harness.tap(120, 272); });   // Desarmar tudo (PIN)
             } }
@@ -270,8 +270,8 @@ scenario('Sentinela: vigia armada que some do ar dispara a central', function() 
     return sim.runMesh({
         durationMs: 45000, seed: 9,
         nodes: [
-            { name: 'Porta', id: 'D00A', app: 'hub_apps/Sentinela/main.js', wire: vigiaWire(0) },
-            { name: 'Sala', id: 'D00C', app: 'hub_apps/Sentinela/main.js' }
+            { name: 'Porta', id: 'D00A', app: 'open_apps/apps/Sentinela/main.js', wire: vigiaWire(0) },
+            { name: 'Sala', id: 'D00C', app: 'open_apps/apps/Sentinela/main.js' }
         ],
         links: [['Porta', 'Sala', -60]],
         events: [{ at: 20000, offline: 'Porta' }]
@@ -288,7 +288,7 @@ scenario('Sentinela: vigia armada que some do ar dispara a central', function() 
 // Coral: 3 musicos em linha; as 4 vozes divididas sem sobra nem repeticao e
 // as entradas alinhadas apesar dos 2 saltos ate a ponta
 scenario('Coral: vozes divididas e entrada sincronizada por 2 saltos', function() {
-    var app = 'hub_apps/Coral/main.js';
+    var app = 'open_apps/apps/Coral/main.js';
     return sim.runMesh({
         durationMs: 30000, seed: 17,
         nodes: [
@@ -327,7 +327,7 @@ scenario('Coral: vozes divididas e entrada sincronizada por 2 saltos', function(
 // Pong Duplo (CelerLink): pareamento por codigo (um erro antes do certo), a
 // bola cruzando as duas telas e a partida terminando com placar coerente
 scenario('Pong Duplo: pareamento por codigo e partida atravessando as telas', function() {
-    var app = 'hub_apps/Pong Duplo/main.js';
+    var app = 'open_apps/apps/Pong Duplo/main.js';
     return sim.runMesh({
         durationMs: 240000, seed: 13,
         nodes: [

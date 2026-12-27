@@ -58,7 +58,7 @@ Exemplos:
   python3 tools/celerctl.py devices
   python3 tools/celerctl.py shell ls /local
   python3 tools/celerctl.py -b 921600 push firmware.bin /sd/fw.bin
-  python3 tools/celerctl.py dev hub_apps/Celer Remote
+  python3 tools/celerctl.py dev "open_apps/apps/Celer Remote"
   python3 tools/celerctl.py pair 192.168.0.50            # bridge WiFi (1x)
   python3 tools/celerctl.py -p 192.168.0.50 ota push build-x/CelerOS.bin
 
@@ -3767,7 +3767,8 @@ def cmd_debug(args):
             return p if p.is_dir() else p.parent
         name = dev_dir.rstrip("/").rsplit("/", 1)[-1]
         root = Path(__file__).resolve().parent.parent
-        cands = [root / "data" / "apps" / name, root / "hub_apps" / name]
+        cands = [root / "data" / "apps" / name, root / "hub_apps" / name,
+                 root / "open_apps" / "apps" / name]
         cands += sorted(root.glob(f"boards/*/data/apps/{name}"))
         return next((c for c in cands if (c / "app.json").is_file()), None)
 
@@ -5668,7 +5669,7 @@ def build_parser():
                    help="porta TCP local do proxy (default 9092; nao confundir com -p serial)")
     p.add_argument("--serve", action="store_true",
                    help="so o proxy (cliente em outro terminal: node tools/debug/dbg.js)")
-    p.add_argument("--src", help="fonte local do app para o cliente (default: data/apps, hub_apps...)")
+    p.add_argument("--src", help="fonte local do app para o cliente (default: data/apps, hub_apps, open_apps/apps...)")
     p.add_argument("--eval", default=None, metavar="EXPR",
                    help="one-shot: pausa o app, avalia EXPR no escopo dele (ve vars de "
                         "modulo: E, D, M...), continua e sai — inspecionar estado vivo "

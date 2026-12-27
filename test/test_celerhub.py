@@ -1183,15 +1183,15 @@ class BoardOnlyTest(unittest.TestCase):
         # apps de boards/<b>/data/apps entram pelo flash_data.sh, nao pelo hub
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for rel in ("data/apps/Comum", "hub_apps/Hub", "boards/cyd/data/apps/Placa"):
+            for rel in ("data/apps/Comum", "hub_apps/Hub", "open_apps/apps/Open", "boards/cyd/data/apps/Placa"):
                 d = root / rel
                 d.mkdir(parents=True)
                 (d / "app.json").write_text(json.dumps(
                     {"packageName": rel.replace("/", "."), "version": "1.0.0"}))
             padrao = [n for n, _, _ in H.app_package_dirs(root)]
             com_placa = [n for n, _, _ in H.app_package_dirs(root, include_board_only=True)]
-        self.assertEqual(len(padrao), 2, padrao)
-        self.assertEqual(len(com_placa), 3, com_placa)
+        self.assertEqual(len(padrao), 3, padrao)
+        self.assertEqual(len(com_placa), 4, com_placa)
         self.assertTrue(any("Placa" in n for n in com_placa))
         self.assertFalse(any("Placa" in n for n in padrao))
 

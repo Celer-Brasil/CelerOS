@@ -30,7 +30,7 @@ aparelho) — releases são para o primeiro flash.
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
-git submodule update --init          # LovyanGFX
+git submodule update --init          # LovyanGFX, C3D, OpenApps
 source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1 instalado
 ```
 
@@ -123,8 +123,7 @@ python3 tools/celerctl.py apps install "data/apps/Settings"
 
 ## Testes sem hardware (harness desktop)
 
-O harness Node cobre os apps pré-instalados (Terminal, Snake, App Store e
-os hub_apps) com as APIs do dispositivo stubadas:
+O harness Node simula as APIs da placa para testar os apps de fábrica e da Loja.
 
 ```bash
 node test/js_harness/run.js

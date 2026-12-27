@@ -571,7 +571,7 @@ class Renderer {
         };
         // PNG de arquivo no framebuffer do emulador: caminho do APP
         // ("/local|/sd/apps/<pasta>/...") resolve para as pastas do repo
-        // (irma do appDir, data/apps, hub_apps e a propria pasta do app);
+        // (irma do appDir, data/apps, hub_apps, open_apps/apps e a propria pasta do app);
         // caminho host valido passa direto (testes com fixture em tmp)
         const REPO = path.join(__dirname, '..', '..', '..');
         const resolveAsset = (p) => {
@@ -583,6 +583,7 @@ class Renderer {
                     path.join(r.appDir || '.', '..', APP[1], APP[2]),
                     path.join(REPO, 'data', 'apps', APP[1], APP[2]),
                     path.join(REPO, 'hub_apps', APP[1], APP[2]),
+                    path.join(REPO, 'open_apps/apps', APP[1], APP[2]),
                     path.join(r.appDir || '.', APP[2]),
                 ];
                 for (const c of cands) if (fs.existsSync(c)) return c;

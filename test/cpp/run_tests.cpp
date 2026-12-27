@@ -272,7 +272,7 @@ static std::string stripInPlace(const std::string& src) {
 
 static void testJsStripInPlaceApps() {
     // todo main.js de fabrica e da loja (rodando da raiz do repo, como no CI)
-    const char* roots[] = {"data/apps", "hub_apps"};
+    const char* roots[] = {"data/apps", "hub_apps", "open_apps/apps"};
     int files = 0;
     for (const char* root : roots) {
         DIR* d = opendir(root);

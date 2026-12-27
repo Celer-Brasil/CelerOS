@@ -12,7 +12,7 @@
 // Opcoes: --port P (proxy, default 9092), --log-port P (logs do device,
 // default port+1), --host H, --file /local/apps/X/main.js (arquivo dos
 // breakpoints antes da 1a pausa), --src <pasta|arquivo> (fonte local para
-// `l`; sem ela procura o app em data/apps, hub_apps e boards/*/data/apps).
+// `l`; sem ela procura o app em data/apps, hub_apps, open_apps/apps e boards/*/data/apps).
 'use strict';
 
 var net = require('net');
@@ -108,7 +108,8 @@ function localSource(devFile) {
         cands.push(isDir ? path.join(OPT.src, base) : OPT.src);
     }
     if (m) {
-        cands.push(path.join(REPO, 'data/apps', m[1], base), path.join(REPO, 'hub_apps', m[1], base));
+        cands.push(path.join(REPO, 'data/apps', m[1], base), path.join(REPO, 'hub_apps', m[1], base),
+                   path.join(REPO, 'open_apps/apps', m[1], base));
         try {
             fs.readdirSync(path.join(REPO, 'boards')).forEach(function (b) {
                 cands.push(path.join(REPO, 'boards', b, 'data/apps', m[1], base));

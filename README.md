@@ -33,7 +33,7 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 * The CYD can read saved Wi-Fi credentials and open HTTPS connections again. The App Store loads the catalog in smaller chunks to fit in RAM.
 * Configure OpenRouter once in **Ajustes > Segurança > Chaveiro**. Chat IA, Qwen, Quiz IA and Croqui CAD can use the same token.
-* On the Guition S31, use the split keyboard in landscape or dictate a floor plan in [Croqui CAD](hub_apps/Croqui/README.md). Review the proposed changes before applying them. Drawing by touch works offline. Voice requests send audio to OpenRouter and may incur charges.
+* On the Guition S31, use the split keyboard in landscape or dictate a floor plan in [Croqui CAD](https://github.com/Celer-Brasil/CelerOS-OpenApps/blob/main/apps/Croqui/README.md). Review the proposed changes before applying them. Drawing by touch works offline. Voice requests send audio to OpenRouter and may incur charges.
 * After the firmware update, open the App Store to update your apps. The S31 factory image also includes Teste STT and Teste TTS.
 
 **Firmware 1.21.0 · JS API 64**
@@ -222,7 +222,7 @@ CelerOS builds with **ESP-IDF v6.2-beta1**. Use a fresh build directory when swi
 
 ```bash
 git clone https://github.com/Celer-Brasil/CelerOS.git && cd CelerOS
-git submodule update --init          # LovyanGFX
+git submodule update --init          # LovyanGFX, C3D, OpenApps
 source ~/esp/v6.2-beta1/esp-idf/export.sh  # ESP-IDF v6.2-beta1
 
 # Guition JC1060F570C (ESP32-S31)
@@ -280,6 +280,15 @@ in by the ESP-IDF component manager; LovyanGFX is a git submodule — clone with
   (`g++ -std=c++17 test/cpp/run_tests.cpp`).
 
 ## JS Apps & Documentation
+
+Find the [independent Store apps](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) and [all three 3D projects](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects) in **CelerOS-OpenApps**. Factory apps live in `data/apps` and board overlays. Packages tied to OS native cores stay in `hub_apps`.
+
+To test the app revision pinned by this checkout, run
+
+```sh
+git submodule update --init open_apps
+node tools/sdk/celer.js test open_apps/apps/Cronometro --ms 600
+```
 
 * [Wiki](https://github.com/Celer-Brasil/CelerOS/wiki) — architecture, build, boards, tools and guides (CI-generated from [`wiki/`](wiki/) in the repo).
 * [App Development Guide](Documentation/App_Development_Guide.md) ([em português](Documentation/App_Development_Guide.pt-BR.md)) — how to package a JS app (`app.json`, folder layout, icons).

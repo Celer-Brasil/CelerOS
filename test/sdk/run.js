@@ -308,7 +308,7 @@ function check(name, ok, detail) {
     for (var i = 0; i < r.renderer.fb.length; i += 997) if (r.renderer.fb[i] !== 0) nonzero++;
     check('framebuffer do Snake nao esta zerado', nonzero > 0);
 
-    var r2 = runAppFolder(path.join(ROOT, 'hub_apps', 'Cronometro'), { render: true, stopAtMs: 600 });
+    var r2 = runAppFolder(path.join(ROOT, 'open_apps/apps', 'Cronometro'), { render: true, stopAtMs: 600 });
     check('Cronometro roda limpo no emu', r2.err === null, r2.err);
 
     // --frames: um PNG por marco do relogio do app + diff entre consecutivos
@@ -341,13 +341,13 @@ function check(name, ok, detail) {
     check('harness: 9o setTimeout conta drop no __harness (antes era silencio)',
           r6.env.__harness.timersDropped() >= 1 &&
           r6.env.__harness.log.some((l) => /descartado/.test(l)));
-    var r7 = runAppFolder(path.join(ROOT, 'hub_apps', 'Cronometro'),
+    var r7 = runAppFolder(path.join(ROOT, 'open_apps/apps', 'Cronometro'),
                           { stopAtMs: 400, events: (env) => {
         env.System.playMusic({ bpm: 120, tracks: [{ notes: [[60, 64]] }] }, { startMs: 1000 });
     } });
     check('harness: playMusic honra startMs (retomada nao zera o beat clock)',
           r7.env.System.musicPos() >= 900, 'musicPos=' + r7.env.System.musicPos());
-    var r8 = runAppFolder(path.join(ROOT, 'hub_apps', 'Cronometro'),
+    var r8 = runAppFolder(path.join(ROOT, 'open_apps/apps', 'Cronometro'),
                           { stopAtMs: 600, profile: true });
     check('bench: runner.profile coleta quadros com tempos reais',
           r8.profile.frames > 10 && r8.profile.avgMs >= 0 && r8.profile.maxMs >= r8.profile.p50Ms,
@@ -358,7 +358,7 @@ function check(name, ok, detail) {
     // cabecalho era apagado pelo painter full do 1o quadro antes do clip
     // do HUD); o 2D Runner (Neon Surfer) roda o menu static com sprites
     // PNG renderizados (decodePng) sem primitiva nao renderizada
-    var rb = runAppFolder(path.join(ROOT, 'hub_apps', 'Breakout'), {
+    var rb = runAppFolder(path.join(ROOT, 'open_apps/apps', 'Breakout'), {
         render: true, stopAtMs: 2500,
         // o jogo abre no titulo: toca JOGAR para o HUD existir no 1o repaint
         events: function (env) { env.__harness.tap(120, 160); }
@@ -372,14 +372,14 @@ function check(name, ok, detail) {
     }
     check('Breakout: o placar sobrevive ao 1o repaint integral (clip do HUD + touches)',
           linhasHud >= 4, 'linhas com glifo=' + linhasHud);
-    var rn = runAppFolder(path.join(ROOT, 'hub_apps', '2D Runner'),
+    var rn = runAppFolder(path.join(ROOT, 'open_apps/apps', '2D Runner'),
                           { render: true, stopAtMs: 2500 });
     check('2D Runner (Neon Surfer) roda limpo no emu com sprites PNG',
           rn.err === null && rn.renderer.unsupported.size === 0,
           rn.err || Array.from(rn.renderer.unsupported).join(','));
 
     var { execSync } = require('child_process');
-    execSync('node tools/sdk/celer.js test hub_apps/Cronometro --ms 600',
+    execSync('node tools/sdk/celer.js test open_apps/apps/Cronometro --ms 600',
              { cwd: ROOT, stdio: 'pipe' });
     check('celer.js test aceita --ms (para no marco)', true);
 })();
@@ -3027,7 +3027,7 @@ function depsSize(nomes) {
 })();
 
 // ------------------------------------------- Neon Surfer: pista justa ----
-// Invariantes de justica do nascimento (hub_apps/2D Runner/pista.js),
+// Invariantes de justica do nascimento (open_apps/apps/2D Runner/pista.js),
 // fuzzados com rnd semeado em varias velocidades: I1 espaco na mesma
 // faixa (trem x qualquer entidade), I2 teia entre trens de faixas
 // vizinhas (sempre ha corredor em Y), I3 moeda so em faixa alcancavel e
@@ -3035,7 +3035,7 @@ function depsSize(nomes) {
 // andam juntas, entao o que vale no nascimento vale na passada toda.
 (function () {
     console.log('Neon Surfer (pista.js):');
-    var P = require(path.join(ROOT, 'hub_apps', '2D Runner', 'pista.js'));
+    var P = require(path.join(ROOT, 'open_apps/apps', '2D Runner', 'pista.js'));
     check('pista.js: module.exports versionado', P.version === '1.0.0', P.version);
 
     function mulberry32(a) {

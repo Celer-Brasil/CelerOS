@@ -58,7 +58,7 @@ return {
 
 ## Writing an app with a plugin
 
-The app-side skeleton (full version in `hub_apps/Previsao/main.js`):
+The app-side skeleton (full version in `open_apps/apps/Previsao/main.js`):
 
 ```js
 var DATA = FS.appData();                       // /local/data/<pkg>/
@@ -78,5 +78,5 @@ app and can see every app's appData.
 ## References
 
 - `data/apps/Watchface/main.js` — loader and widget band
-- `hub_apps/Previsao/` — the first plugin, end to end
+- `open_apps/apps/Previsao/` — the first plugin, end to end
 - [JS API](/Celer-Brasil/CelerOS/wiki/JS-API) — `System.launchApp` (API 16)

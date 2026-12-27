@@ -124,7 +124,7 @@ antes do publish) e `celerctl push PASTA /local/apps` resolvem contra o
 hub, enchem o `/local/modules` e gravam o `deps.json` antes de o app
 rodar. `node tools/sdk/celer.js deps <Pasta> --verify` falha quando um
 range não tem versão que satisfaça no hub (o gate do `celer.js check`
-cobra isso dos `hub_apps`).
+cobra isso de `hub_apps` e `open_apps/apps`).
 - **`requires`** (opcional): requisitos de hardware — `"psram"` é o único
   valor hoje. Sobe o teto do hub para o `main.js` de 64 KB para 1 MB
   (placas com PSRAM compilam sem limite runtime); a loja marca o app como
@@ -266,7 +266,7 @@ são o contrato — nunca assuma que um periférico existe.
 * Embarcados (`data/apps/`): **Snake** (loop de jogo, recorde persistido),
   **Terminal** (teclado acoplado `System.keypad*`), **Touch Test**,
   **HTTP Demo** (rede).
-* Hub (`hub_apps/`): **Celer Remote** (API 11) — exemplo completo de
+* Hub (`open_apps/apps/`): **Celer Remote** (API 11) — exemplo completo de
   robótica: escaneia e conecta via Celer Link, pilota um D-pad que repete
   mensagens `{type:"move",dir}` e mostra a telemetria do robô.
 
@@ -452,7 +452,7 @@ dbg> r                       # envia os arquivos editados + reinicia, mantendo o
 * Ctrl-C pausa um app rodando; Ctrl-C duas vezes (ou `q`) desattacha e o app
   segue. Os logs do aparelho aparecem no mesmo terminal.
 * Ciclo editar-e-tentar: salve no editor, `r` no REPL — a pasta local do app
-  (achada em `data/apps`/`hub_apps`, ou `--src PASTA`) passa no lint e os
+  (achada em `data/apps`/`hub_apps`/`open_apps/apps`, ou `--src PASTA`) passa no lint e os
   arquivos mudados vão para o aparelho antes do reinício; erro de lint mantém
   o app antigo. (`celerctl debug --serve` deixa só o proxy, para um cliente
   separado.)

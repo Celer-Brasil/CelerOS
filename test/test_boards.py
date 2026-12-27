@@ -127,6 +127,23 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(S.BOARDS[board]["build"], cfg["build_dir"])
             self.assertEqual(S.BOARDS[board]["csv"], cfg["partitions"])
 
+    def test_canal_ota_confere_todos_os_perfis_sem_espelho_local(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "boards").mkdir()
+            board = root / "main/Boards/demo/Board.cpp"
+            board.parent.mkdir(parents=True)
+            def check(channel, profiles):
+                manifest = {"boards": {"demo": {"ota_channel": channel, "target": "esp32",
+                            "partitions": "partitions_4MB.csv", "build_dir": "build-demo"}}}
+                (root / "boards/boards.json").write_text(json.dumps(manifest))
+                board.write_text("".join(f'    .otaChannel = "{p}",\n' for p in profiles))
+                return [e for e in G.validate(root) if "canal de OTA" in e]
+            self.assertFalse(check("demo-s3", ["demo-s3", "demo-s3"]))
+            self.assertTrue(check("demo-s3", ["demo-s3", "outro"]))
+            self.assertTrue(check("demo-s3", []))
+            self.assertTrue(check("../demo", ["../demo"]))
+
     def test_validador_nao_e_no_op(self):
         # Arvore minima: so o manifest e um defaults vazio. Tudo o resto falta,
         # entao o validador precisa acumular erros (nao estourar excecao).

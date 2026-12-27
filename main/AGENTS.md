@@ -35,7 +35,7 @@ Loop (`celerLoop`, main task, 24 KB stack on the S3 boards / 20 KB on the esp32 
 |------|----------|
 | Add a source file | append to `CELEROS_SRCS` in `main/CMakeLists.txt` (it is not globbed) |
 | Bump firmware version / API level | `main/CMakeLists.txt` `CELEROS_VERSION`, `CELEROS_API_LEVEL`, plus root `project(VERSION)` |
-| New board | `Boards/<b>/` (3 files) + `elseif` in `main/CMakeLists.txt` + `boards/<b>/sdkconfig.defaults` + `updates/<channel>/update.json` |
+| New board | `Boards/<b>/` (3 files) + `elseif` in `main/CMakeLists.txt` + `boards/<b>/sdkconfig.defaults` + `ota_channel` in `boards/boards.json` matching `.otaChannel` |
 | Touch gestures / tap vs swipe | `UI/Kui.cpp` TouchPump; injected touches (celerctl tap) go through TouchInjector; multitouch (API 43) = "TOUCH PIPELINE" below |
 | Fluidez do arrasto de pagina do launcher (4848) | `UI/Kui.cpp` `Canvas::renderRegion` + `Screen::partialFrame` + `Launcher/Screens.*` (transicao de capa): por evento de arrasto so a faixa `abs(dx_novo - dx_anterior)` e composta e empurrada. Medida viva em `celerctl top` ("launcher: ... parciais/cheios") |
 | System edge panels / watch edge gestures | `Launcher/WatchPanels.*` (native screens) + `Runtime/JSBindings.cpp` `pollWatchEdges` (JS apps) — one map, two homes; top edge in thirds (left = quick settings, center = notification center, right = retractable topbar reveal), bottom edge up = notifications, left edge = exit/back; keep both in sync |

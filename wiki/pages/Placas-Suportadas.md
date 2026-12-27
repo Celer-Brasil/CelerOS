@@ -38,7 +38,7 @@ perfil de placa novo.
 2. Um `elseif` em [main/CMakeLists.txt](main/CMakeLists.txt) apontando o
    diretório da placa no include path privado.
 3. `boards/<placa>/sdkconfig.defaults`.
-4. Um canal `updates/<canal>/update.json` para OTA.
+4. Use o mesmo canal em `.otaChannel` de cada perfil e `ota_channel` de `boards/boards.json`. O Hub fornece o manifesto.
 
 ## Notas por placa
 

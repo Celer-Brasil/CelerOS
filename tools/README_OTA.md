@@ -85,9 +85,9 @@ it up — losing it means a new public key embedded by a firmware release).
 
 Each channel's `update.json` (`esp32`, `smartdisplay_4848S040`) is generated
 by the publish script; publishing without the `.bin` path updates the
-manifest only (the device shows the news, without the INSTALL button). The
-`updates/*/update.json` files in this repo remain as a legacy mirror of the
-old GitHub channel.
+manifest only (the device shows the news, without the INSTALL button). The hub stores each published manifest.
+Run `python3 tools/gen_boards.py --check` to verify that every firmware profile
+uses the OTA channel declared in `boards/boards.json` before publishing.
 
 ## Testing on the LAN (without the hub)
 

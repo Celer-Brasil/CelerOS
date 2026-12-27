@@ -3,7 +3,7 @@
 
 Uma placa hoje vive em boards/<b>/sdkconfig.defaults, main/Boards/<b>/Board.cpp,
 um CSV de particoes, a matrix do CI, o BOARDS do size_report, o case do
-flash_data.sh e um canal em updates/. O manifest (boards/boards.json) diz o que
+flash_data.sh e o canal OTA gravado no firmware. O manifest (boards/boards.json) diz o que
 e verdade; este script confere o resto e falha apontando a divergencia.
 
     python3 tools/gen_boards.py --check     # validador (CI/test)
@@ -121,8 +121,13 @@ def validate(root=ROOT):
             errors.append(f"{board}: particao {csv!r} nao existe na raiz")
 
         channel = cfg.get("ota_channel")
-        if not channel or not (root / "updates" / channel).is_dir():
-            errors.append(f"{board}: canal de OTA {channel!r} nao existe em updates/")
+        source = read_text(root / "main" / "Boards" / board / "Board.cpp")
+        # Uma placa pode ter mais de um perfil de hardware.
+        declared = set(re.findall(r'^\s*\.otaChannel\s*=\s*"([^"]*)"', source, re.MULTILINE))
+        if (not isinstance(channel, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", channel)
+                or declared != {channel}):
+            errors.append(f"{board}: canal de OTA {channel!r} invalido ou divergente "
+                          f"de Board.cpp ({sorted(declared)})")
 
         psram = cfg.get("psram")
         if psram not in PSRAM_MODES:

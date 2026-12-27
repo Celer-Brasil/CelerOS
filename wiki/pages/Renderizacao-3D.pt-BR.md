@@ -4,6 +4,8 @@
 
 O que cabe em um quadro de **21,55 ms** no ESP32-S31? No Venturi, dá tempo de projetar o vale, desenhar a nave e os arcos e entregar a imagem para a próxima atualização do painel. Salmoura e Visor 3D usam o mesmo espaço de tela de outras formas. As quatro capturas abaixo preservam os **1024 × 600 pixels** da tela da Guition JC1060F570C.
 
+Código e instruções de compilação para [Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Salmoura) e [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D).
+
 > **Protótipos de bancada.** Os testes usam o [perfil nativo experimental CLRN](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs) com troca sincronizada de quadros (SWP1). O firmware padrão mantém o carregador desativado. O perfil experimental permite executar código privilegiado. Use apenas apps e cartões microSD confiáveis.
 
 ## Venturi · voo a 46,4 FPS

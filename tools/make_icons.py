@@ -196,6 +196,8 @@ def main() -> None:
             print(f"AVISO: {src_png} ausente, pacote de '{app_name}' sem icone")
             continue
         pkg_dir = ROOT / "hub_apps" / app_name
+        if not (pkg_dir / "app.json").is_file():
+            pkg_dir = ROOT / "open_apps" / "apps" / app_name
         if not (pkg_dir / "app.json").exists():
             print(f"AVISO: {pkg_dir} sem app.json, pulando icone")
             continue

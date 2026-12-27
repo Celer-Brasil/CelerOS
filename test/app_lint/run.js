@@ -307,7 +307,7 @@ for (const c of CASES) {
 // Dogfood: os apps do repo tem que passar limpos (e o exit code respeta)
 {
   const r = linter.runLint([], {});
-  check('dogfood data/apps + hub_apps', r.ok && r.totals.errors === 0, fmt(r.totals));
+  check('dogfood data/apps + hub_apps + open_apps/apps', r.ok && r.totals.errors === 0, fmt(r.totals));
 }
 
 // Guard duk_error variadico: lightfunc + %s/%d corrompe o heap (bancada

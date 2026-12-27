@@ -193,7 +193,7 @@ python3 tools/celerctl.py pair 192.168.0.50        # pede o token e guarda
 python3 tools/celerctl.py -p 192.168.0.50 info     # dai em diante: sem cabo
 python3 tools/celerctl.py -p 192.168.0.50 logcat
 python3 tools/celerctl.py -p 192.168.0.50 ota push build-x/CelerOS.bin  # OTA over the air
-python3 tools/celerctl.py -p 192.168.0.50 dev hub_apps/Celer Remote
+python3 tools/celerctl.py -p 192.168.0.50 dev "open_apps/apps/Celer Remote"
 ```
 
 Ordem de resolucao do token: `--token`, env `CELEROS_BRIDGE_TOKEN`, o cache

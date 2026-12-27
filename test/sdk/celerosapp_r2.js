@@ -182,7 +182,7 @@ module.exports = function (check) {
     // sem tambem acionar o prompt numerico da linha.
     [[240, 320], [410, 502, 24], [1024, 600]].forEach(function (size) {
         var servo, plus, prompts = 0, changes = [], count = 0;
-        var lab = harness.runApp('hub_apps/Hardware Lab/main.js', function (env) {
+        var lab = harness.runApp('open_apps/apps/Hardware Lab/main.js', function (env) {
             var info = env.System.getInfo(), ui = env.UI;
             env.System.gpio = {};
             env.System.getInfo = function () {

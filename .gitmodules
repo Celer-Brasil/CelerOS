@@ -4,3 +4,6 @@
 [submodule "tools/native/c3d"]
 	path = tools/native/c3d
 	url = https://github.com/Celer-Brasil/C3D.git
+[submodule "open_apps"]
+	path = open_apps
+	url = https://github.com/Celer-Brasil/CelerOS-OpenApps.git

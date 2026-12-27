@@ -134,7 +134,7 @@ mantendo breakpoints). Referência completa em
 
 ```bash
 python3 tools/celerhub.py list               # versões locais vs hub
-python3 tools/celerhub.py publish hub_apps/2048
+python3 tools/celerhub.py publish open_apps/apps/2048
 ```
 
 ## celer.js — o SDK de apps

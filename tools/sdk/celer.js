@@ -228,7 +228,7 @@ function fetchHubDeps(cb) {
     req.setTimeout(5000, () => { req.destroy(); cb(null); });
 }
 
-// Resolve os deps de TODOS os app.json do repo (data/apps, hub_apps,
+// Resolve os deps de TODOS os app.json do repo (data/apps, hub_apps, open_apps/apps,
 // boards/*/data/apps) contra o indice do hub — pela implementacao CANONICA
 // (celerhub.py, a mesma do celerctl/servidor): copiar o resolvedor para ca
 // seria a 5a copia, o caminho do bug 2.7.2. cb recebe
@@ -238,7 +238,7 @@ function resolveRepoDeps(cb) {
     const boardRoots = fs.existsSync(path.join(ROOT, 'boards'))
         ? fs.readdirSync(path.join(ROOT, 'boards')).map((b) => 'boards/' + b + '/data/apps')
         : [];
-    for (const root of ['data/apps', 'hub_apps'].concat(boardRoots)) {
+    for (const root of ['data/apps', 'hub_apps', 'open_apps/apps'].concat(boardRoots)) {
         const abs = path.join(ROOT, root);
         if (!fs.existsSync(abs)) continue;
         for (const d of fs.readdirSync(abs).sort()) {

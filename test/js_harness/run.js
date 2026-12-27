@@ -2578,10 +2578,10 @@ function runInline(src, env) {
     check('exit sai', r.err === null);
 })();
 
-// --- 2048 (hub_apps) --------------------------------------------------------
+// --- 2048 (open_apps/apps) --------------------------------------------------------
 (function() {
     console.log('2048:');
-    var r = runApp('hub_apps/2048/main.js', function(env) {
+    var r = runApp('open_apps/apps/2048/main.js', function(env) {
         // sequencia de swipes: down, left, down, right (qualquer estado valido)
         env.__harness.swipe(120, 90, 120, 240);
         env.__harness.swipe(200, 150, 30, 150);
@@ -2594,10 +2594,10 @@ function runInline(src, env) {
     check('pontuacao desenhada', j.indexOf('PONTOS') >= 0);
 })();
 
-// --- Breakout (hub_apps) ----------------------------------------------------
+// --- Breakout (open_apps/apps) ----------------------------------------------------
 (function() {
     console.log('Breakout:');
-    var r = runApp('hub_apps/Breakout/main.js', function(env) {
+    var r = runApp('open_apps/apps/Breakout/main.js', function(env) {
         // 1o tap lanca a bola (serve->play); os outros arrastam/nao arrastam
         env.__harness.tap(120, 280);
         for (var i = 0; i < 200; i++) env.__harness.System.delay(10);
@@ -2690,25 +2690,25 @@ function runInline(src, env) {
           JSON.stringify(calls) === '[[20,360],[20,480],[20,0],[20,0],[20,240],[20,360]]', calls);
 })();
 
-require(path.join(ROOT, 'hub_apps', 'Croqui', 'test.js')).suite(runApp, check);
+require(path.join(ROOT, 'open_apps/apps', 'Croqui', 'test.js')).suite(runApp, check);
 
-// --- Physics Drop (hub_apps): verlet nativo (API 31) no stub ---------------
-// A bateria vive no proprio app (hub_apps/Physics Drop/test.js, a mesma do
+// --- Physics Drop (open_apps/apps): verlet nativo (API 31) no stub ---------------
+// A bateria vive no proprio app (open_apps/apps/Physics Drop/test.js, a mesma do
 // `celer.js test`): o caminho NATIVO do P.verletFast (feature-detect acha o
 // stub), corda/pano caem com colisao ponto-ponto, PEGAR segura o no no dedo,
 // CORTAR fatia vinculos e a gravidade invertida ergue o mundo.
 (function() {
     console.log('Physics Drop:');
-    var wire = require(path.join(ROOT, 'hub_apps', 'Physics Drop', 'test.js')).wire;
-    var r = runApp('hub_apps/Physics Drop/main.js', wire);
+    var wire = require(path.join(ROOT, 'open_apps/apps', 'Physics Drop', 'test.js')).wire;
+    var r = runApp('open_apps/apps/Physics Drop/main.js', wire);
     check('bateria do app passa (test.js)', r.err === null, r.err || '');
     check('PEGAR segurou o no no dedo (log do app)', joinLog(r.log).indexOf('grab: tool=') >= 0);
 })();
 
-// --- Cronometro (hub_apps) --------------------------------------------------
+// --- Cronometro (open_apps/apps) --------------------------------------------------
 (function() {
     console.log('Cronometro:');
-    var r = runApp('hub_apps/Cronometro/main.js', function(env) {
+    var r = runApp('open_apps/apps/Cronometro/main.js', function(env) {
         env.__harness.tap(120, 285);   // iniciar
         for (var i = 0; i < 60; i++) env.__harness.System.delay(10);
         env.__harness.tap(70, 285);    // volta
@@ -3616,7 +3616,7 @@ require(path.join(ROOT, 'hub_apps', 'Croqui', 'test.js')).suite(runApp, check);
           env.System.musicStop() === true && env.Pack.handoffMusic() === false);
 })();
 
-// --- Apps da malha (hub_apps: Sonar, Batata Quente, Mural, Sentinela, Coral)
+// --- Apps da malha (open_apps/apps: Sonar, Batata Quente, Mural, Sentinela, Coral)
 // No unico: sem Bluetooth avisam e nao quebram; malha desligada oferece
 // "Ligar a malha"; ligada, rodam e falam o proprio protocolo. O E2E com
 // varios nos (pings, passes, fofoca, alarmes, vozes) mora em test/meshsim.
@@ -3627,11 +3627,11 @@ require(path.join(ROOT, 'hub_apps', 'Croqui', 'test.js')).suite(runApp, check);
         env.System.delay = function(x) { d(x); if (env.System.millis() > ms) throw { harnessStop: true }; };
     }
     var apps = [
-        { dir: 'hub_apps/Sonar', proto: /^s\*\d+$/, act: [120, 102], pre: [[193, 63]] },
-        { dir: 'hub_apps/Batata Quente', proto: /^bh[lg]$/ },
-        { dir: 'hub_apps/Mural', proto: /^m#\d+\.[0-9a-f]+$/ },
-        { dir: 'hub_apps/Sentinela', proto: /^a!\d+\.p$/, act: [63, 290] },
-        { dir: 'hub_apps/Coral', proto: /^ch[01]$/ }
+        { dir: 'open_apps/apps/Sonar', proto: /^s\*\d+$/, act: [120, 102], pre: [[193, 63]] },
+        { dir: 'open_apps/apps/Batata Quente', proto: /^bh[lg]$/ },
+        { dir: 'open_apps/apps/Mural', proto: /^m#\d+\.[0-9a-f]+$/ },
+        { dir: 'open_apps/apps/Sentinela', proto: /^a!\d+\.p$/, act: [63, 290] },
+        { dir: 'open_apps/apps/Coral', proto: /^ch[01]$/ }
     ];
     apps.forEach(function(a) {
         var name = a.dir.split('/')[1];
@@ -3668,7 +3668,7 @@ require(path.join(ROOT, 'hub_apps', 'Croqui', 'test.js')).suite(runApp, check);
         check(name + ': nada cru comeca com "P" (o Pack engoliria)', tx.every(function(m) { return m.charAt(0) !== 'P'; }));
     });
     // Pong Duplo (Celer Link): menu -> hospedar liga o advertising com pareamento
-    var rp = runApp('hub_apps/Pong Duplo/main.js', function(env) {
+    var rp = runApp('open_apps/apps/Pong Duplo/main.js', function(env) {
         stopAt(env, 4000);
         env.__harness.tap(120, 132);
     });
@@ -4605,7 +4605,7 @@ function padSchedule(env, spans) {
     check('ganido unico no boot fraco', n === 1, n + ' whines');
 })();
 
-// --- Celer Remote (hub_apps) --------------------------------------------------
+// --- Celer Remote (open_apps/apps) --------------------------------------------------
 function holdFrames(x, y, n) {
     var f = [];
     for (var i = 0; i < n; i++) f.push({ x: x, y: y, touched: 1 });
@@ -4615,7 +4615,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote:');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         // scan acha o dog; connect verdadeiro; toca no item (y 66..108)
         env.CelerLink.scan = function() {
             return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }];
@@ -4643,7 +4643,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote (WiFi do robo, senha selada):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         var lg = env.__harness.log;
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
@@ -4687,7 +4687,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote (botao de marcha):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
         env.CelerLink.status = function() { return { connected: true, peer: 'AA:BB:CC:DD:EE:FF', listening: false }; };
@@ -4707,7 +4707,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote (sem tel.modes nao ha botao):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
         env.CelerLink.status = function() { return { connected: true, peer: 'AA:BB:CC:DD:EE:FF', listening: false }; };
@@ -4727,7 +4727,7 @@ function holdFrames(x, y, n) {
 // --- Celer Remote 1.5: grade de truques + respostas do cao (say) --------------
 (function() {
     console.log('Celer Remote (truques do cao + resposta say):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         var lg = env.__harness.log;
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
@@ -4769,7 +4769,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote (sem tel.tricks nao ha grade):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
         env.CelerLink.status = function() { return { connected: true, peer: 'AA:BB:CC:DD:EE:FF', listening: false }; };
@@ -4786,7 +4786,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote 1.7 (painel de afino, Dog Face 1.9.7):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         var lg = env.__harness.log;
         env.CelerLink.scan = function() { return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }]; };
         env.CelerLink.connect = function() { return true; };
@@ -4823,7 +4823,7 @@ function holdFrames(x, y, n) {
 (function() {
     console.log('Celer Remote (queda e reconexao):');
     var connects = 0;
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         env.CelerLink.scan = function() {
             return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }];
         };
@@ -4843,7 +4843,7 @@ function holdFrames(x, y, n) {
 
 (function() {
     console.log('Celer Remote (pareamento por codigo):');
-    var r = runApp('hub_apps/Celer Remote/main.js', function(env) {
+    var r = runApp('open_apps/apps/Celer Remote/main.js', function(env) {
         env.CelerLink.scan = function() {
             return [{ id: 'AA:BB:CC:DD:EE:FF', name: 'Celer-Dog', rssi: -48 }];
         };
@@ -5449,7 +5449,7 @@ function holdFrames(x, y, n) {
     check('Clima mostra temperatura', joinLog(r.log).indexOf('24°C') >= 0);
 })();
 
-// --- Previsao (hub_apps, API 16): Open-Meteo + plugin de watchface ----------
+// --- Previsao (open_apps/apps, API 16): Open-Meteo + plugin de watchface ----------
 (function() {
     console.log('Previsao:');
     var FIX = JSON.stringify({
@@ -5459,7 +5459,7 @@ function holdFrames(x, y, n) {
                  temperature_2m_max: [27.1, 25.0, 21.0, 28.0],
                  temperature_2m_min: [17.8, 18.0, 15.0, 19.0] }
     });
-    var r = runApp('hub_apps/Previsao/main.js', function(env) {
+    var r = runApp('open_apps/apps/Previsao/main.js', function(env) {
         env.Net.getJSON = function(url) {
             env.__wxUrl = String(url);
             return JSON.parse(FIX);

@@ -25,18 +25,9 @@ data/
 └── icons/<id>.png # GERADO por tools/make_icons.py (RGBA quantizado p/ RGB565)
 ```
 
-[`hub_apps/`](hub_apps) — 31 apps hoje (2048, 2D Runner, **Anemoia** (o
-emulador de NES), **Atari 2600**, Bench Fisica, Bench Nativo, Breakout,
-Calculator, Campo Minado, **Celer Remote**, Clock, Coral, Cronometro,
-Cube 3D, **Gamepad**, Gravador, **Hardware Lab**, LED Controller, Mural,
-Physics Drop, Pong Duplo, Previsao, Quiz IA, Sentinela, Sonar, System Info,
-Tic Tac Toe, USB Devices, USB Printer, USB Storage e Batata Quente) — segue o
-mesmo layout,
-mas é publicado no hub em vez de virar imagem de fábrica. O Celer Remote
-(API 30) é a vitrine de robótica: escaneia CelerOS
-próximos pelo Celer Link (BLE), conecta e pilota um robô com D-pad mostrando
-a telemetria dele — referência completa de `CelerLink` +
-`System.gpio.servo`.
+Os [apps independentes da Loja](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps), como Croqui CAD, Celer Remote e 2048, usam o mesmo formato de pacote. Os fontes ficam em `open_apps/apps` após `git submodule update --init open_apps`. Os pacotes que dependem dos núcleos nativos mantidos no OS, como Anemoia e SNES, ficam em [`hub_apps/`](hub_apps).
+
+O Celer Remote usa o Celer Link para localizar e controlar um robô por Bluetooth e exibir a telemetria dele. Veja o [código do app](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps/Celer%20Remote).
 
 ## app.json
 

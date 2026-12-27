@@ -107,8 +107,8 @@ module.exports = function (check) {
         'tools/sdk/engine/celeros.game.js',
         'tools/sdk/engine/celeros.game.spr.js',
         'tools/sdk/engine/celeros.app.js',
-        'hub_apps/2D Runner/main.js',
-        'hub_apps/Calculator/main.js',
+        'open_apps/apps/2D Runner/main.js',
+        'open_apps/apps/Calculator/main.js',
         'data/apps/Settings/main.js',
         'data/apps/Snake/main.js'
     ];
@@ -184,7 +184,7 @@ module.exports = function (check) {
             else if (/\.js$/.test(e.name)) tokFiles.push(p);
         }
     })('data/apps');
-    ['hub_apps', 'tools/sdk/engine'].forEach(function (rel) {
+    ['hub_apps', 'open_apps/apps', 'tools/sdk/engine'].forEach(function (rel) {
         var d = path.join(ROOT, rel);
         var ents = [];
         try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
@@ -271,7 +271,7 @@ module.exports = function (check) {
         for (var fr of r.frames || []) h.update(fr.png);
         return { err: r.err || null, log: (r.log || []).join('\n'), png: h.digest('hex') };
     }
-    var APPS = ['data/apps/Snake', 'data/apps/Settings', 'hub_apps/2D Runner', 'hub_apps/Calculator'];
+    var APPS = ['data/apps/Snake', 'data/apps/Settings', 'open_apps/apps/2D Runner', 'open_apps/apps/Calculator'];
     var diffs = [];
     for (var appRel of APPS) {
         var appDir = path.join(ROOT, appRel);

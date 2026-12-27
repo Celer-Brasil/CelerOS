@@ -57,7 +57,7 @@ return {
 
 ## Escrevendo um app com plugin
 
-O esqueleto do lado do app (veja o completo em `hub_apps/Previsao/main.js`):
+O esqueleto do lado do app (veja o completo em `open_apps/apps/Previsao/main.js`):
 
 ```js
 var DATA = FS.appData();                       // /local/data/<pkg>/
@@ -77,5 +77,5 @@ sistema e enxerga o appData de todos.
 ## Referências
 
 - `data/apps/Watchface/main.js` — carregador e banda de widgets
-- `hub_apps/Previsao/` — o primeiro plugin, de ponta a ponta
+- `open_apps/apps/Previsao/` — o primeiro plugin, de ponta a ponta
 - [JS API](/Celer-Brasil/CelerOS/wiki/JS-API) — `System.launchApp` (API 16)

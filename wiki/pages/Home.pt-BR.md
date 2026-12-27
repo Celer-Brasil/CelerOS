@@ -24,6 +24,14 @@ desenvolvimento.
 | :---: | :---: |
 | <img src="Documentation/assets/imgs/watch-watchface.png" width="200" alt="Mostrador no watch Waveshare"/> | <img src="Documentation/assets/imgs/watch-launcher.png" width="200" alt="Launcher do watch"/> |
 
+## 3D na Guition S31
+
+[Veja como o ESP32-S31 desenha o voo do Venturi, os personagens de Salmoura e os modelos do Visor 3D](/Celer-Brasil/CelerOS/wiki/Renderizacao-3D).
+
+| Venturi · voo em perspectiva | Salmoura · personagens em 3D | Visor 3D · modelo GLB |
+| :---: | :---: | :---: |
+| <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Nave entre os arcos do vale com 46,4 FPS no painel"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva atrás do gerador na sala de máquinas"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Águia do cume e painel de desempenho"/> |
+
 ## Novidades
 
 **Firmware 1.19.0 · API JS 63**

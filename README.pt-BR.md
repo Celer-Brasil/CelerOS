@@ -14,6 +14,18 @@ isolada a partir da flash ou do SD, App Store com atualização over-the-air e
 uma ferramenta companheira via USB (`celerctl`) para o dia a dia de
 desenvolvimento.
 
+## 3D em tempo real no ESP32-S31
+
+Na **Guition S31**, o Venturi atingiu **46,4 FPS** em uma área de voo de **1024 × 464** pixels
+com o perfil SIMD. É o limite de atualização do painel na configuração de bancada usada no teste.
+
+| Venturi · voo em perspectiva | Salmoura · personagens em 3D | Visor 3D · modelo GLB |
+| :---: | :---: | :---: |
+| <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Nave entre os arcos do vale com 46,4 FPS no painel"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva atrás do gerador na sala de máquinas"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Águia do cume e painel de desempenho"/> |
+
+As três capturas mostram protótipos no perfil nativo experimental (CLRN), desativado no firmware padrão.
+[Veja as cenas em tamanho original e as medições na wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Renderizacao-3D).
+
 ## Novidades
 
 **Firmware 1.22.0 · API JS 68**

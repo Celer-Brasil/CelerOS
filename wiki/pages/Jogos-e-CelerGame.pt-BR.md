@@ -8,6 +8,8 @@ compartilhadas** no hub (`celeros.game*`). A engine decora um único objeto
 `E`: um `require` por módulo, zero código vendorizado, e o hub resolve e
 instala tudo na instalação.
 
+Para conhecer os testes com código nativo na Guition S31, veja [Renderização 3D](/Celer-Brasil/CelerOS/wiki/Renderizacao-3D).
+
 ## A família
 
 | Dependência | Entrega |

@@ -87,6 +87,8 @@ struct NativeModule {
     uint8_t* data;       // alias de DADOS da imagem (bloco PSRAM do mmap)
     void* mmap_vaddr;    // base mapeada (para esp_mmu_unmap)
     uint8_t* fast;       // regiao fast do .bss na RAM interna (nullptr = ficou no .bss)
+    void* videoWork;
+    size_t videoBytes;
     size_t blobSize;
     size_t scratchSize;
     FILE* stream;
@@ -95,6 +97,7 @@ struct NativeModule {
     SemaphoreHandle_t painted;
     TaskHandle_t frameOwner;
     bool directVideo;
+    bool swapVideo;
     const VideoTarget* target;
     void (*paint)(void*);
     void* paintArg;
@@ -105,6 +108,7 @@ struct NativeModule {
 #endif
 };
 
+NativeModule* s_swapOwner = nullptr;
 NativeModule s_modules[kMaxModules];  // estatico: nasce zero
 
 NativeModule* moduleAt(int id) {
@@ -155,6 +159,12 @@ void joinFrame(void* ctx) {
     xSemaphoreTake(m->painted, portMAX_DELAY);
     m->paint = nullptr;
     m->paintArg = nullptr;
+}
+
+void releaseVideoWork(NativeModule* m) {
+    if (m->videoWork) heap_caps_free(m->videoWork);
+    m->videoWork = nullptr;
+    m->videoBytes = 0;
 }
 
 void releaseWorker(NativeModule* m) {
@@ -222,6 +232,7 @@ void dmaFree();
 }  // namespace
 
 void jsNativeReset() {
+    s_swapOwner = nullptr;
     // JSBindings::init do proximo app: blobs do anterior saem (malloc
     // incluso) e o PCM do modulo e encerrado. Roda tambem no boot.
     dmaFree();  // canal GDMA + blocos internos do nativeScreen
@@ -234,6 +245,7 @@ void jsNativeReset() {
         }
 #endif
         releaseWorker(&s_modules[i]);
+        releaseVideoWork(&s_modules[i]);
         streamOpen(&s_modules[i], nullptr);
         if (s_modules[i].code != nullptr) {
             if (s_modules[i].mmap_vaddr != nullptr)
@@ -598,6 +610,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     // (offset = pc - base -> addr2line no ELF do blob).
     CrashRecord::setNativeExec((uint32_t)(uintptr_t)base);
     NativeModule& m = s_modules[slot];
+    if (s_swapOwner == &m) s_swapOwner = nullptr;
     m.code = base;        // alias executavel (entradas e callx)
     m.data = baseData;    // alias de dados (liberar/unmap)
     m.mmap_vaddr = mmapRoot;
@@ -607,6 +620,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     m.scratchSize = scratchSize;
     m.entryCount = (int)entryCount;
     m.directVideo = hsize == kHeaderSizeV2 && rd32(hdr + 116) == CELER_VIDEO_V1;
+    m.swapVideo = m.directVideo && rd32(hdr + 120) == CELER_SWAP_V1;
     if (hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_IO_V1) {
         const CelerIO io = {CELER_IO_V1, sizeof(CelerIO), &m, streamOpen, streamRead,
                             vsnprintf, streamLog, streamYield, forkFrame, joinFrame};
@@ -684,6 +698,7 @@ duk_ret_t JSBindings::js_nativeFree(duk_context* ctx) {
     }
 #endif
     releaseWorker(m);
+    releaseVideoWork(m);
     streamOpen(m, nullptr);
     if (m->mmap_vaddr != nullptr) esp_mmu_unmap(m->mmap_vaddr);
     heap_caps_free(m->data);
@@ -973,6 +988,23 @@ void dmaFinish(DmaPut* d) {
 }
 }  // namespace
 #if CONFIG_CELEROS_UI
+static void* videoWork(void* ctx, uint32_t bytes) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (!m || m->frameOwner != xTaskGetCurrentTaskHandle() || m->paint ||
+        !bytes || bytes > kMaxFast) return nullptr;
+    // Uma tentativa por modulo evita fragmentar o heap a cada quadro.
+    if (!m->videoBytes) {
+        m->videoBytes = bytes;
+        constexpr unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        if (heap_caps_get_largest_free_block(caps) >= bytes + kFastBlockSlack &&
+            heap_caps_get_free_size(caps) >= bytes + kFastReserve) {
+            m->videoWork = heap_caps_aligned_alloc(64, bytes, caps);
+            if (m->videoWork) memset(m->videoWork, 0, bytes);
+        }
+    }
+    return bytes <= m->videoBytes ? m->videoWork : nullptr;
+}
+
 static int submitVideo(void* ctx, const CelerVideoOp* request) {
     auto* m = static_cast<NativeModule*>(ctx);
     if (!request || !m || m->frameOwner != xTaskGetCurrentTaskHandle() || m->paint ||
@@ -1014,20 +1046,41 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
         return 1;
     }
     NativeScreen scr;
+    static NativeVideo::Overlay<FrameSprite::kMaxDirty> overlay;
+    const bool touched = takePanelTouched();
+    bool swap = false, retained = false;
     int32_t stride = 0;
     uint16_t* fb = screenDirectOk() ? tftInstance->directFb(&stride) : nullptr;
     if (fb != nullptr && (uint32_t)x + (uint32_t)w <= (uint32_t)tftInstance->width() &&
         (uint32_t)y + (uint32_t)h <= (uint32_t)tftInstance->height()) {
+        if (m->swapVideo) {
+            if (auto* back = tftInstance->backFb()) {
+                // O app deve desenhar o HUD antes de nativeScreen, sem
+                // present entre eles. Reaplicar a mudanca no outro buffer
+                // na proxima chamada evita alternar dois HUDs diferentes.
+                if (s_frameDirty || touched || m != s_swapOwner) overlay.reset();
+                s_swapOwner = m;
+                celer::DirtyRect dirty[FrameSprite::kMaxDirty];
+                int n = s_frame->takeDirty(dirty);
+                retained = overlay.compose(back, stride,
+                    static_cast<const uint16_t*>(s_frame->getBuffer()), s_frame->stride(),
+                    s_frame->width(), s_frame->height(), {x, y, x+w-1, y+h-1}, dirty, n);
+                s_frameDirty = false;
+                fb = back;
+                swap = true;
+            }
+        }
         scr.px = fb + (size_t)y * stride + x;
         scr.stride = stride;
-        scr.flags = 1;
+        scr.flags = swap ? (1 | CELER_SCREEN_SWAP | (retained ? CELER_SCREEN_RETAINED : 2)) : 1;
     } else {
         fb = nullptr;
         scr.px = (uint16_t*)s_frame->getBuffer() + (size_t)y * s_frame->stride() + x;
         scr.stride = s_frame->stride();
         scr.flags = 0;
     }
-    if (takePanelTouched()) scr.flags |= 2;  // present pintou o vidro: redesenho total
+    if (!swap) overlay.reset();
+    if (touched) scr.flags |= 2;  // present pintou o vidro: redesenho total
     scr.w = w;
     scr.h = h;
     scr.arg = a1;
@@ -1041,7 +1094,9 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     dp.maxRows = rowsPerBlock(dp.rowB);
     VideoTarget target{fb, unsigned(stride), unsigned(tftInstance->height()),
                        unsigned(x), unsigned(y), unsigned(w), unsigned(h)};
-    CelerVideo video{sizeof(CelerVideo), 0, m, submitVideo, 0, unsigned(h)};
+    CelerVideoExt ext{{sizeof(CelerVideoExt), 0, m, submitVideo, 0, unsigned(h)},
+                      uint32_t(m->scratchSize), videoWork};
+    auto& video = ext.base;
     if (m->directVideo) {
         // Dispensa os tres blocos da GDMA. Fora do painel ainda aceita
         // a faixa suja, mas as transferencias precisam cair na CPU.
@@ -1069,7 +1124,10 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     }
     // Mesmo com put disponivel o blob pode ter escrito em px. So ha
     // um bloco pendente se o core realmente entregou linhas a dmaPut.
-    if (dp.slot >= 0) {
+    if (swap) {
+        // Inclusive rowCount=0: DMA2D completou a imagem no buffer inativo.
+        tftInstance->presentBackFb();
+    } else if (dp.slot >= 0) {
         dmaFinish(&dp);  // espera a GDMA: o proximo quadro reusa os blocos
     } else if (h == 0) {
         // Sem escritas da CPU. O driver ja sincronizou as do acelerador.

@@ -410,6 +410,39 @@ static void testDmc()
     }
 }
 
+static void testSwapOverlay()
+{
+    NativeVideo::Overlay<2> overlay;
+    uint16_t canvas[7*4] = {}, pages[2][8*4] = {};
+    for (int i = 0; i < 28; ++i) canvas[i] = i + 1;
+    celer::DirtyRect view{1, 1, 4, 2};
+    bool expectRetained = false;
+    auto check = [&](int page, const celer::DirtyRect* boxes = nullptr, int n = 0) {
+        auto* dst = pages[page];
+        for (int y = view.t; y <= view.b; ++y)
+            for (int x = view.l; x <= view.r; ++x) dst[y*8+x] = 123;
+        if (overlay.compose(dst, 8, canvas, 7, 6, 4, view, boxes, n) != expectRetained) return false;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                bool inside = y >= view.t && y <= view.b && x >= view.l && x <= view.r;
+                if (dst[y*8+x] != (x >= 6 ? 0 : inside ? 123 : canvas[y*7+x])) return false;
+            }
+        }
+        return true;
+    };
+    CHECK(check(0) && check(1), "SWP1 preserva a cena e o padding dos dois buffers");
+    const celer::DirtyRect edits[] = {{0,1,5,1}, {1,3,1,3}};
+    canvas[7] = 42; canvas[12] = 71; canvas[22] = 99;
+    expectRetained = true;
+    CHECK(check(0, edits, 2) && check(1) && check(0), "SWP1 repete o HUD no buffer seguinte");
+    expectRetained = false;
+    view = {2, 1, 2, 2};
+    CHECK(check(1) && check(0), "SWP1 restaura as faixas ao reduzir a cena");
+    overlay.reset();
+    canvas[0] = 555;
+    CHECK(check(1) && check(0), "SWP1 invalida a moldura ao sair do modo de troca");
+}
+
 static void testNativeVideo()
 {
     using namespace NativeVideo;
@@ -418,6 +451,11 @@ static void testNativeVideo()
     CHECK(valid(op, 136, 80, bytes) && !valid(op, 135, 80, bytes) &&
           !valid(op, 136, 79, bytes) && !valid(op, 136, 80, bytes - 1),
           "DMA2D respeita retangulo e padding da ultima linha");
+    CelerVideoOp zoom{CELER_VIDEO_SCALE2, 0, 0, 1024, 600, 64, 512, 512, 300, 0};
+    CHECK(valid(zoom,1024,600,307264) && !valid(zoom,1024,600,307263) &&
+          !valid(zoom,1023,600,307264), "PPA exige origem e destino completos");
+    zoom.h--;
+    CHECK(!valid(zoom,1024,600,307264), "PPA somente 2x nos dois eixos");
     op.srcOffset = 0xffffffc0u;
     CHECK(!valid(op, 136, 80, bytes), "offset da origem nao da a volta");
     op.srcOffset = 63;
@@ -442,6 +480,7 @@ static void testNativeVideo()
     celer_video_rows(&screen, 0, 0);
     CHECK(!celer_video(&screen) && video.rowCount == 8, "ABI antiga ignora putCtx");
     screen.flags |= CELER_SCREEN_VIDEO;
+    CHECK(celer_video(&screen) && !celer_video_ext(&screen), "VID1 anterior ao sufixo");
     emu::ScreenComposer sc;
     sc.init(nullptr, 0, 0, 0, 0, base, mix, col);
     sc.setScale(4, 4, 8, 8);
@@ -464,6 +503,7 @@ static void testNativeVideo()
 
 int main()
 {
+    testSwapOverlay();
     testNativeVideo();
     testFrameAudioClock();
     testDirectVideo();

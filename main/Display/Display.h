@@ -119,6 +119,11 @@ public:
     /// painel le a PSRAM, nao a cache.
     void directFbFlush(int32_t y, int32_t h) { (void)y; (void)h; }
 
+    /// SWP1: alvo fora da varredura. O driver so libera o antigo depois
+    /// da troca do DMA. Sem suporte, nativeScreen mantem o caminho VID1.
+    uint16_t* backFb() { return nullptr; }
+    void presentBackFb() {}
+
     /// Transferencias nativas opcionais. Placas sem motor usam o compositor por CPU.
     static unsigned videoCaps() { return 0; }
     static bool videoTransfer(uint16_t*, unsigned, unsigned, unsigned, unsigned,

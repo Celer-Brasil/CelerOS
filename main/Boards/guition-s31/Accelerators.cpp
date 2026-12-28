@@ -11,7 +11,7 @@
 extern "C" void guition_fill_rows(uint16_t*, const uint16_t*, unsigned, unsigned, unsigned);
 
 namespace {
-ppa_client_handle_t fillEngine;
+ppa_client_handle_t fillEngine, scaleEngine;
 async_color_convert_handle_t copyEngine;
 constexpr unsigned minPixels = 8192;
 constexpr unsigned lineSize = CONFIG_CACHE_L1_DCACHE_LINE_SIZE;
@@ -34,7 +34,11 @@ void BoardDisplay::initGraphics() {
     copy.dma_burst_size = 16;
     const auto a = ppa_register_client(&fill, &fillEngine);
     const auto b = esp_async_color_convert_install_dma2d(&copy, &copyEngine);
-    ESP_LOGI("guition", "PPA=%s DMA2D=%s", esp_err_to_name(a), esp_err_to_name(b));
+    ppa_client_config_t scale = {};
+    scale.oper_type = PPA_OPERATION_SRM;
+    scale.data_burst_length = PPA_DATA_BURST_LENGTH_16;
+    const auto c = ppa_register_client(&scale, &scaleEngine);
+    ESP_LOGI("guition", "PPA=%s DMA2D=%s SRM=%s", esp_err_to_name(a), esp_err_to_name(b), esp_err_to_name(c));
 }
 
 static bool fillPpa(void* dst, unsigned stride, unsigned rows, unsigned x, unsigned y,
@@ -61,9 +65,8 @@ static bool fillPpa(void* dst, unsigned stride, unsigned rows, unsigned x, unsig
 }
 
 unsigned BoardDisplay::videoCaps() {
-    // O SRM interpola ate em 2x e mistura os canais do RGB565 swap.
-    // A escala por vizinho mais proximo continua a cargo do compositor.
-    return (fillEngine ? CELER_VIDEO_FILL : 0) | (copyEngine ? CELER_VIDEO_COPY : 0);
+    return (fillEngine ? CELER_VIDEO_FILL : 0) | (copyEngine ? CELER_VIDEO_COPY : 0) |
+           (scaleEngine ? CELER_VIDEO_SCALE2 : 0);
 }
 
 bool BoardDisplay::videoTransfer(uint16_t* dst, unsigned stride, unsigned rows, unsigned x,
@@ -78,6 +81,37 @@ bool BoardDisplay::videoTransfer(uint16_t* dst, unsigned stride, unsigned rows, 
                                           ESP_CACHE_MSYNC_FLAG_DIR_C2M) != ESP_OK) return false;
     if (op.op == CELER_VIDEO_FILL)
         return fillPpa(dst, stride, rows, x, y, op.w, op.h, op.color);
+    if (op.op == CELER_VIDEO_SCALE2) {
+        if (op.w != 2 * op.srcW || op.h != 2 * op.srcH || (x | op.w) % 2) return false;
+        ppa_srm_oper_config_t scale = {};
+        scale.in.buffer = src;
+        scale.in.pic_w = op.srcStride;
+        scale.in.block_w = op.srcW;
+        scale.in.pic_h = scale.in.block_h = op.srcH;
+        scale.out.buffer = dst;
+        scale.out.buffer_size = stride * rows * 2;
+        scale.out.pic_w = stride;
+        scale.out.pic_h = rows;
+        scale.out.block_offset_x = x;
+        scale.out.block_offset_y = y;
+        scale.in.srm_cm = scale.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+        scale.scale_x = scale.scale_y = 2.0f;
+        scale.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
+        scale.mode = PPA_TRANS_MODE_BLOCKING;
+        // Interpolar canais RGB reais. O SRM so troca bytes na entrada.
+        scale.byte_swap = true;
+        if (ppa_do_scale_rotate_mirror(scaleEngine, &scale) != ESP_OK) return false;
+        using Pair = uint32_t __attribute__((may_alias));
+        for (unsigned j = y; j < y + op.h; ++j) {
+            auto* row = reinterpret_cast<Pair*>(dst + j * stride + x);
+            for (unsigned i = 0; i < op.w/2; ++i) {
+                const uint32_t v = __builtin_bswap32(row[i]);
+                row[i] = (v >> 16) | (v << 16);
+            }
+        }
+        return esp_cache_msync(dst + y * stride, op.h * stride * 2,
+                               ESP_CACHE_MSYNC_FLAG_DIR_C2M) == ESP_OK;
+    }
     if (op.op != CELER_VIDEO_COPY) return false;
     async_color_convert_request_t copy = {};
     copy.src_buffer = src;

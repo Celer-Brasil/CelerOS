@@ -11,6 +11,7 @@ class BoardDisplay : public CelerDisplayBase {
     public:
         uint8_t* framebuffer() { return lines[0]; }
         bool init(bool reset) override;
+        void swapBuffers();
         void writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h,
                         lgfx::pixelcopy_t* src, bool dma) override;
         void writeFillRectPreclipped(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w,
@@ -46,6 +47,8 @@ public:
         if (stride) *stride = 1024;
         return reinterpret_cast<uint16_t*>(panel.framebuffer());
     }
+    uint16_t* backFb();
+    void presentBackFb() { panel.swapBuffers(); }
     void directFbFlush(int32_t y, int32_t h) {
         auto* fb = panel.framebuffer();
         if (!fb || y < 0 || y >= 600 || h <= 0 || h > 600 - y) return;

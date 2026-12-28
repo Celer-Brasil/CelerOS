@@ -173,6 +173,21 @@ bool BoardDisplay::Panel::init(bool reset) {
     return Panel_FrameBufferBase::init(reset);
 }
 
+uint16_t* BoardDisplay::backFb() {
+    return getRotation() == 0 ? static_cast<uint16_t*>(backBuffer) : nullptr;
+}
+
+void BoardDisplay::Panel::swapBuffers() {
+    auto* next = static_cast<uint8_t*>(backBuffer);
+    auto* prev = framebuffer();
+    // draw_bitmap sincroniza a cache. A tarefa RGB so sinaliza a liberacao
+    // do quadro anterior em on_frame_buf_complete (troca de lista GDMA).
+    xTaskNotify(scanner, present, eSetBits);
+    xSemaphoreTake(presented, portMAX_DELAY);
+    backBuffer = prev;
+    for (int row = 0; row < 600; ++row) lines[row] = next + row * 2048;
+}
+
 void BoardDisplay::Panel::writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w,
                                      uint_fast16_t h, lgfx::pixelcopy_t* src, bool dma) {
     // Quadros e faixas largas (arrasto): compor fora da varredura. O recorte
@@ -184,10 +199,7 @@ void BoardDisplay::Panel::writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast
         if (y) preserveRows(next, prev, y);
         const unsigned end = y + h;
         if (end < 600) preserveRows(next + end * 2048, prev + end * 2048, 600 - end);
-        xTaskNotify(scanner, present, eSetBits);
-        xSemaphoreTake(presented, portMAX_DELAY);
-        backBuffer = prev;
-        for (int row = 0; row < 600; ++row) lines[row] = next + row * 2048;
+        swapBuffers();
         return;
     }
     if (_internal_rotation || !blit565(framebuffer(), 1024, 600, x, y, w, h, src))

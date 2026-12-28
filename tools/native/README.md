@@ -64,6 +64,31 @@ de pelo menos 8192 pixels. Sempre trate retorno zero com desenho pela CPU.
 O SRM do PPA interpolou cores no teste 2x. Os cores continuam usando
 vizinho mais proximo para ampliar imagens.
 
+## Troca de quadro SWP1 na Guition S31
+
+`build_core.py --video --swap` adiciona `SWP1` no byte 120 do CLRN v2.
+A estrutura de vídeo mantém o mesmo tamanho. Com `CELER_SCREEN_SWAP` em
+`screen->flags`, tanto `px` quanto as operações VID1 apontam para o buffer
+inativo. O firmware aguarda o fim do trabalho no outro núcleo e a confirmação
+de troca da lista GDMA antes de liberar o buffer anterior. Uma cópia DMA2D
+com `celer_video_rows(screen, 0, 0)` também participa da troca.
+
+Repinte todo o retângulo a menos que receba `CELER_SCREEN_RETAINED`.
+Esse bit indica que o alvo contém a cena de **duas** chamadas atrás.
+Nas primeiras duas trocas, após troca de módulo ou retângulo e após uma
+intervenção do compositor, o firmware pede dois desenhos completos.
+Nunca guarde `px` entre chamadas.
+
+Desenhe a moldura no canvas JS antes de `nativeScreen`. A troca já apresenta
+o quadro. O Venturi lê o toque no início do próximo ciclo e só chama
+`present` explicitamente quando a troca está indisponível.
+O firmware reaplica as áreas alteradas da moldura nos dois buffers em
+apresentações sucessivas. O [Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi) usa esse fluxo.
+
+O pedido é opcional. Sem o bit de resposta, vale o contrato anterior,
+inclusive quando o sistema precisa compor uma sobreposição. Não use
+`--swap` em cores que dependem dos pixels deixados pelo último quadro.
+
 ## Cores de emulador nativos
 
 Emulador no CelerOS **nao entra no firmware**: o nucleo do console compila como

@@ -6,24 +6,22 @@
 
 [English](README.md) | **Português (BR)**
 
-O CelerOS é um sistema operacional com GUI, leve e de código aberto, com
-runtime de apps JavaScript, para microcontroladores ESP32. Ele transforma
-placas de display baratas em um pequeno dispositivo "tipo smartwatch": UI
-immediate-mode sobre LovyanGFX, engine JS (Duktape) rodando apps de forma
-isolada a partir da flash ou do SD, App Store com atualização over-the-air e
-uma ferramenta companheira via USB (`celerctl`) para o dia a dia de
-desenvolvimento.
+Crie apps em JavaScript para ESP32, teste no computador e instale por USB ou pela [Loja do CelerOS](https://os.celer.tec.br/#loja). O CelerOS é um sistema operacional de código aberto para telas sensíveis ao toque, relógios e placas sem tela.
+
+[Instale na placa](https://github.com/Celer-Brasil/CelerOS/releases/latest) · [Crie seu primeiro app](Documentation/App_Development_Guide.pt-BR.md) · [Explore os exemplos](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) · [Apresentação](https://os.celer.tec.br/docs/apresentacao.html) · [Teste 3D no Linux](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md)
+
+**Experimente o Croqui CAD 1.10 na Guition S31.** Desenhe uma planta offline, deixe duas paredes perpendiculares e altere uma medida. Compare a prévia com o original antes de exportar em DXF. [Faça o exercício de geometria](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps/Croqui#teste-de-um-triângulo-com-três-medidas-travadas).
 
 ## 3D em tempo real no ESP32-S31
 
-Na **Guition S31**, o Venturi atingiu **46,4 FPS** em uma área de voo de **1024 × 464** pixels
+Na **Guition S31**, o Venturi 0.5.0 atingiu **46,4 FPS** em uma área de voo de **1024 × 464** pixels
 com o perfil SIMD. É o limite de atualização do painel na configuração de bancada usada no teste.
 
 | Venturi · voo em perspectiva | Salmoura · personagens em 3D | Visor 3D · modelo GLB |
 | :---: | :---: | :---: |
 | <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Nave entre os arcos do vale com 46,4 FPS no painel"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva atrás do gerador na sala de máquinas"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Águia do cume e painel de desempenho"/> |
 
-Salmoura e Visor 3D usam a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md), nossa engine 3D de código aberto. Experimente a cena Orbit no Linux sem precisar da placa.
+[Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Salmoura) e [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D) agora usam a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md), nossa engine 3D de código aberto. Experimente a cena Orbit no Linux sem precisar da placa.
 
 As três capturas mostram protótipos no perfil nativo experimental (CLRN), desativado no firmware padrão.
 [Veja as cenas em tamanho original e as medições na wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Renderizacao-3D).

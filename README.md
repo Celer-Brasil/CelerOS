@@ -6,23 +6,22 @@
 
 **English** | [Português (BR)](README.pt-BR.md)
 
-CelerOS is an open-source, lightweight GUI operating system and JavaScript
-app runtime for ESP32 microcontrollers. It turns cheap display boards into a
-small "smartwatch-grade" device: an immediate-mode UI on top of LovyanGFX, a
-Duktape JS engine running sandboxed apps from flash or SD, an App Store with
-over-the-air updates, and a USB companion tool (`celerctl`) for day-to-day
-development.
+Build JavaScript apps for ESP32 boards, run them on your computer and install them over USB or through the [CelerOS Store](https://os.celer.tec.br/#loja). CelerOS is an open-source operating system for touch displays, watches and boards without screens.
+
+[Flash a board](https://github.com/Celer-Brasil/CelerOS/releases/latest) · [Write your first app](Documentation/App_Development_Guide.md) · [Explore the examples](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps) · [Project tour (Portuguese)](https://os.celer.tec.br/docs/apresentacao.html) · [Try 3D on Linux](https://github.com/Celer-Brasil/C3D)
+
+**Try Croqui CAD 1.10 on the Guition S31.** Draw a floor plan offline, set two walls perpendicular and change a dimension. Compare the preview with the original before exporting a DXF. [Follow the geometry exercise](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/apps/Croqui#teste-de-um-triângulo-com-três-medidas-travadas) (Portuguese).
 
 ## Real-time 3D on the ESP32-S31
 
-On the **Guition S31**, Venturi reached **46.4 FPS** in a **1024 × 464** flight viewport
+On the **Guition S31**, Venturi 0.5.0 reached **46.4 FPS** in a **1024 × 464** flight viewport
 using the SIMD renderer. That matches the panel refresh rate in this bench setup.
 
 | Venturi · perspective flight | Salmoura · 3D characters | Visor 3D · GLB model |
 | :---: | :---: | :---: |
 | <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Ship banking through the valley with 46.4 FPS on the display"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva behind the generator in the engine room"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Eagle model with rendering statistics"/> |
 
-Salmoura and Visor 3D use [C3D](https://github.com/Celer-Brasil/C3D), our open-source 3D engine. Try the Orbit scene on Linux without a board.
+[Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Salmoura) and [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D) now use [C3D](https://github.com/Celer-Brasil/C3D), our open-source 3D engine. Try the Orbit scene on Linux without a board.
 
 These screenshots show prototypes running on the experimental native profile (CLRN), disabled in standard firmware.
 [See full-size screenshots and benchmark details in the wiki](https://github.com/Celer-Brasil/CelerOS/wiki/3D-Rendering).

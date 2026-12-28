@@ -28,7 +28,7 @@ O tempo de desenho exclui a espera pela troca de buffer. Por isso, reduzir a ár
 
 ## Experimente a C3D
 
-Salmoura e Visor 3D compartilham a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md). O Venturi tem um renderizador próprio. Para experimentar a engine no Linux, siga o guia do repositório da C3D. A cena Orbit gera os modelos no computador e compara 400 quadros.
+Os três projetos agora usam a [C3D](https://github.com/Celer-Brasil/C3D/blob/main/README.pt-BR.md). O Venturi usa [renderização ordenada](https://github.com/Celer-Brasil/C3D/blob/main/ordered.h) porque a rota de voo determina a ordem de desenho. Salmoura combina personagens animados com cenários pré-renderizados. O Visor 3D usa um buffer de profundidade para permitir a rotação livre dos modelos. Os números acima são da medição anterior com o Venturi 0.5.0. Para experimentar a engine no Linux, siga o guia do repositório da C3D. A cena Orbit gera os modelos no computador e compara 400 quadros.
 
 Se você já clonou o CelerOS, obtenha a versão da engine usada por esta revisão com o comando abaixo.
 

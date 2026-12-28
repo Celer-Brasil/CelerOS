@@ -28,7 +28,7 @@ Draw time excludes the wait for the buffer swap. Smaller viewports freed up CPU 
 
 ## Try C3D
 
-Salmoura and Visor 3D share [C3D](https://github.com/Celer-Brasil/C3D). Venturi has its own renderer. Follow the C3D repository guide to try the engine on Linux. The Orbit scene generates its own models and compares 400 frames.
+All three projects now use [C3D](https://github.com/Celer-Brasil/C3D). Venturi uses [ordered rendering](https://github.com/Celer-Brasil/C3D/blob/main/ordered.h) because the flight route determines the drawing order. Salmoura combines animated characters with baked backgrounds. Visor 3D uses a depth buffer so you can rotate a model freely. The figures above describe the earlier Venturi 0.5.0 benchmark. Follow the C3D repository guide to try the engine on Linux. The Orbit scene generates its own models and compares 400 frames.
 
 If you already cloned CelerOS, run the following command to check out the engine version pinned to this revision.
 

@@ -19,7 +19,7 @@ require("celeros.app.layout");   // tambem carrega A.caps
 A.init();
 A.style.preset("soft");
 // Referencias locais para manter o pacote e as deps dentro de 64 KiB.
-var form = A.form, style = A.style;
+var form = A.form, style = A.style, header = A.header;
 var actionRow = form.action, field = form.info, section = form.secao;
 var T = style.T;
 var area = A.layout.bounds({ top: 40 });
@@ -356,7 +356,7 @@ function buildMenu() {
              (System.pinState() > 0 ? "PIN e chaveiro" : "Chaveiro") : (System.pinState() > 0 ? "PIN" : ""),
              rightColor: T.ok, tags: "chaveiro pin senha", a: "security" });
     a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
-    a.push({ label: "Tela", icon: "monitor", a: "display", tags: "brilho",
+    a.push({ label: "Tela", icon: "monitor", a: "display", tags: "brilho barra navegacao botoes voltar home recentes",
              right: System.backlightSupported()
                  ? Math.min(100, Math.max(5, System.getBrightness())) + "%" +
                    (autoBriSupported() && System.getAutoBrightness() ? " auto" : "")
@@ -388,7 +388,7 @@ function normalized(t) {
 }
 function scrMenu(c) {
     if (c.entered || A.every(1000, "menu")) MN = buildMenu();
-    if (A.header("Ajustes")) return A.BACK;
+    if (header("Ajustes")) return A.BACK;
     if (UI.button("Buscar", LX + LW - 68, 3, 68, 33, { style: "ghost" })) {
         var q = normalized(form.askText("Buscar ajustes") || "");
         if (!q) return;
@@ -412,7 +412,7 @@ function scrMenu(c) {
 var deviceRows, debugRows, bridge;
 var hasUsbPanel = panelInstalled("USB HID") || panelInstalled("celeros.usbhid");
 function scrDevices(c) {
-    if (A.header("Dispositivos")) return A.BACK;
+    if (header("Dispositivos")) return A.BACK;
     if (c.entered || A.every(1000, "devices")) {
         var i = info(), s = HAS_HID ? BT.state() : {}, f = HAS_FONES && System.btAudio("state");
         deviceRows = [
@@ -436,7 +436,7 @@ function scrDevices(c) {
 }
 
 function scrDebug(c) {
-    if (A.header("Desenvolvedor")) return A.BACK;
+    if (header("Desenvolvedor")) return A.BACK;
     if (c.entered || !debugRows || A.every(1000, "debug")) {
         bridge = info();
         var b = bridge;
@@ -580,7 +580,7 @@ function buildAppsRows() {
 function scrApps(c) {
     if (c.entered) scanStart();
     if (!SCAN.done) {                     // fatias: 3 apps por quadro
-        if (A.header("Aplicativos")) return A.BACK;
+        if (header("Aplicativos")) return A.BACK;
         var lote = scanStep(3);
         // aviso na area da lista (o card de espaco continua no topo)
         UI.text("Lendo aplicativos... " + SCAN.out.length,
@@ -590,7 +590,7 @@ function scrApps(c) {
         AR = buildAppsRows();
         UI.invalidate();                  // layout novo: apaga o aviso do scan
     }
-    if (A.header("Aplicativos")) return A.BACK;
+    if (header("Aplicativos")) return A.BACK;
     style.card(LX, TOP, LW, 52, {
         full: c.full,
         draw: function (q) {
@@ -617,7 +617,7 @@ function scrApps(c) {
 function scrAppDetail(c) {
     var ap = AA[SA];
     if (!ap) return A.BACK;
-    if (A.header(ap.name)) return A.BACK;
+    if (header(ap.name)) return A.BACK;
     style.card(LX, TOP, LW, 126, {
         full: c.full,
         draw: function (q) {
@@ -856,6 +856,16 @@ function scrDisplay(c) {
                 var n = (tmoIndex() + 1) % TMO.length;
                 System.setScreenTimeout(TMO[n][0]);
             }, { sub: TMO[tmoIndex()][1] }));
+        if (info().navigationBarHeight) {
+            var modes = ["", "fixed", "auto"], labels = ["Por aplicativo", "Fixa", "Automática"];
+            var selected = Math.max(0, modes.indexOf(System.setting("nav_bar")));
+            var title = "Barra de navegação";
+            a.push(actionRow(title, function () {
+                var k = form.pick(title, labels, selected);
+                if (k >= 0) UI.toast(System.setting("nav_bar", modes[k]) ?
+                    "Vale ao abrir o app" : "Falha ao salvar");
+            }, { sub: selected === 2 ? "Automática · deslize do rodapé" : labels[selected] }));
+        }
         if (watchSupported())
             a.push(form.toggle("AOD", aodGet, function (v) {
                 System.setting("aod", v ? "1" : "0");
@@ -901,7 +911,7 @@ function scrSom(c) {
 // ---- Sensores (watch) ------------------------------------------------------
 
 function scrSensors(c) {
-    if (A.header("Sensores")) return A.BACK;
+    if (header("Sensores")) return A.BACK;
     var a = Sensors.accel();
     card(c, LX, TOP, LW, 96, function (q) {
         UI.text("Acelerômetro (g)", q.x, q.y,
@@ -981,7 +991,7 @@ function notifWhen(ep) {
            p2(d.getHours()) + ":" + p2(d.getMinutes());
 }
 function scrNotif(c) {
-    if (A.header("Notificações")) return A.BACK;
+    if (header("Notificações")) return A.BACK;
     var l = notifList(), a = [], i;
     for (i = l.length - 1; i >= 0; i--)
         a.push({ label: l[i].title, sub: l[i].msg || "",
@@ -1017,7 +1027,7 @@ function scrUpdate(c) {
         oI0 = false;
         UI.resetScroll("ota");
     }
-    if (A.header("Atualização")) return A.BACK;
+    if (header("Atualização")) return A.BACK;
     drawUpdate(c.full);
 }
 function drawUpdate(full) {
@@ -1219,7 +1229,7 @@ function gatePin() {
     gt = 0;
     for (;;) {
         UI.begin(T.bg);
-        A.header("Ajustes", { back: false });
+        header("Ajustes", { back: false });
         UI.text("App protegido por PIN", 120, 110,
                 { role: "title", align: "center", w: LW, id: "gate1" });
         UI.text("Digite o PIN para continuar", 120, 146,
@@ -1244,7 +1254,7 @@ function gatePin() {
 // exigir redefinicao em vez de abrir destravado.
 function gateCorrupt() {
     UI.begin(T.bg);
-    A.header("Ajustes", { back: false });
+    header("Ajustes", { back: false });
     UI.text("PIN corrompido", 120, 110,
             { role: "title", align: "center", color: T.warn, w: LW, id: "gcor1" });
     UI.text("O arquivo do PIN foi apagado. Defina um novo PIN.", 120, 146,
@@ -1435,7 +1445,7 @@ function btDevices(id, y, title, rows, empty, hint) {
 }
 
 function scrBt(c) {
-    if (A.header("Bluetooth")) return A.BACK;
+    if (header("Bluetooth")) return A.BACK;
     if (c.entered) UI.resetScroll("btlist");
     if (c.entered || A.every(2000, "btpares")) recarregaPares();
     if (HAS_FONES && (c.entered || A.every(600, "btfone"))) audioBt = System.btAudio("state");
@@ -1544,7 +1554,7 @@ function audioCmd(op, addr) {
 }
 
 function scrFones(c) {
-    if (A.header("Fones de ouvido")) return A.BACK;
+    if (header("Fones de ouvido")) return A.BACK;
     if (c.entered || A.every(350, "estadoFones")) {
         var novo = System.btAudio("state");
         if (audioBt && (novo.phase !== audioBt.phase || novo.name !== audioBt.name)) UI.invalidate();
@@ -1607,7 +1617,7 @@ function scrFones(c) {
 }
 
 function scrFone(c) {
-    if (A.header("Fone pareado")) return A.BACK;
+    if (header("Fone pareado")) return A.BACK;
     var p = foneEscolhido;
     var w = Math.min(btBox.w, btWide ? 144 : 224);
     var x = 120 - Math.floor(w / 2), y = TOP + Math.max(0, Math.floor((BOT - TOP - 210) / 2));

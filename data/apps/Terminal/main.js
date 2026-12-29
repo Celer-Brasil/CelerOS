@@ -17,7 +17,8 @@ require("celeros.app.widgets");
 require("celeros.app.layout");
 A.init();
 var T = A.style.preset("soft");
-var area = A.layout.bounds({ top: 32, pad: 3 });
+var nav = !!System.getInfo().navigationBarHeight;
+var area = A.layout.bounds({ top: nav ? 40 : 32, pad: 3 });
 var outX = area.x + 4, outW = area.w - 8;
 var columns = Math.max(1, Math.floor(outW / Math.max(1, System.textWidth("M", 1))));
 var LH = System.fontHeight(1) + 1;
@@ -433,7 +434,12 @@ if (twoRows) placeShortcuts(3, HK.length, 1);
 var pb = false, tb = 0;
 var HR = null, HS = "";
 function okb() {
-    A.input.open({ maxLen: 96, chips: ["Paleta", "Limpar"] });
+    A.input.open({ maxLen: 96, chips: nav ? null : ["Paleta", "Limpar"] });
+}
+function hideKeyboard() {
+    A.input.close();
+    sk = true;
+    UI.invalidate();
 }
 function opal() {
     pb = true;
@@ -478,11 +484,28 @@ function paint(x, y, w, h, off) {
 function draw(c) {
     var bottom = area.y + area.h;
     var top = area.y;
-    var chipY = (A.input.ativo() ? A.input.top() - 39 : bottom) - chipH;
-    if (twoRows) chipY -= chipH + 3;
-    var outH = chipY - 4 - top;
-    if (outH < 5) outH = 5;
-    if (!pb) {
+    var end = A.input.ativo() ? A.input.top() - 39 : bottom;
+    var chipY = end - chipH - (twoRows ? chipH + 3 : 0);
+    // No vidro baixo a paleta ja contem esses atalhos. Priorizar a saida.
+    var showKeys = !nav || chipY - top >= 3 * LH + 8;
+    var outH = Math.max(5, (showKeys ? chipY : end) - 4 - top);
+    if (nav) {
+        if (A.header("Terminal")) {
+            if (pb) cpal();
+            else if (A.input.ativo()) hideKeyboard();
+            else return A.BACK;
+            return;
+        }
+        if (!pb) {
+            var visible = A.input.ativo();
+            if (UI.button(visible ? "Limpar" : "Teclado", 116, 4, 58, 32, { style: "ghost" })) {
+                if (visible) clr();
+                else { okb(); UI.invalidate(); }
+                return;
+            }
+            if (UI.button("Paleta", 178, 4, 58, 32, { style: "ghost" })) { opal(); return; }
+        }
+    } else if (!pb) {
         var hd = A.widgets.header("Terminal", { h: 32, full: c.full,
             actions: [{ icon: "search", id: "pb" }] });
         if (hd.back) return A.BACK;
@@ -514,7 +537,7 @@ function draw(c) {
 
     if (!pb) {
         // chips de atalho
-        for (var i = 0; i < HK.length; i++) {
+        for (var i = 0; showKeys && i < HK.length; i++) {
             var b = shortcuts[i];
             if (A.style.button(HK[i], b.x, chipY + b.y, b.w, chipH,
                                { variant: "ghost", role: "caption" })) {
@@ -601,7 +624,8 @@ A.run({
     sh: function (c) {
         var ev = A.input.poll();
         if (ev && ev.type === "enter" && !pb) sub(ev.text || "");
-        var chip = A.input.chip();
+        if (nav && ev && ev.type === "cancel") hideKeyboard();
+        var chip = nav ? null : A.input.chip();
         if (chip === "Paleta") opal();
         else if (chip === "Limpar") clr();
         else if (chip) UI.invalidate();

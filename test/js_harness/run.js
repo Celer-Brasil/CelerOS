@@ -45,7 +45,7 @@ function makeEnv() {
     var iters = 0;
     var LIMIT = 200000;
     var env = {};
-    var bridgeOn = true;
+    var bridgeOn = true, navBar = '';
     var tokens = Object.create(null);
     function checkToken(o) {
         if (!o || o.token === undefined) return;
@@ -992,6 +992,10 @@ function makeEnv() {
             chipCores: 2, chipRevision: 1, flashSize: 4194304, uptimeMs: clock * 1000,
             macAddress: 'AA:BB:CC:DD:EE:FF', resetReason: 'power on', idfVersion: 'v6.1'
         };
+        if (env.__navHeight) {
+            snapshot.navigationBarHeight = env.__navHeight;
+            snapshot.appHeight = snapshot.screenH - (navBar === 'auto' ? 0 : env.__navHeight);
+        }
         if (fsHasPerm(PERM_SYSTEM)) {
             snapshot.debugPort = 5555;
             snapshot.debugEnabled = bridgeOn;
@@ -1259,6 +1263,12 @@ function makeEnv() {
     pinState: function() { return 0; },
     md5: function() { return 'd41d8cd98f00b204e9800998ecf8427e'; },
     setting: function(key, value) {
+        if (key === 'nav_bar') {
+            if (value == null) return navBar;
+            if (!fsHasPerm(PERM_SYSTEM)) throw new Error('system');
+            navBar = String(value);
+            return true;
+        }
         if (key !== 'bridge_wifi') return '';
         if (value == null) return bridgeOn ? '1' : '0';
         if (!fsHasPerm(PERM_SYSTEM)) throw new Error('system');
@@ -2591,6 +2601,26 @@ function runInline(src, env) {
     check('comando inexistente', j.indexOf('naoexiste: comando não encontrado') >= 0);
     check('history numerado', j.indexOf('17  history') >= 0);
     check('exit sai', r.err === null);
+
+    var opens = 0, closes = 0, chips = 0;
+    r = runApp('data/apps/Terminal/main.js', function(env) {
+        env.__navHeight = 48;
+        var open = env.System.keypadOpen, close = env.System.keypadClose;
+        env.System.keypadOpen = function(o) { opens++; return open(o); };
+        env.System.keypadClose = function() { closes++; close(); };
+        env.System.topbarButtons = function() { chips++; return 0; };
+        var tap = env.__harness.tap;
+        tap(205, 20);   // paleta
+        tap(20, 20);    // volta para a entrada
+        tap(20, 20);    // recolhe o teclado
+        tap(144, 20);   // reabre o teclado
+        tap(20, 20);
+        tap(20, 20);    // sai
+    });
+    check('barra inferior: a paleta dispensa a faixa antiga', !r.err && !chips &&
+          joinLog(r.log).indexOf('Comandos') >= 0, r.err);
+    check('voltar fecha a paleta e o teclado antes de sair', opens === 3 && closes === 3,
+          opens + ' abertas, ' + closes + ' fechadas');
 })();
 
 // --- 2048 (open_apps/apps) --------------------------------------------------------
@@ -5010,6 +5040,32 @@ function holdFrames(x, y, n) {
     r = search('celerctl', true, true);
     check('firmware antigo fica somente leitura', !r.err && joinLog(r.log).indexOf('Requer API 69') >= 0 &&
           r.env.System.getInfo().debugEnabled, r.err);
+})();
+
+(function() {
+    console.log('Ajustes (barra de navegacao):');
+    function select(height, y) {
+        return runApp('data/apps/Settings/main.js', function(env) {
+            env.__navHeight = height;
+            var h = env.__harness;
+            h.pushPrompt(['navegação']);
+            h.tap(198, 17);
+            if (height) {
+                h.tap(120, 176);
+                h.tap(120, y);
+            } else h.tap(1, 275);
+            h.tap(20, 20);
+            h.tap(20, 20);
+        });
+    }
+    var r = select(48, 138);
+    check('automatica e instrucao de revelar', !r.err && r.env.System.setting('nav_bar') === 'auto' &&
+          joinLog(r.log).indexOf('deslize do rodapé') >= 0, r.err);
+    r = select(48, 102);
+    check('fixa', !r.err && r.env.System.setting('nav_bar') === 'fixed', r.err);
+    r = select(0);
+    check('firmware sem barra preserva Tela', !r.err && joinLog(r.log).indexOf('Brilho') >= 0 &&
+          joinLog(r.log).indexOf('Barra de navegação') < 0, r.err);
 })();
 
 // Settings: smoke do app de sistema (menu, navegacao, acoes com efeito)

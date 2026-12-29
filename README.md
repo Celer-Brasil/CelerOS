@@ -21,7 +21,7 @@ using the SIMD renderer. That matches the panel refresh rate in this bench setup
 | :---: | :---: | :---: |
 | <img src="Documentation/assets/imgs/s31-venturi.png" width="320" alt="Ship banking through the valley with 46.4 FPS on the display"/> | <img src="Documentation/assets/imgs/s31-salmoura.png" width="320" alt="Dalva behind the generator in the engine room"/> | <img src="Documentation/assets/imgs/s31-aguia.png" width="320" alt="Eagle model with rendering statistics"/> |
 
-[Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Salmoura) and [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D) now use [C3D](https://github.com/Celer-Brasil/C3D), our open-source 3D engine. Try the Orbit scene on Linux without a board.
+[Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/Salmoura) and [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D) now use [C3D](https://github.com/Celer-Brasil/C3D), our open-source 3D engine. Try the Orbit scene on Linux without a board.
 
 These screenshots show prototypes running on the experimental native profile (CLRN), disabled in standard firmware.
 [See full-size screenshots and benchmark details in the wiki](https://github.com/Celer-Brasil/CelerOS/wiki/3D-Rendering).

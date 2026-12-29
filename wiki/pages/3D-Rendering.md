@@ -4,7 +4,7 @@
 
 What fits into **21.55 ms** on an ESP32-S31? In Venturi, the chip can project the valley, draw the ship and gates, and deliver the frame in time for the next refresh. Salmoura and Visor 3D use the same display space in different ways. All four screenshots preserve the full **1024 × 600 pixels** of the Guition JC1060F570C panel.
 
-Source code and build instructions for [Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Salmoura) and [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D).
+Source code and build instructions for [Venturi](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Venturi), [Salmoura](https://github.com/Celer-Brasil/Salmoura) and [Visor 3D](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/projects/Visor3D).
 
 > **Bench prototypes.** These tests use the [experimental CLRN native profile](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs) with synchronized buffer swaps (SWP1). Standard firmware disables the loader. The experimental profile allows privileged code execution. Use only trusted apps and microSD cards.
 

@@ -33,9 +33,21 @@ firmware instructions and constants. Internal RAM retains PMP protection.
 Any app can run privileged native code. The blob hash checks integrity
 without authenticating its author.
 
-Use a new build directory per profile. This example retains Bluetooth
-audio. Omit `boards/guition-s31/sdkconfig.audio` and its preceding
-semicolon for NimBLE.
+Use a separate build directory for each profile. For the S31 game bench
+with NimBLE, keep `sdkconfig.clrn` last on every firmware rebuild. A regular
+OTA can disable native loading even if the API number increases and the
+game files remain on the microSD. SalmouraGodot ships the C3D renderer in
+its own `c3d.bin`. The firmware provides the generic loader.
+
+```sh
+idf.py -B build-guition-clrn -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/guition-s31/sdkconfig.defaults;boards/guition-s31/sdkconfig.clrn" build
+grep -qx 'CONFIG_CELEROS_JS_NATIVE=y' build-guition-clrn/sdkconfig &&
+  grep -qx '# CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION is not set' build-guition-clrn/sdkconfig &&
+  python3 tools/celerctl.py -p "$PORT" ota push build-guition-clrn/CelerOS.bin
+```
+
+For the Bluetooth audio profile, use a separate build with both overlays.
 
 ```sh
 idf.py -B build-guition-clrn-audio -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 \

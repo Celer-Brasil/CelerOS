@@ -21,6 +21,7 @@ A.style.preset("soft");
 // Referencias locais para manter o pacote e as deps dentro de 64 KiB.
 var form = A.form, style = A.style, header = A.header;
 var actionRow = form.action, field = form.info, section = form.secao;
+var invalidate = UI.invalidate, toast = UI.toast;
 var T = style.T;
 var area = A.layout.bounds({ top: 40 });
 var LX = area.x, LW = area.w, TOP = area.y, BOT = area.y + area.h;
@@ -199,7 +200,7 @@ function parear(kind) {
             btSet("bt_on", true);
             btSetStr("bt_dev", lista[sel].addr);
             recarregaPares();
-            UI.toast("Conectado: " + kindName(BT.state().kind));
+            toast("Conectado: " + kindName(BT.state().kind));
         } else {
             UI.alert("Bluetooth", (r && r.err) ? r.err : "Não foi possível conectar.");
         }
@@ -303,7 +304,7 @@ function flowNewPin() {
         UI.alert("Segurança", "Falha ao salvar o PIN");
         return false;
     }
-    UI.toast("PIN salvo");
+    toast("PIN salvo");
     return true;
 }
 function askPin(title) {
@@ -400,7 +401,7 @@ function scrMenu(c) {
                 found.push(item.a);
             }
         }
-        if (!found.length) UI.toast("Nenhum ajuste encontrado");
+        if (!found.length) toast("Nenhum ajuste encontrado");
         else return found[found.length === 1 ? 0 : form.pick("Resultados", names)];
     }
     var i = A.list.view("menu", LX, TOP, LW, BOT - TOP, MN,
@@ -455,16 +456,16 @@ function scrDebug(c) {
         bridge.debugPort && UI.confirm(bridge.debugEnabled ? "Desativar depuração?" : "Ativar depuração?",
             bridge.debugEnabled ? "Encerra a conexão de rede do celerctl. Para reativar, use esta tela." :
             "Permite conectar o celerctl pela rede com o código de pareamento.")) {
-        if (!System.setting("bridge_wifi", bridge.debugEnabled ? "0" : "1")) UI.toast("Falha ao salvar");
+        if (!System.setting("bridge_wifi", bridge.debugEnabled ? "0" : "1")) toast("Falha ao salvar");
         debugRows = null;
-        UI.invalidate();
+        invalidate();
     }
 }
 
 // ---- Wi-Fi -----------------------------------------------------------------
 
 function scrWifi(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Wi-Fi", function () {
         var w = System.wifiStatus();
         return [
@@ -588,7 +589,7 @@ function scrApps(c) {
         if (!lote) return;                // proximo quadro continua
         AA = lote;
         AR = buildAppsRows();
-        UI.invalidate();                  // layout novo: apaga o aviso do scan
+        invalidate();                  // layout novo: apaga o aviso do scan
     }
     if (header("Aplicativos")) return A.BACK;
     style.card(LX, TOP, LW, 52, {
@@ -647,7 +648,7 @@ function askUninstall(ap) {
     if (FS.isDirectory(ap.dir)) FS.removeDirectory(ap.dir);
     else FS.deleteFile(ap.dir);
     System.rescanApps();
-    UI.toast(ap.name + " removido");
+    toast(ap.name + " removido");
     AA = scanAppsNow();
     AR = buildAppsRows();
     return true;
@@ -679,10 +680,10 @@ function manualFlow() {
         vals[i] = n;
     }
     System.setManualTime(vals[0], vals[1], vals[2], vals[3], vals[4]);
-    UI.toast("Hora ajustada");
+    toast("Hora ajustada");
 }
 function scrTime(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Hora e fuso", function () {
         var ntp = !!System.getNtpEnabled();
         var a = [];
@@ -702,7 +703,7 @@ function scrTime(c) {
             return tzIndex();
         }, function (n) {
             System.setTimezone(TZS[n * 2 + 1]);
-            UI.toast("Fuso: " + TZS[n * 2]);
+            toast("Fuso: " + TZS[n * 2]);
         }, tzItems());
         fz.sub = tzLabel(System.getTimezone());   // mostra mesmo fora da tabela
         a.push(fz);
@@ -730,7 +731,7 @@ function scrKeyring() {
                         { yes: "Continuar" })) return;
         var saved = System.keyringEdit(name, url);
         if (saved === false) A.error("Chaveiro", "Confira a URL e o token (até 255 caracteres).");
-        if (saved) UI.toast("Token salvo");
+        if (saved) toast("Token salvo");
     }
     function item(entry) {
         return actionRow(entry.name, function () {
@@ -738,11 +739,11 @@ function scrKeyring() {
             if (choice === 0) edit(entry.name, entry.url);
             if (choice === 1 && UI.confirm("Remover token?", "Todos os apps perderão acesso a " +
                     entry.name + ".", { yes: "Remover", danger: true })) {
-                UI.toast(System.keyringRemove(entry.name) ? "Token removido" : "Falha ao remover");
+                toast(System.keyringRemove(entry.name) ? "Token removido" : "Falha ao remover");
             }
         }, { sub: entry.url || "IA do sistema" });
     }
-    UI.invalidate();
+    invalidate();
     form.run("Chaveiro", function () {
         var entries = System.keyringList();
         var rows = [], router = false, i;
@@ -759,7 +760,7 @@ function scrKeyring() {
             if (!/^[a-z0-9-][a-z0-9_-]{0,14}$/.test(name)) {
                 A.error("Nome inválido", "Use até 15 letras sem acento, números, - ou _."); return;
             }
-            if (Net.hasToken(name)) { UI.toast("Nome já cadastrado"); return; }
+            if (Net.hasToken(name)) { toast("Nome já cadastrado"); return; }
             var url = "";
             if (name !== "openrouter" && name !== "deepseek") {
                 url = System.prompt("URL HTTPS exata", "https://", { maxLen: 192, nullOnCancel: true });
@@ -773,7 +774,7 @@ function scrKeyring() {
     });
 }
 function scrSecurity(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Segurança", function () {
         var st = System.pinState();   // 0 sem, 1 ativo, 2 corrompido
         var a = [];
@@ -791,7 +792,7 @@ function scrSecurity(c) {
             a.push(actionRow("Remover PIN", function () {
                 if (askPin("PIN atual")) {
                     System.pinClear();
-                    UI.toast("PIN removido");
+                    toast("PIN removido");
                 }
             }));
         } else {
@@ -812,7 +813,7 @@ function scrSecurity(c) {
                     A.error("Senha web", "Use de 6 a 31 caracteres");
                     return;
                 }
-                UI.toast("Senha web alterada");
+                toast("Senha web alterada");
             }));
         } else {
             a.push(field("Senha", "indisponível"));
@@ -835,7 +836,7 @@ function aodGet() {
 function scrDisplay(c) {
     if (c.entered && System.backlightSupported())
         blLvl = Math.min(100, Math.max(5, System.getBrightness()));
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Tela", function () {
         var a = [];
         if (System.backlightSupported()) {
@@ -862,7 +863,7 @@ function scrDisplay(c) {
             var title = "Barra de navegação";
             a.push(actionRow(title, function () {
                 var k = form.pick(title, labels, selected);
-                if (k >= 0) UI.toast(System.setting("nav_bar", modes[k]) ?
+                if (k >= 0) toast(System.setting("nav_bar", modes[k]) ?
                     "Vale ao abrir o app" : "Falha ao salvar");
             }, { sub: selected === 2 ? "Automática · deslize do rodapé" : labels[selected] }));
         }
@@ -886,7 +887,7 @@ function testTone() {
 }
 function scrSom(c) {
     if (typeof System.getVolume === "function") volLvl = System.getVolume();
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Som", function () {
         if (!hasAudio()) {
             var na = [field("Áudio", "indisponível")];
@@ -938,7 +939,7 @@ function scrSensors(c) {
     });
     UI.text("atualiza ao vivo", 120, TOP + 192,
             { role: "caption", align: "center", color: T.textDim, id: "senslive" });
-    if (A.every(1000, "sens")) UI.invalidate();
+    if (A.every(1000, "sens")) invalidate();
 }
 
 // ---- Relogio (watch): toque cicla a opcao --------------------------------
@@ -956,7 +957,7 @@ var WOPT = [
     "imu_wake|0|Movimento acorda|0:Não,1:Sim"
 ];
 function scrWatch(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Relógio", function () {
         var a = [];
         for (var i = 0; i < WOPT.length; i++) (function (i) {
@@ -1006,7 +1007,7 @@ function scrNotif(c) {
         UI.confirm("Limpar notificações?", "O histórico será apagado.",
                    { yes: "Limpar", danger: true })) {
         System.notificationsClear();
-        UI.toast("Histórico apagado");
+        toast("Histórico apagado");
     }
 }
 
@@ -1093,7 +1094,7 @@ function drawUpdate(full) {
                 oEt = "Falha na instalação";
                 oEr = (res && res.error) ? res.error : "erro desconhecido";
             }
-            UI.invalidate();
+            invalidate();
         }
         return;
     }
@@ -1134,7 +1135,7 @@ function installFlow() {
     oSt = "installing";
     oPc = 0;
     oI0 = false;
-    UI.invalidate();
+    invalidate();
 }
 function doCheck() {
     A.busy("Verificando atualização...");
@@ -1156,13 +1157,13 @@ function doCheck() {
             UI.resetScroll("ota");
         }
     }
-    UI.invalidate();
+    invalidate();
 }
 
 // ---- Sobre (com reset de fabrica) ------------------------------------------
 
 function scrAbout(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Sistema", function () {
         var i = info();
         var sdTot = FS.getTotalSpace("/sd");
@@ -1267,7 +1268,7 @@ function gateCorrupt() {
 // ---- Entrada (teclado virtual, teclado fisico, mouse) ----------------------
 
 function scrInput(c) {
-    UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
+    invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
     form.run("Entrada", function () {
         var a = [];
         a.push(section("Teclado virtual"));
@@ -1279,7 +1280,7 @@ function scrInput(c) {
         a.push(field("Layout", "QWERTY (US)"));
         a.push(actionRow("Testar teclado", function () {
             var t = form.askText("Digite e confirme");
-            if (t !== null) UI.toast(t === "" ? "Confirmado vazio" : "Texto: " + t);
+            if (t !== null) toast(t === "" ? "Confirmado vazio" : "Texto: " + t);
         }, { sub: "abre um campo de texto" }));
 
         if (hasControlPanel) {
@@ -1341,7 +1342,7 @@ function recarregaPares() {
     if (!HAS_HID) return;
     var antes = BT_PARES.length;
     try { BT_PARES = BT.paired() || []; } catch (e) { BT_PARES = []; }
-    if (BT_PARES.length !== antes) UI.invalidate();
+    if (BT_PARES.length !== antes) invalidate();
 }
 
 // Cartoes lado a lado apenas se o texto couber em ambas as colunas.
@@ -1472,10 +1473,10 @@ function scrBt(c) {
     if (hid === "toggle") {
         btBusy();
         try {
-            if (ligado && st.phase === "ready" && !BT.disconnect()) UI.toast("Falha ao desconectar");
+            if (ligado && st.phase === "ready" && !BT.disconnect()) toast("Falha ao desconectar");
             else btSet("bt_on", !ligado);
         } finally { btFree(); }
-        UI.invalidate();
+        invalidate();
     } else if (hid === "add") {
         parear("");
     } else if (fone) {
@@ -1489,7 +1490,7 @@ function scrBt(c) {
 // detalhe de um device pareado: usar/desconectar/esquecer
 function detailDev(p) {
     if (!p) return;
-    UI.invalidate();
+    invalidate();
     form.run("Dispositivo", function () {
         var at = conectado();
         var isAt = at && at.addr === p.addr;
@@ -1503,9 +1504,9 @@ function detailDev(p) {
             btBusy();
             try {
                 if (isAt) {
-                    if (!BT.disconnect()) { UI.toast("Falha ao desconectar"); return false; }
+                    if (!BT.disconnect()) { toast("Falha ao desconectar"); return false; }
                     btSet("bt_on", false);
-                    UI.toast("Desconectado");
+                    toast("Desconectado");
                     return;
                 }
                 A.busy("Conectando...");
@@ -1513,7 +1514,7 @@ function detailDev(p) {
                 if (r && r.ok) {
                     btSet("bt_on", true);
                     btSetStr("bt_dev", p.addr);
-                    UI.toast("Conectado: " + kindName(BT.state().kind));
+                    toast("Conectado: " + kindName(BT.state().kind));
                 } else {
                     UI.alert("Bluetooth", (r && r.err) ? r.err : "Não foi possível conectar.");
                 }
@@ -1527,11 +1528,11 @@ function detailDev(p) {
                             { yes: "Remover", danger: true })) return false;
             btBusy();
             try {
-                if (!BT.forget(p.addr)) { UI.toast("Falha ao esquecer"); return false; }
+                if (!BT.forget(p.addr)) { toast("Falha ao esquecer"); return false; }
                 if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
             } finally { btFree(); }
             recarregaPares();
-            UI.toast("Pareamento removido");
+            toast("Pareamento removido");
         }, { sub: "remove o pareamento" }));
         return a;
     });
@@ -1549,7 +1550,7 @@ function audioCmd(op, addr) {
         buscouFone = true;
         UI.resetScroll("fones");
     }
-    UI.invalidate();
+    invalidate();
     return true;
 }
 
@@ -1557,7 +1558,7 @@ function scrFones(c) {
     if (header("Fones de ouvido")) return A.BACK;
     if (c.entered || A.every(350, "estadoFones")) {
         var novo = System.btAudio("state");
-        if (audioBt && (novo.phase !== audioBt.phase || novo.name !== audioBt.name)) UI.invalidate();
+        if (audioBt && (novo.phase !== audioBt.phase || novo.name !== audioBt.name)) invalidate();
         audioBt = novo;
         if (c.entered) UI.resetScroll("fones");
     }

@@ -105,7 +105,7 @@ linha("fim");
 if (info.hasDisplay !== false && typeof UI !== "undefined") {
     var A = require("celeros.app");
     require("celeros.app.layout");
-    A.init();
+    A.init({ navigation: true });
     var T = A.T, areaUI = A.layout.bounds({ top: 40 });
     var wide = A.layout.columns(areaUI, 330, 6) >= 2;
     var panel = wide ? A.layout.cell(areaUI, 2, 1, 0, 6) : areaUI;

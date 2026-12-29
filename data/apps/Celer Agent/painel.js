@@ -133,7 +133,7 @@ function painel(c) {
 }
 
 function run() {
-    A.init();
+    A.init({ navigation: true });
     T = A.T;
     area = A.layout.bounds({ top: 40 });
     wide = A.layout.columns(area, 340, 6) >= 2;

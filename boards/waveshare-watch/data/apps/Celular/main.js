@@ -10,14 +10,14 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.icons");
-A.init();
+A.init({ navigation: true });
 var T = A.style.preset("soft");
 
 var L = A.style.content();
 var X = L.x, W = L.w, CX = A.L.cx;
 var HAS = typeof Phone !== "undefined" && Phone && typeof Phone.status === "function";
 
-var B1 = [X, 176, W, 36], B2 = [X, 218, W, 36], B3 = [X, 262, W, 36];
+var B1 = [X, 176, W, 36], B2 = [X, 218, W, 36], B3 = [X, A.navigation ? L.y + L.h - 36 : 262, W, 36];
 var finding = false, confirmForget = false, last = "";
 
 function pad6(n) {

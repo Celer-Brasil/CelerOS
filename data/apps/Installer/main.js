@@ -16,7 +16,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 var T = A.T;
 var L = A.layout.bounds({ top: 40 });
 var wide = A.layout.columns(L, 320, 6) >= 2;

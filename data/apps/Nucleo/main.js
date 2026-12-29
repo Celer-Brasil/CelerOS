@@ -8,7 +8,7 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 var T = A.style.preset("soft");
 var area = A.layout.bounds({ top: 40 });
 var cap = UI.lineHeight("caption");

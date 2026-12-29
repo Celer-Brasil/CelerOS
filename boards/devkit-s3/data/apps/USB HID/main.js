@@ -18,7 +18,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.widgets");
 require("celeros.app.list");
-A.init();
+A.init({ navigation: true });
 
 var T = A.style.T;
 var INFO = {};

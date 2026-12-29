@@ -24,7 +24,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 require("celeros.app.caps");
 
-A.init();
+A.init({ navigation: true });
 var T = A.style.T;
 require("celeros.app.layout");
 var L = A.layout.bounds({ top: 40 });

@@ -38,6 +38,48 @@ module.exports = function (check) {
             c.U.end(60);
         }
     }
+    // A API 70 mapeia todo o 240x320 na altura util. O kit reserva somente
+    // a origem do gesto na barra automatica, sem descontar a fixa duas vezes.
+    [0, 548, 600].forEach(function (height) {
+        var c = fresh(['layout', 'widgets'], function (env) {
+            env.System.getInfo = function () {
+                return { screenW: 1024, screenH: 600, appHeight: height || undefined,
+                         navigationBarHeight: height ? 52 : undefined };
+            };
+        });
+        var a = c.A.init({ navigation: true }), caps = a.caps.probe();
+        var b = a.layout.bounds({ top: 40, bottom: 8 });
+        var g = height === 600 ? 7 : 0;
+        check('navegacao: margem e aspecto com altura ' + height,
+              a.gesture === g && a.L.bottom === 312 - g && b.y + b.h === 308 - g &&
+              caps.screenH === 600 && caps.h === (height || 600) &&
+              a.layout.widthForHeight(320) === Math.round(caps.h * 240 / 1024));
+        var calls = 0;
+        c.U.header = function (title, o) { calls++; return o.back; };
+        frames(c, 2, function (full, i) {
+            var result = a.widgets.header('Detalhes', { full: full, back: !i });
+            check('navegacao: Voltar no cabecalho ' + height + '/' + i,
+                  result.back === (!!height && !i) && result.action === null);
+        });
+        check('navegacao: sem destino falso na raiz ' + height, calls === (height ? 1 : 0));
+    });
+    (function () {
+        var called = 0;
+        var r = harness.runApp('data/apps/Touch Test/main.js', function (env) {
+            env.__navHeight = 48;
+            env.System.topbarText = env.System.topbarButtons = env.System.topbarPop = function () {
+                throw Error('faixa duplicada');
+            };
+            var draw = env.System.drawString;
+            env.System.drawString = function (text) {
+                if (text === 'Toques 10') called++;
+                return draw.apply(this, arguments);
+            };
+            env.__harness.tap(144, 16);
+            env.__harness.tap(212, 16);
+        });
+        check('navegacao: +10 no canvas, sem contar o dedo do botao nem criar topbar', !r.err && called, r.err);
+    })();
     [[240, 320, 0], [410, 502, 24], [480, 480, 0], [800, 480, 0], [1024, 600, 0]].forEach(function (size) {
         var ctx = fresh(['panels'], function (env) {
             env.System.getInfo = function () { return { screenW: size[0], screenH: size[1], inset: size[2] }; };

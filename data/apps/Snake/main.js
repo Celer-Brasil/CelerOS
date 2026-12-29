@@ -7,7 +7,7 @@
 var A = require("celeros.app");
 require("celeros.app.layout");
 require("celeros.app.style");
-A.init();
+A.init({ navigation: true });
 var T = A.style.T;
 // nucleo antigo (hub 1.1.0) sem A.custom: cai no desenho direto do quadro
 var CUSTOM = !!(A.custom && A.custom.call);

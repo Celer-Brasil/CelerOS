@@ -14,7 +14,7 @@
 var A = require("celeros.app");
 require("celeros.app.list");
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 
 var T = A.T;
 var L = A.layout.bounds({ top: 40 }), LX = L.x, LW = L.w;

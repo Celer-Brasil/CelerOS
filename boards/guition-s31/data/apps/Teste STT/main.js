@@ -67,7 +67,15 @@ var erroInicial = requisito();
 estado(erroInicial || "O envio só acontece ao tocar em Transcrever.", erroInicial ? T.warn : T.textDim);
 while (true) {
     var full = UI.begin(T.bg);
-    UI.header("Teste STT", { sub: "Whisper V3 Turbo" });
+    if (UI.header("Teste STT", { back: true, sub: "Whisper V3 Turbo" })) {
+        UI.end(0);
+        if (gravando) { parar(true); continue; }
+        if (!enviando) break;
+        AI.cancel();
+        enviando = false;
+        estado("Transcrição cancelada.", T.textDim);
+        continue;
+    }
     UI.card(10, 48, 220, 150);
     UI.text(gravando ? "Microfone" : "Transcrição", 18, 58, { role: "caption", color: T.accent });
     if (gravando) {

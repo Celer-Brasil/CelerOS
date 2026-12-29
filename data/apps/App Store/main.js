@@ -2,7 +2,8 @@
 // Escolher antes de compilar o modulo grande e suas dependencias.
 (function () {
 var info = System.getInfo();
-if (info.totalPSRAM || info.screenW <= info.screenH || info.screenH > 240) {
+var height = info.appHeight || info.screenH;
+if (info.totalPSRAM || info.screenW <= height || height > 240) {
     require("rich");
     return;
 }

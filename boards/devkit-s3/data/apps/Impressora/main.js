@@ -19,7 +19,7 @@ require("celeros.app.widgets");
 require("celeros.app.list");
 var usb = require("celeros.usb");
 var esc = require("celeros.usb.escpos");
-A.init();
+A.init({ navigation: true });
 
 var T = A.style.T;
 var INFO = {};

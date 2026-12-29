@@ -15,7 +15,7 @@
 var A = require("celeros.app");
 require("celeros.app.fmt");
 require("celeros.app.style");
-A.init();
+A.init({ navigation: true });
 
 var T = A.style.T;
 var S = System;
@@ -31,7 +31,7 @@ var CARD_Y = 48, CARD_H = 132;
 var RING_CY = CARD_Y + 58, RING_R = 48;
 var ADJ_Y = 184, ADJ_H = 36;
 var PRE_Y = 234, PRE_H = 28;
-var GO_Y = 266, GO_H = 34;
+var GO_Y = A.navigation ? A.L.bottom - 34 : 266, GO_H = 34;
 
 // cronometro: "5:00", "1:05:30"
 function fmt(s) {

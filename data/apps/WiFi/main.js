@@ -18,7 +18,7 @@ require("celeros.app.icons");
 require("celeros.app.list");
 require("celeros.app.caps");
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 var T = A.style.preset("soft");
 var C = A.caps.probe();
 var compact = C.w > C.h && C.h <= 240;

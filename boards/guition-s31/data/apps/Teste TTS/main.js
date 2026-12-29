@@ -60,7 +60,14 @@ function falar() {
 pronto();
 while (true) {
     UI.begin(T.bg);
-    UI.header("Teste TTS", { sub: "Kokoro 82M" });
+    if (UI.header("Teste TTS", { back: true, sub: "Kokoro 82M" })) {
+        UI.end(0);
+        if (!falando) break;
+        AI.cancel();
+        falando = false;
+        estado("Fala interrompida.", T.textDim);
+        continue;
+    }
     UI.card(10, 48, 220, 96);
     UI.text("Frase", 18, 55, { role: "caption", color: T.accent });
     UI.text(frase, 18, 78, { w: 204, lines: Math.max(1, Math.floor(58 / (UI.lineHeight("body") + 3))) });

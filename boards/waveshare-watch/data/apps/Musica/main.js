@@ -15,7 +15,7 @@
 var A = require("celeros.app");
 require("celeros.app.text");
 require("celeros.app.style");
-A.init();
+A.init({ navigation: true });
 
 var S = System;
 var T = A.style.T;
@@ -28,7 +28,7 @@ var last = "";
 // ---- geometria -------------------------------------------------------------
 var CARD_Y = 48, CARD_H = 112;
 var CTL_Y = 168, CTL_H = 84, CTL_CY = CTL_Y + 42;
-var VOL_Y = 262, VOL_H = 34;
+var VOL_Y = A.navigation ? A.L.bottom - 34 : 262, VOL_H = 34;
 var BTN_R = 30, SIDE_R = 20;
 
 // ---- estado do player ------------------------------------------------------

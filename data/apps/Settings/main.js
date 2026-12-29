@@ -16,7 +16,7 @@ require("celeros.app.form");
 require("celeros.app.list");
 require("celeros.app.rows");
 require("celeros.app.layout");   // tambem carrega A.caps
-A.init();
+A.init({ navigation: true });
 A.style.preset("soft");
 // Referencias locais para manter o pacote e as deps dentro de 64 KiB.
 var form = A.form, style = A.style, header = A.header;
@@ -857,7 +857,7 @@ function scrDisplay(c) {
                 var n = (tmoIndex() + 1) % TMO.length;
                 System.setScreenTimeout(TMO[n][0]);
             }, { sub: TMO[tmoIndex()][1] }));
-        if (info().navigationBarHeight) {
+        if (A.navigation) {
             var modes = ["", "fixed", "auto"], labels = ["Por aplicativo", "Fixa", "Automática"];
             var selected = Math.max(0, modes.indexOf(System.setting("nav_bar")));
             var title = "Barra de navegação";

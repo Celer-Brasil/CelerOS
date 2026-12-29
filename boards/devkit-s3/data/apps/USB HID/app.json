@@ -1,7 +1,8 @@
 {
   "name": "USB HID",
   "packageName": "celeros.usbhid",
-  "version": "2.0.1",
+  "version": "2.1.0",
+  "topbar": false,
   "author": "CelerOS",
   "description": "Driver de teclado e mouse USB em JS (API 48): decodifica HID boot, injeta no barramento Input do OS e move o ponteiro. Roda como servico de fundo no devkit-s3 — conecte teclado/mouse no USB-C host e os apps leem com Input.poll()/Input.pointer(). Com vidro, painel CelerKit UI 2.0 com estado do servico, dispositivos, teclas/eixos e teste do hardware.",
   "type": "Utility",
@@ -10,11 +11,11 @@
   "permissions": ["usb", "input"],
   "service": "service.js",
   "deps": {
-    "celeros.app": "^1.0.0",
+    "celeros.app": "^1.2.0",
     "celeros.app.style": "^1.0.0",
     "celeros.app.icons": "^1.0.0",
-    "celeros.app.widgets": "^1.0.0",
+    "celeros.app.widgets": "^1.2.0",
     "celeros.app.list": "^1.1.0"
   },
-  "changelog": "2.0.1 - Libera teclas e cliques ao desconectar, recupera dispositivos que voltam no mesmo endereço e ignora relatórios incompletos.\n2.0.0 - painel CelerKit UI 2.0 (placa com vidro): header com acao de varredura, cartao do servico com estado e iniciar/parar, lista dos dispositivos USB (teclado/mouse HID pelo descritor) e cartao de teste com a ultima tecla/modificadores ou dx/dy/botoes do mouse e um eixo vetorial; com o servico parado o painel reclama a interface HID e le os reports crus ele mesmo (nada entra no Input do OS nesse modo); headless segue no logcat com o estado do driver; o service.js mantem o driver (claim/listen/read, diff de reports, hotplug, Input.key/Input.move) e ganhou so a chave usbhid.on no NVS (default ligado) que o painel usa para iniciar/parar\n1.0.0 - primeira versao: teclado boot (modificadores + 6 teclas, diff entre reports) e mouse boot (botoes + dx/dy/roda) injetados via Input.key/Input.move; rescan em hotplug e a cada 2s; sem driver de dispositivo no firmware"
+  "changelog": "2.1.0 - O cabeçalho responde a Voltar na barra do sistema. Área de toque ajustada à navegação inferior.\n2.0.1 - Libera teclas e cliques ao desconectar, recupera dispositivos que voltam no mesmo endereço e ignora relatórios incompletos.\n2.0.0 - painel CelerKit UI 2.0 (placa com vidro): header com acao de varredura, cartao do servico com estado e iniciar/parar, lista dos dispositivos USB (teclado/mouse HID pelo descritor) e cartao de teste com a ultima tecla/modificadores ou dx/dy/botoes do mouse e um eixo vetorial; com o servico parado o painel reclama a interface HID e le os reports crus ele mesmo (nada entra no Input do OS nesse modo); headless segue no logcat com o estado do driver; o service.js mantem o driver (claim/listen/read, diff de reports, hotplug, Input.key/Input.move) e ganhou so a chave usbhid.on no NVS (default ligado) que o painel usa para iniciar/parar\n1.0.0 - primeira versao: teclado boot (modificadores + 6 teclas, diff entre reports) e mouse boot (botoes + dx/dy/roda) injetados via Input.key/Input.move; rescan em hotplug e a cada 2s; sem driver de dispositivo no firmware"
 }

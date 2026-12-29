@@ -49,6 +49,7 @@ function storedMapper(rom)
 }
 
 require("celeros.emu").run({
+    navigation: true,
     title: "ATARI 2600",
     coreFile: "a2600_core.bin",
     scratchKB: function (romBytes) {

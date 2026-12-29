@@ -1,7 +1,7 @@
 {
   "name": "Anemoia S31",
   "packageName": "celeros.anemoias31",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": 62,
   "permissions": [
     "fs",
@@ -11,7 +11,7 @@
   "type": "Game",
   "category": "Arcade",
   "description": "Anemoia (GPLv3) para Guition S31 com CLRN. Abra arquivos .nes em /sd/roms ou /local/roms.",
-  "changelog": "Vídeo em dois núcleos, painéis de toque e áudio sincronizado.",
+  "changelog": "0.2.0 - A biblioteca indica como revelar os controles de navegação em tela cheia.\nVídeo em dois núcleos, painéis de toque e áudio sincronizado.",
   "requires": [
     "psram",
     "native"

@@ -16,6 +16,7 @@
 // O app nao vem com jogos.
 
 require("celeros.emu").run({
+    navigation: true,
     title: "SNES",
     coreFile: "snes_core.bin",
     scratchKB: function (romBytes, s31) {

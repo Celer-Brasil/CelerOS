@@ -14,7 +14,7 @@ require("celeros.app.style");
 require("celeros.app.icons");
 
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 var T = A.T;
 var L = A.layout.bounds({ top: 40 });
 var bottom = L.y + L.h, cx = L.x + L.w / 2;
@@ -40,9 +40,13 @@ var SEC = [
     ]},
     { n: "Gestos e Navegação", i: "menu", t: [
         { t: "Tela inicial", d: "Apps e launcher",
-          c: "Os apps de sistema ficam no topo e os de usuário abaixo. Toque para abrir e arraste a lista para navegar." },
+          c: A.navigation ? "Toque no ícone para abrir o app. Use Recentes para escolher entre os últimos apps abertos." : "Os apps de sistema ficam no topo e os de usuário abaixo. Toque para abrir e arraste a lista para navegar." },
+        A.navigation ? { t: "Barra de navegação", d: "Voltar, Início e Recentes",
+          c: "Voltar retorna à tela anterior ou sai do app. Início abre a tela inicial. Recentes permite reabrir um app. Salve antes de trocar de app." } :
         { t: "Abrir e fechar", d: "Toque e botão X",
           c: "Toque no nome de um app para abri-lo. Para fechar, toque no X do canto superior direito e volte ao launcher." },
+        A.navigation ? { t: "Mostrar a barra", d: "Automática ou fixa",
+          c: "Deslize para cima a partir do centro da borda inferior. Em Ajustes > Tela > Barra de navegação, escolha Fixa, Automática ou Por aplicativo. Em tela nativa, use o gesto." } :
         { t: "Bordas da tela", d: "Painéis rápidos",
           c: "Arraste do topo: à esquerda os ajustes rápidos, no centro as notificações (X no cabeçalho) e à direita a barra superior do app." }
     ]},

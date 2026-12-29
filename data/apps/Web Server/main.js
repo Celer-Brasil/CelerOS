@@ -10,7 +10,7 @@ var A = require("celeros.app");
 require("celeros.app.style");
 
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 var T = A.T;
 var L = A.layout.bounds({ top: 40 });
 var cap = UI.lineHeight("caption"), body = UI.lineHeight("body");

@@ -1,11 +1,11 @@
 // Barebone — app de referencia headless (API 17).
 //
-// Nao desenha NADA: roda em qualquer placa e e a "cara" natural do devkit
-// barebone (ESP32 sem vidro). Interface inteira = LED (System.led) +
+// Roda em qualquer placa. No devkit usa somente LED, BOOT e logcat.
+// Com navegacao mostra a ajuda de saida. Interface: LED (System.led) +
 // botao BOOT (System.button) + logcat (System.print).
 //
 //   curto no BOOT: proximo padrao de LED (persistido no Storage)
-//   segurar ~1,2 s: sai do app (o SO cuida — igual o X da topbar)
+//   segurar ~1,2 s: sai do app (o SO cuida — Voltar na barra de navegacao)
 //
 // Para virar a casa do devkit: celerctl push autostart.txt /local/autostart.txt
 // (conteudo: celeros.barebone) ou escreva /local/autostart.txt pelo navegador.
@@ -27,6 +27,13 @@ var headless = !info.hasDisplay;
 System.print("Barebone: board=" + info.board +
       (headless ? " (headless)" : "") +
       " LED=" + (info.hasLed ? "sim" : "nao"));
+if (info.navigationBarHeight) {
+  System.fillScreen(0);
+  System.setTextColor(0xFFFF);
+  System.drawString("BOOT troca o padrão do LED", 10, 110, 1);
+  System.drawString("Voltar encerra o teste", 10, 140, 1);
+  System.present();
+}
 if (!info.hasLed) {
   System.print("Barebone: esta placa nao tem LED no perfil; nada a piscar.");
 }

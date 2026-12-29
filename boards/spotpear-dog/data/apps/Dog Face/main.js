@@ -24,9 +24,14 @@ var T = System.theme();
 var PW = 128, PH = 64;  // vidro fisico do OLED
 
 function PX(x) { return Math.round(x * 240 / PW); }
-function PY(y) { return Math.round(y * 320 / PH); }
+// No OLED mantem os 64 pixels. No canvas automatico a face deixa
+// livre a borda inferior que inicia o gesto de navegacao.
+var panel = System.getInfo();
+var faceH = panel.navigationBarHeight && panel.appHeight === panel.screenH ?
+    320 - Math.ceil(80 * panel.navigationBarHeight / panel.screenH) : 320;
+function PY(y) { return Math.round(y * faceH / PH); }
 function PW_(w) { return Math.round(w * 240 / PW); }
-function PH_(h) { return Math.round(h * 320 / PH); }
+function PH_(h) { return Math.round(h * faceH / PH); }
 
 // ------------------------------------------------------------ pernas ------
 // Pinout JTAG (repo maikramer/zzpet-s3-dog): 17=frente-esq, 13=frente-dir,

@@ -45,7 +45,7 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.icons");
-A.init();
+A.init({ navigation: true });
 
 var T = A.style.T;
 require("celeros.app.layout");
@@ -458,7 +458,7 @@ function paintFooter(x, y, w, h, n) {
 }
 
 // ---- estilo 1: analogico ----------------------------------------------------
-var KX = (INFO.screenW || 240) / 240, KY = (INFO.screenH || 320) / 320;
+var KX = (INFO.screenW || 240) / 240, KY = (INFO.appHeight || INFO.screenH || 320) / 320;
 var KM = Math.min(KX, KY);
 var FXS = KM / KX, FYS = KM / KY;   // fatores para o circulo "redondo"
 var AN_CX = 120, AN_CY = 160;

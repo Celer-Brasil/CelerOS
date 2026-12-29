@@ -16,7 +16,7 @@
 
 var A = require("celeros.app");
 
-A.init();
+A.init({ navigation: true });
 var T = null;
 var W = 240, H = 320;
 
@@ -171,7 +171,13 @@ function runChat() {
                                        bg: q.bg, w: Math.floor(q.w * 0.6), lines: 1, id: 21 });
     }
     function drawCfg(c) {
-        if (c.full) System.fillRect(0, 0, W, H, System.mixColor(T.bg, 0x0000, 55));
+        if (A.navigation && UI.header("Configurações", { back: true })) {
+            cfgOpen = false;
+            UI.invalidate();
+            return;
+        }
+        var dimY = A.navigation ? 40 : 0;
+        if (c.full) System.fillRect(0, dimY, W, H - dimY, System.mixColor(T.bg, 0x0000, 55));
         var top = floorY - sheetH - 4;
         A.style.card(left + 4, top, safe.w - 8, sheetH, {
             full: c.full,
@@ -227,8 +233,9 @@ function runChat() {
     function histScreen(c) {
         var tp = UI.touch();
         if (!tp.tap) tapUsed = false;
-        var nav = bar("Histórico", ia.hist.length + " mensagens", T.textDim,
-                      c, tp, false);
+        var sub = ia.hist.length + " mensagens";
+        var nav = A.navigation ? (UI.header("Histórico", { back: true, sub: sub }) ? "back" : null) :
+            bar("Histórico", sub, T.textDim, c, tp, false);
         if (nav === "back") return A.BACK;
         if (c.entered || !histRows) {
             histRows = buildHist();
@@ -283,7 +290,7 @@ function runChat() {
             // primeiro frame do sheet: desenha a conversa e SO ENTAO o veu (o
             // sheet cobre o app dimmed, nao um fundo preto); nos frames
             // parciais so o proprio sheet redesenha
-            if (c.full) {
+            if (c.full && !A.navigation) {
                 t.busy = ia.busy;
                 A.input.redraw(c.full);
                 t.draw(c.full, floorY - 54);

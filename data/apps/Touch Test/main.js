@@ -2,7 +2,7 @@
 // (rastro continuo, coords vivas, min/max), MULTITOUQUE (API 43: um rastro
 // por dedo, dedos simultaneos, distancia de pinch e pressao) e a topbar
 // custom da API 6. Card de informacoes do aparelho e faixa de sistema com
-// chips (+ e Limpar). Toque no X (canto sup. direito) para sair.
+// chips (+ e Limpar). Na API 70 os botoes ficam no proprio canvas.
 //
 // 2.0.0 — visual do CelerKit: tokens do A.style,
 // areas estaticas desenhadas na abertura e ao limpar (barras, rampa, card do
@@ -19,10 +19,10 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 
 var T = A.style.T;
-var L = A.layout.bounds({ top: 26 });
+var L = A.layout.bounds({ top: A.navigation ? 32 : 26 });
 var LX = L.x, LW = L.w;
 var W = System.screenWidth();
 var line = System.fontHeight(1) + 2;
@@ -151,6 +151,7 @@ function marcar(p) {
             redraw = true;
         }
     }
+    if (A.navigation && p.y < 32) { delete trail[p.id]; return; }
     var c = CORES[p.id % CORES.length];
     var ant = trail[p.id];
     if (ant) System.drawLine(ant.x, ant.y, p.x, p.y, c);
@@ -164,9 +165,24 @@ function marcar(p) {
 }
 
 // faixa do sistema: texto custom + chips (API 6)
-System.topbarButtons(["+", "Limpar"]);
+var chip = "", held = false, command = "";
+function drawBar() {
+    if (!A.navigation) { System.topbarText(fmtBar()); return; }
+    System.fillRect(0, 0, W, 32, T.card);
+    System.setTextColor(T.text);
+    System.drawString("Toques " + touches, 6, 10, 1);
+    System.setTextColor(T.accent);
+    System.drawString("+10", W - 107, 10, 1);
+    System.drawString("Limpar", W - 58, 10, 1);
+}
+// A barra e o campo compartilham a mesma amostra. Capturar ate soltar,
+// cancelar ao arrastar e nunca registrar o toque de um botao como medida.
+function hit(p) {
+    return !p || p.y >= 32 || p.x < W - 118 ? "" : p.x < W - 68 ? "+" : "Limpar";
+}
+if (!A.navigation) System.topbarButtons(["+", "Limpar"]);
 System.fillScreen(T.bg);
-System.topbarText(fmtBar());
+drawBar();
 
 var rateWin = System.millis();
 var redraw = false;
@@ -181,6 +197,17 @@ while (true) {
     } else {
         var t1 = System.getTouch();
         if (t1.touched) prim = { id: 0, x: t1.x, y: t1.y, size: 0 };
+    }
+    if (A.navigation) {
+        if (!held && prim && prim.y < 32) chip = hit(prim) || "-";
+        held = !!prim;
+        if (chip && prim) {
+            if (hit(prim) !== chip || (multi && ts.length > 1)) chip = "-";
+            System.delay(10);
+            continue;
+        }
+        command = chip;
+        chip = "";
     }
     dedos = prim ? (multi ? ts.length : 1) : 0;
     if (dedos > maxDedos) maxDedos = dedos;
@@ -206,7 +233,7 @@ while (true) {
     if (prim) { lastPt.x = prim.x; lastPt.y = prim.y; redraw = true; }
     if (dedos !== prevDedos) { prevDedos = dedos; redraw = true; }
     if (redraw) {
-        System.topbarText(fmtBar());
+        drawBar();
         drawStats();
         redraw = false;
     }
@@ -216,15 +243,15 @@ while (true) {
         rate = samples;          // amostras no ultimo segundo
         samples = 0;
         rateWin = now;
-        System.topbarText(fmtBar());
+        drawBar();
         drawStats();
     }
 
     // chips da faixa: "+" soma 10, "Limpar" zera tudo e redesenha o fundo
-    var id = System.topbarPop();
+    var id = A.navigation ? command : System.topbarPop();
     if (id === "+") {
         touches += 10;
-        System.topbarText(fmtBar());
+        drawBar();
         redraw = true;
     } else if (id === "Limpar") {
         touches = 0;
@@ -239,7 +266,7 @@ while (true) {
         rateWin = now;
         lastPt = { x: 0, y: 0 };
         needStatic = true;
-        System.topbarText(fmtBar());
+        drawBar();
         redraw = true;
     }
 

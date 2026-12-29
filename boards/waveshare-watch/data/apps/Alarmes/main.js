@@ -12,7 +12,7 @@
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.icons");
-A.init();
+A.init({ navigation: true });
 var T = A.style.preset("soft");
 
 // area segura do vidro (x/w/bottom encolhem no relogio redondo)

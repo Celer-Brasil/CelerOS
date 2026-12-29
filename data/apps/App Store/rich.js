@@ -41,7 +41,7 @@ var cmpV = U.cmpV, depRangeOk = U.depRangeOk, resolveDeps = U.resolveDeps;
 
 // ---- CelerKit UI 2.0 -------------------------------------------------------
 var A = require("celeros.app"); require("celeros.app.icons"); require("celeros.app.list"); require("celeros.app.caps"); require("celeros.app.layout");
-A.init();
+A.init({ navigation: true });
 // Superficie nativa do Kui: os botoes e cartoes da loja dispensam a dep
 // de estilos, liberando espaco no pacote para o fluxo sem PSRAM.
 function surface(x, y, w, h, o) {
@@ -269,8 +269,8 @@ function pg(g, t) { var p = 0, s = ""; if (t > 0) { p = Math.min(100, Math.floor
     UI.text(s, 120, 154, { align: "center", role: "caption", color: T.textDim, id: "dlpct", bg: T.card }); } function RT(n) { A._stack.length = 0; return n; }
 
 // ---- tela principal --------------------------------------------------------
-function HM(c) { var act = hd("App Store", false, [{ icon: q2 ? "close" : "search", id: "q" }, { icon: "check", id: "go", count: uc }]);
-    if (act === "q") { if (q2) { q2 = ""; BVW(); UI.resetScroll("store0"); UI.toast("Busca limpa"); UI.invalidate(); } else if (System.prompt) {
+function HM(c) { var act = hd("App Store", A.navigation && !!q2, [{ icon: q2 ? "close" : "search", id: "q" }, { icon: "check", id: "go", count: uc }]);
+    if (act === "q" || act === "back") { if (q2) { q2 = ""; BVW(); UI.resetScroll("store0"); UI.toast("Busca limpa"); UI.invalidate(); } else if (System.prompt) {
             var s = System.prompt("Buscar app", "", {}); q2 = s ? String(s) : ""; BVW(); UI.resetScroll("store0"); UI.invalidate(); } } else if (act === "go") {
         if (!nc) { UI.toast("Sem internet"); } else if (uc > 0) { UI.toast(uc + " atualizações: aplicando"); return "batch"; }
         else { UI.toast("Recarregando catálogo"); return "load"; } } TSB();

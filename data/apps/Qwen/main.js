@@ -27,7 +27,7 @@ var A = require("celeros.app");
 require("celeros.app.text");
 require("celeros.app.caps");
 
-A.init();
+A.init({ navigation: true });
 var T = A.T;
 var INFO = System.getInfo();
 var W = 240, H = 320;
@@ -333,7 +333,13 @@ function clearChat() {
     UI.invalidate();
 }
 function drawCfg(c) {
-    if (c.full) System.fillRect(0, 0, W, H, System.mixColor(ST.bg, 0x0000, 55));
+    if (A.navigation && UI.header("Configurações", { back: true })) {
+            cfgOpen = false;
+            UI.invalidate();
+            return;
+        }
+        var dimY = A.navigation ? 40 : 0;
+        if (c.full) System.fillRect(0, dimY, W, H - dimY, System.mixColor(ST.bg, 0x0000, 55));
     var top = floorY - sheetH - 4;
     A.style.card(left + 4, top, safe.w - 8, sheetH, {
         full: c.full,
@@ -512,7 +518,7 @@ A.run({
         }
 
         if (cfgOpen) {
-            if (c.full) {
+            if (c.full && !A.navigation) {
                 transcript.busy = busy;
                 A.input.redraw(c.full);
                 transcript.draw(c.full, (floorY - 104) - TOP);

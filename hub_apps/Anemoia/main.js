@@ -26,6 +26,7 @@ if (typeof Storage !== "undefined") {
 }
 
 require("celeros.emu").run({
+    navigation: true,
     title: "Anemoia",
     coreFile: "nes_core.bin",
     scratchKB: function (romBytes, s31) {

@@ -1,7 +1,7 @@
 {
   "name": "SNES S31",
   "packageName": "celeros.sness31",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "api": 62,
   "permissions": [
     "fs",
@@ -11,7 +11,7 @@
   "type": "Game",
   "category": "Arcade",
   "description": "SNES para Guition S31 com CLRN. Abra arquivos .sfc e .smc em /sd/roms/snes ou /local/roms/snes.",
-  "changelog": "Controles laterais, biblioteca, pausa e três slots por jogo.",
+  "changelog": "0.1.0 - A biblioteca indica como revelar os controles de navegação em tela cheia.\nControles laterais, biblioteca, pausa e três slots por jogo.",
   "requires": [
     "psram",
     "native"

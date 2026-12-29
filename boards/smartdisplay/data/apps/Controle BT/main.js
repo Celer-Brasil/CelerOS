@@ -17,7 +17,7 @@ var A = require("celeros.app");
 require("celeros.app.style");
 var H = require("celeros.hid");
 
-A.init();
+A.init({ navigation: true });
 var T = A.style.T;
 var LX = A.L.x, LW = A.L.w, BOT = A.L.bottom;
 

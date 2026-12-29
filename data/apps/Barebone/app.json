@@ -1,12 +1,13 @@
 {
   "name": "Barebone",
   "packageName": "celeros.barebone",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "topbar": false,
   "author": "CelerOS",
-  "description": "App de referencia headless (API 17): LED como saida e botao BOOT como input, sem desenhar nada. E a casa natural de um devkit barebone via autostart.",
+  "description": "App de referencia headless (API 17): LED como saida e botao BOOT como input. E a casa natural de um devkit barebone via autostart.",
   "type": "Utility",
   "category": "Utility",
   "api": 17,
   "permissions": ["gpio"],
-  "changelog": "1.0.0 - primeira versao: padroes de LED (apagado/aceso/lento/rapido/heartbeat/SOS) alternados pelo botao BOOT, padrao persistido no Storage"
+  "changelog": "1.1.0 - Em aparelhos com barra inferior, a tela indica como trocar o padrão e sair do teste.\n1.0.0 - primeira versao: padroes de LED (apagado/aceso/lento/rapido/heartbeat/SOS) alternados pelo botao BOOT, padrao persistido no Storage"
 }

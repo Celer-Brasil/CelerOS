@@ -10,7 +10,7 @@ require("celeros.app.net");
 require("celeros.app.style");
 require("celeros.app.caps");
 
-A.init();
+A.init({ navigation: true });
 var T = A.T;
 require("celeros.app.layout");
 var L = A.layout.bounds({ top: 40 });

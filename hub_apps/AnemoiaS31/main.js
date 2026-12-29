@@ -1,7 +1,7 @@
 // Guition S31. O vidro de 1024x600 comporta o jogo e dois paineis
 // independentes. O core desenha so no centro; o JS so repinta mudancas.
 function runS31(S, cfg) {
-    var nes = cfg.console === "NES";
+    var nes = cfg.console === "NES", navigation = false;
     var ink = 0x10e4, face = 0x2146, rim = 0x4229, paper = 0xef5b, red = 0xf247;
     var muted = 0xa554, white = 0xffff, light = 0x630d;
     var width = 1024, height = 600, rail = nes ? 192 : 168;
@@ -419,6 +419,9 @@ function runS31(S, cfg) {
             text("A   Selecionar", 830, 550, paper, 2, 2);
         }
         S.fillRect(194, 505, 636, 2, rim);
+        if (navigation && list && !message) {
+            text("Deslize para cima da base para navegar", 512, 578, muted, 1, 1);
+        }
         if (message) {
             S.fillRoundRect(194, 520, 636, 60, 10, face);
             text(fit(message, 600, 2), 512, 550, white, 2, 1);
@@ -558,6 +561,7 @@ function runS31(S, cfg) {
     }
     function run() {
         var info = S.getInfo(), ts, b;
+        navigation = !!info.navigationBarHeight;
         if (!info.hasNative || info.board !== "guition-s31" || !S.setNativeCanvas(true) ||
             S.screenWidth() !== width || S.screenHeight() !== height)
             throw Error("Requer Guition S31 com CLRN");

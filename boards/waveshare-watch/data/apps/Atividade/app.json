@@ -1,7 +1,8 @@
 {
   "name": "Atividade",
   "packageName": "celeros.atividade",
-  "version": "2.0.0",
+  "version": "2.1.0",
+  "topbar": false,
   "author": "CelerOS",
   "description": "Passos do dia contra a meta (Ajustes > Relogio) num anel de progresso, distancia e calorias estimadas e os ultimos 7 dias em barras.",
   "type": "Utility",
@@ -11,9 +12,9 @@
   "icon": "runner",
   "order": 3,
   "deps": {
-    "celeros.app": "^1.0.0",
+    "celeros.app": "^1.2.0",
     "celeros.app.style": "^1.0.0",
     "celeros.app.icons": "^1.1.0"
   },
-  "changelog": "2.0.0 - UI 2.0 do CelerKit no vidro redondo: anel de progresso do dia (percentual no centro, verde ao bater a meta) e barras dos ultimos 7 dias pintados em A.custom (nas S3 so repintam quando o numero muda; na CYD o mesmo contrato pelo frame total), cartoes do celeros.app.style com passos em destaque, distancia, calorias e status (quanto falta/meta batida), tudo dentro do A.L/A.style.content; sem sensor o app explica a limitacao em vez de estourar\n1.1.0 - migrado para o CelerKit (dep celeros.app): loop/header/polling no core (A.run/A.every); quantos dias bateram a meta agora aparece no sub do header\n1.0.0 - primeira versao (Sensors.stepHistory, API 15)"
+  "changelog": "2.1.0 - O conteúdo respeita a área útil do app e deixa espaço para revelar a barra de navegação automática.\n2.0.0 - UI 2.0 do CelerKit no vidro redondo: anel de progresso do dia (percentual no centro, verde ao bater a meta) e barras dos ultimos 7 dias pintados em A.custom (nas S3 so repintam quando o numero muda; na CYD o mesmo contrato pelo frame total), cartoes do celeros.app.style com passos em destaque, distancia, calorias e status (quanto falta/meta batida), tudo dentro do A.L/A.style.content; sem sensor o app explica a limitacao em vez de estourar\n1.1.0 - migrado para o CelerKit (dep celeros.app): loop/header/polling no core (A.run/A.every); quantos dias bateram a meta agora aparece no sub do header\n1.0.0 - primeira versao (Sensors.stepHistory, API 15)"
 }

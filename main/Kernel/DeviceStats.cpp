@@ -35,7 +35,8 @@ static std::atomic<uint64_t> s_loopTotalUs{0};
 static std::atomic<uint64_t> s_uiFrames{0};
 static std::atomic<uint64_t> s_uiPresents{0};
 static std::atomic<uint64_t> s_uiFrameUs{0};
-static std::atomic<uint64_t> s_uiFrameUsMax{0};
+// Cada amostra de notePresent ja e uint32_t. So a soma precisa de 64 bits.
+static std::atomic<uint32_t> s_uiFrameUsMax{0};
 static std::atomic<uint64_t> s_kuiPresents{0};
 static std::atomic<uint64_t> s_kuiComposeUs{0};
 static std::atomic<uint64_t> s_kuiPushUs{0};
@@ -69,7 +70,7 @@ void noteLoopIter(uint32_t busyUs, uint32_t totalUs) {
 void notePresent(uint32_t us, bool pushedFrame) {
     s_uiPresents.fetch_add(1, std::memory_order_relaxed);
     s_uiFrameUs.fetch_add(us, std::memory_order_relaxed);
-    uint64_t m = s_uiFrameUsMax.load(std::memory_order_relaxed);
+    uint32_t m = s_uiFrameUsMax.load(std::memory_order_relaxed);
     while (us > m && !s_uiFrameUsMax.compare_exchange_weak(m, us, std::memory_order_relaxed)) {
     }
     if (pushedFrame) s_uiFrames.fetch_add(1, std::memory_order_relaxed);
@@ -94,6 +95,7 @@ void noteKuiFrame(uint32_t composeUs, uint32_t pushUs, bool fullFrame) {
 
 void noteSvcTick(uint32_t busyMs, uint32_t budgetMs) {
     s_svcTicks.fetch_add(1, std::memory_order_relaxed);
+    if (!busyMs) return;  // conta o giro, evita a soma atomica de zero em 64 bits
     s_svcBusyMsSum.fetch_add(busyMs, std::memory_order_relaxed);
     uint32_t m = s_svcBusyMsMax.load(std::memory_order_relaxed);
     while (busyMs > m && !s_svcBusyMsMax.compare_exchange_weak(m, busyMs, std::memory_order_relaxed)) {

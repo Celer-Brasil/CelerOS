@@ -452,7 +452,7 @@ duk_ret_t installSurface(duk_context* thr, void* udata) {
 
 // Carrega o service.js do servico como PROGRAMA na thread dele. A referencia
 // da thread vive no heap stash ("svcs") — thread solta viraria GC.
-void loadService(SvcApp& a) {
+[[gnu::noinline]] void loadService(SvcApp& a) {
     if (s_heap == nullptr || a.thr != nullptr) return;
 
     // tamanho com teto antes de ler (std::string de arquivo gigante com
@@ -561,6 +561,33 @@ void loadService(SvcApp& a) {
     celer_log_printf("[svc] %s: no ar (%s)\n", a.name.c_str(), a.file.c_str());
 }
 
+// Instalacao e carga podem criar strings e chamar o shell ou o Duktape.
+// Nao manter esses temporarios na pilha durante os callbacks de todo giro.
+[[gnu::noinline, gnu::cold]] void runNextInstall() {
+    InstallJob j = std::move(s_installs.front());
+    s_installs.erase(s_installs.begin());
+    celer_log_printf("[setup] %s: install.sh v%s\n", j.name.c_str(), j.version.c_str());
+    const std::string dataDir = "/local/data/" + j.pkg;
+    FileSystem::mkdir("/local/data");  // recem-flashado: o pai pode nao existir
+    FileSystem::mkdir(dataDir.c_str());
+    CelerShell::setRestrictedRoots(j.dir.c_str(), dataDir.c_str());
+    CelerShell::execute(("cd " + j.dir).c_str(), logPrint, nullptr);
+    int rc = CelerShell::execute("sh -e install.sh", logPrint, nullptr);
+    CelerShell::execute("cd /", logPrint, nullptr);
+    CelerShell::setRestrictedRoots(nullptr, nullptr);
+    if (rc == 0) {
+        CelerSettings::set(setupKey(j.pkg).c_str(), j.version.c_str());
+        celer_log_printf("[setup] %s: ok\n", j.name.c_str());
+    } else {
+        celer_log_printf("[setup] %s: FALHOU (rc=%d); tenta no proximo boot\n",
+                         j.name.c_str(), rc);
+        char suffix[24];
+        snprintf(suffix, sizeof(suffix), " (rc=%d)", rc);
+        j.name += suffix;
+        Notifications::push("install.sh falhou", j.name, "setup");
+    }
+}
+
 // Drena os timers do host de servicos (JsTimers: slots com ctx por servico)
 bool drainTimers(uint32_t startMs) {
     // o timersTick dispara no ctx de CADA slot; o ctx passado so cobre slots
@@ -614,25 +641,7 @@ void tick(bool inApp) {
     // Duktape — o shell de arquivo basta). Falha nao grava o marcador: o
     // proximo boot tenta de novo.
     if (!s_installs.empty()) {
-        InstallJob j = s_installs.front();
-        s_installs.erase(s_installs.begin());
-        celer_log_printf("[setup] %s: install.sh v%s\n", j.name.c_str(), j.version.c_str());
-        const std::string dataDir = "/local/data/" + j.pkg;
-        FileSystem::mkdir("/local/data");  // recem-flashado: o pai pode nao existir
-        FileSystem::mkdir(dataDir.c_str());
-        CelerShell::setRestrictedRoots(j.dir.c_str(), dataDir.c_str());
-        CelerShell::execute(("cd " + j.dir).c_str(), logPrint, nullptr);
-        int rc = CelerShell::execute("sh -e install.sh", logPrint, nullptr);
-        CelerShell::execute("cd /", logPrint, nullptr);
-        CelerShell::setRestrictedRoots(nullptr, nullptr);
-        if (rc == 0) {
-            CelerSettings::set(setupKey(j.pkg).c_str(), j.version.c_str());
-            celer_log_printf("[setup] %s: ok\n", j.name.c_str());
-        } else {
-            celer_log_printf("[setup] %s: FALHOU (rc=%d); tenta no proximo boot\n",
-                             j.name.c_str(), rc);
-            Notifications::push("install.sh falhou", (j.name + " (rc=" + std::to_string(rc) + ")").c_str(), "setup");
-        }
+        runNextInstall();
         return;  // um por giro: script pode ser pesado (rm/arquivo)
     }
 
@@ -668,9 +677,10 @@ void tick(bool inApp) {
         dropHeap();
         return;  // deixa o watchdog do TimeManager assumir
     }
-    s_lastTickMs.store(millis(), std::memory_order_relaxed);
+    const uint32_t endMs = millis();
+    s_lastTickMs.store(endMs, std::memory_order_relaxed);
     // telemetria do pump (top/svc): media e overrun do orcamento por giro
-    DeviceStats::noteSvcTick(millis() - t0, kTickBudgetMs);
+    DeviceStats::noteSvcTick(endMs - t0, kTickBudgetMs);
 }
 
 void suspendForApp() {

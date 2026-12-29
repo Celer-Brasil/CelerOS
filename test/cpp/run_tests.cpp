@@ -6,6 +6,7 @@
 
 #include "../../main/Bluetooth/BtPcm.h"
 #include "../../main/Boards/guition-s31/Battery.h"
+#include "../../main/Compat/Millis.h"
 #include "../../main/Display/LcdStandby.h"
 #include "../../main/UI/VolumeBar.h"
 #include "../../main/UI/ScrollPhysics.h"
@@ -99,6 +100,24 @@ static uint32_t g_rng = 0xC0FFEE42u;
     } while (0)
 
 using namespace celer;
+
+// Cada resto possivel de 2^32 us, perto das viradas do word baixo,
+// do milissegundo e do contador. Confere tambem uptimes de 64 bits.
+static void testMillis32() {
+    bool exact = true;
+    for (uint64_t hi = 0; hi <= 1000; ++hi) {
+        for (uint64_t lo = 0; lo <= 1000; ++lo) {
+            const uint64_t us = (hi << 32) + lo;
+            exact &= millis32(us) == uint32_t(us / 1000);
+            exact &= millis32(UINT64_MAX - us) == uint32_t((UINT64_MAX - us) / 1000);
+        }
+    }
+    CHECK(exact);
+    constexpr uint64_t wrap = (1ULL << 32) * 1000;
+    CHECK(millis32(wrap - 1) == UINT32_MAX);
+    CHECK(millis32(wrap) == 0);
+    CHECK(millis32(wrap + 1000) - millis32(wrap - 1) == 2);
+}
 
 static void testSemVer() {
     CHECK(versionGreater("1.2.1", "1.2.0"));
@@ -4908,6 +4927,7 @@ int main() {
     testS31Battery();
     testVolumeBar();
     testBtPcm();
+    testMillis32();
     testSemVer();
     testFsJail();
     testPermissions();

@@ -4,7 +4,7 @@
 
 #include <cstdio>
 
-#include "esp_timer.h"
+#include "Compat/Millis.h"
 
 namespace Settings {
 
@@ -20,8 +20,6 @@ struct Pending {
 
 constexpr size_t kPendingSlots = 8;
 Pending s_pending[kPendingSlots];
-
-uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 void writePending(Pending& p) {
     CelerSettings::set(p.key, p.val);
@@ -112,7 +110,7 @@ bool setIntDebounced(const char* key, int value, uint32_t delayMs) {
         if (p.used && std::strcmp(p.key, key) == 0) {
             std::strncpy(p.val, val, sizeof(p.val) - 1);
             p.val[sizeof(p.val) - 1] = '\0';
-            p.dueMs = nowMs() + delayMs;
+            p.dueMs = millis() + delayMs;
             return true;
         }
         if (!p.used && free_slot == nullptr) free_slot = &p;
@@ -125,14 +123,14 @@ bool setIntDebounced(const char* key, int value, uint32_t delayMs) {
     free_slot->key[sizeof(free_slot->key) - 1] = '\0';
     std::strncpy(free_slot->val, val, sizeof(free_slot->val) - 1);
     free_slot->val[sizeof(free_slot->val) - 1] = '\0';
-    free_slot->dueMs = nowMs() + delayMs;
+    free_slot->dueMs = millis() + delayMs;
     free_slot->used = true;
     return true;
 }
 
 void tick() {
     static uint32_t s_last = 0;
-    const uint32_t now = nowMs();
+    const uint32_t now = millis();
     if (now - s_last < 200) return;  // resolucao do debounce
     s_last = now;
     for (auto& p : s_pending) {

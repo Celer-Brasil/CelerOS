@@ -5,7 +5,7 @@
 #include "../FileSystem/FileSystem.h"
 #include "../Hardware/AudioPlayer.h"
 #include "esp_heap_caps.h"
-#include "esp_timer.h"
+#include "Compat/Millis.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include <cstdio>
@@ -67,11 +67,9 @@ bool s_ok = true;
 uint32_t s_failAt = 0;
 uint32_t s_retryMs = kRetryMinMs;
 
-uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
-
 void writeFailed() {
     s_ok = false;
-    s_failAt = nowMs();
+    s_failAt = millis();
 }
 char s_dirMade[16] = {0};  // base cujo diretorio de log ja foi criado
 bool s_bootMark = false;
@@ -259,7 +257,7 @@ void app(const char* pkg, const char* msg) {
 void tick() {
     if (s_mux == nullptr || s_kern == nullptr) return;
     static uint32_t s_last = 0;
-    const uint32_t now = nowMs();
+    const uint32_t now = millis();
     if (!s_ok) {
         if (now - s_failAt < s_retryMs) return;
         s_ok = true;

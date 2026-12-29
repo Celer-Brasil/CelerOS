@@ -22,6 +22,7 @@
 #include <stdarg.h>
 
 #include "USBDevice/LogSink.h"
+#include "Millis.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -40,7 +41,6 @@
 #define INPUT_PULLDOWN 0x09
 
 // --- Tempo ------------------------------------------------------------------
-uint32_t millis(void);
 uint32_t micros(void);
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);

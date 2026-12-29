@@ -10,8 +10,8 @@ namespace celer {
 template <typename Slot, unsigned N>
 int timerDelayMs(const Slot (&slots)[N], uint8_t active, uint32_t now, int limit) {
     static_assert(N <= 8, "timer mask capacity");
-    for (unsigned i = 0; i < N; ++i) {
-        if (!(active & (1u << i))) continue;
+    for (unsigned bits = active & ((1u << N) - 1); bits; bits &= bits - 1) {
+        const unsigned i = __builtin_ctz(bits);
         const int32_t left = (int32_t)(slots[i].nextFire - now);
         if (left <= 1) return 1;
         if (left < limit) limit = left;

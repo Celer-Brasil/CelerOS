@@ -4,7 +4,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_timer.h"
+#include "Compat/Millis.h"
 
 static const char* TAG = "celer.memwatch";
 
@@ -18,7 +18,7 @@ namespace MemWatch {
 Level level() { return s_level; }
 
 void tick() {
-    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now = millis();
     if (now - s_lastMs < 1000) return;  // 1 Hz; unsigned cobre o wrap
     s_lastMs = now;
 

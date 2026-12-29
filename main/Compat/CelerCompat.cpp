@@ -23,7 +23,7 @@ CelerEsp ESP;
 // --- Tempo ------------------------------------------------------------------
 
 uint32_t millis(void) {
-    return (uint32_t)(esp_timer_get_time() / 1000LL);
+    return celer::millis32(esp_timer_get_time());
 }
 
 uint32_t micros(void) {

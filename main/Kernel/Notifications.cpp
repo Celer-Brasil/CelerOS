@@ -8,7 +8,7 @@
 #include "../Display/Theme.h"
 #include "../UI/Kui.h"
 #include "../Utils/GbProto.h"
-#include "esp_timer.h"
+#include "Compat/Millis.h"
 #include <atomic>
 #include <mutex>
 #include <stdio.h>
@@ -40,8 +40,6 @@ constexpr uint32_t kFlushMs = 1000;
 // de 32 bits (pior caso, uma regravacao a mais).
 uint32_t s_retryNotBeforeMs = 0;
 uint32_t s_retryBackoffMs = kFlushMs;
-
-uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 // So o que a fonte desenha (Latin-1), sem cortar UTF-8 ao meio; '|' e o
 // separador do arquivo
@@ -156,7 +154,7 @@ bool writeOut(const std::string& out) {
 // Marca o arquivo como sujo; o tick grava (coalesce rajadas do celular).
 void saveLocked() {
     if (!s_dirty.load(std::memory_order_relaxed)) {
-        s_dirtyAtMs.store(nowMs(), std::memory_order_relaxed);
+        s_dirtyAtMs.store(millis(), std::memory_order_relaxed);
         s_dirty.store(true, std::memory_order_release);
     }
 }
@@ -218,7 +216,7 @@ void push(const std::string& title, const std::string& msg, const std::string& s
 // (celerLoop e present), entao tambem descarrega com app aberto.
 void tick() {
     if (!s_dirty.load(std::memory_order_acquire)) return;
-    const uint32_t now = nowMs();
+    const uint32_t now = millis();
     if (s_retryNotBeforeMs != 0 && (int32_t)(now - s_retryNotBeforeMs) < 0) return;
     if ((uint32_t)(now - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
     std::lock_guard<std::mutex> wlock(s_writeMux);
@@ -228,7 +226,7 @@ void tick() {
         std::lock_guard<std::recursive_mutex> lock(s_mux);
         if (!s_dirty.load(std::memory_order_relaxed)) return;
         loadLocked();
-        if ((uint32_t)(nowMs() - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
+        if ((uint32_t)(millis() - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
         // Hipotese de sucesso: a flag sai ANTES de serializar (a copy do
         // historico e a parte que pode falhar por RAM). Se a GRAVACAO
         // falhar, a re-arma abaixo restaura — retry honesto em vez de
@@ -244,9 +242,9 @@ void tick() {
     // Falhou: re-arma com backoff crescente (dobra ate 30 s) para nao
     // desgastar o LittleFS tentando 1x/s com o disco cheio.
     if (s_retryBackoffMs < 30u * 1000u) s_retryBackoffMs *= 2;
-    s_retryNotBeforeMs = nowMs() + s_retryBackoffMs;
+    s_retryNotBeforeMs = millis() + s_retryBackoffMs;
     std::lock_guard<std::recursive_mutex> lock(s_mux);
-    s_dirtyAtMs.store(nowMs(), std::memory_order_relaxed);
+    s_dirtyAtMs.store(millis(), std::memory_order_relaxed);
     s_dirty.store(true, std::memory_order_release);
 }
 

@@ -143,6 +143,20 @@ int main() {
     clockMs += 10; timersTick(ctx); eval(ctx, "n===11");
     reads = 0; timersTick(ctx); assert(reads == 0);
 
+    // O callback reutiliza o proprio slot e cria outro mais adiante.
+    // So o segundo pode disparar no mesmo giro, nunca de forma reentrante.
+    duk_push_c_function(ctx, [](duk_context* t) -> duk_ret_t {
+        clockMs += 10;
+        JSBindings::timersTick(t);
+        return 0;
+    }, 0);
+    duk_put_global_string(ctx, "work");
+    eval(ctx, "var calls='';timeout(function(){timeout(function(){calls+='a'},10);"
+              "timeout(function(){calls+='b'},10);work();calls+='c'},10)>0");
+    timersTick(ctx);
+    clockMs += 10; timersTick(ctx); eval(ctx, "calls==='cb'");
+    timersTick(ctx); eval(ctx, "calls==='cba'");
+
     eval(ctx, "var ids=[]; for(var k=0;k<8;k++)ids.push(timeout(function(){},10));"
               "ids.every(function(id){return id>0}) && timeout(function(){},10)===0");
     eval(ctx, "cancel(ids[3]); var fresh=interval(function(){},100); fresh>0 && fresh!==ids[3]");
@@ -239,6 +253,40 @@ int main() {
     timersTick(ctx, clockMs, 8);
     eval(svc, "order==='a'");
     assert(timersSvcDelayMs(50) == 50);
+
+    // O prazo em espera muda se o dono cancela, se o slot e reutilizado
+    // por outra thread ou se o servico termina antes de disparar.
+    timersResetSvc();
+    timersSvcHooks(nullptr, nullptr, nullptr);
+    clockMs = UINT32_MAX - 15;
+    eval(svc, "order='';timeout(function(){order+='L'},70)>0");
+    timersTick(ctx, clockMs, 8);
+    eval(svc, "var soon=timeout(function(){order+='x'},20);soon>0");
+    timersTick(ctx, clockMs, 8);
+    assert(timersSvcDelayMs(100) == 20);
+    eval(svc, "cancel(soon);true");
+    assert(timersSvcDelayMs(100) == 70);
+    timersTick(ctx, clockMs, 8);
+    eval(ctx, "timeout(function(){order+='y'},30)>0");
+    timersTick(ctx, clockMs, 8);
+    assert(timersSvcDelayMs(100) == 30);
+    timersClearCtx(ctx);
+    assert(timersSvcDelayMs(100) == 70);
+    timersTick(ctx, clockMs, 8);
+    eval(svc, "timeout(function(){order+='A';timeout(function(){order+='B'},10)},20)>0");
+    clockMs += 19;
+    timersTick(ctx, clockMs, 8);
+    eval(svc, "order===''");
+    ++clockMs;
+    timersTick(ctx, clockMs, 8);
+    assert(timersSvcDelayMs(100) == 10);
+    clockMs += 10;
+    timersTick(ctx, clockMs, 8);
+    eval(svc, "order==='AB'");
+    clockMs += 40;
+    timersTick(ctx, clockMs, 8);
+    eval(svc, "order==='ABL'");
+    assert(timersSvcDelayMs(100) == 100);
     timersUseSvcHost(false);
     testWait(ctx);
     duk_destroy_heap(ctx);

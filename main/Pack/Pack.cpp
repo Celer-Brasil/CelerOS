@@ -1,5 +1,6 @@
 #include "Pack.h"
 
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +59,7 @@ Seen s_seen[SEEN_N];
 uint8_t s_seenPos = 0;
 
 // handoff pendente (copiado no handler, tocado no tick)
-bool s_musicPend = false;
+std::atomic<bool> s_musicPend{false};
 char s_musicFrom[16] = {0};
 uint32_t s_musicPosMs = 0;
 uint16_t s_musicSongLen = 0;
@@ -205,12 +206,12 @@ bool handleEnv(uint16_t from, const char* fromName, uint16_t dst, const uint8_t*
             ESP_LOGW(TAG, "hop: len %u != 10+%u", (unsigned)len, (unsigned)songLen);
             return true;
         }
-        if (s_musicPend) return true;  // uma festa por vez
+        if (s_musicPend.load(std::memory_order_relaxed)) return true;  // uma festa por vez
         s_musicPosMs = pos;
         s_musicSongLen = songLen;
         memcpy(s_musicSong, data + ENV_HDR + 6, songLen);
         snprintf(s_musicFrom, sizeof(s_musicFrom), "%s", fromName[0] ? fromName : "");
-        s_musicPend = true;
+        s_musicPend.store(true, std::memory_order_release);
         ESP_LOGI(TAG, "hop rx: festa de \"%s\" pos=%u song=%u B pendente", s_musicFrom,
                  (unsigned)pos, (unsigned)songLen);
         return true;
@@ -385,6 +386,43 @@ bool handoffMusic(uint16_t to) {
     return true;
 }
 
+// Nao carregar os dois buffers na pilha durante Resources e Provision.
+[[gnu::noinline]] static void playPendingMusic() {
+    // Handoff pendente: copia sob o lock (o handler da malha e a res_rx
+    // escrevem sob ele) e toca fora — decodificar com o lock tomado atrasaria
+    // a chegada de novos envelopes. Sem a copia, a leitura corria ao mesmo
+    // tempo em que o handler preenchia s_musicSong (festa tocada com lixo).
+    uint32_t posMs = 0;
+    uint16_t songLen = 0;
+    char fromName[16] = {0};
+    uint8_t song[sizeof(s_musicSong)];
+    {
+        QLock q;
+        if (!s_musicPend.load(std::memory_order_relaxed)) return;
+        s_musicPend.store(false, std::memory_order_relaxed);
+        posMs = s_musicPosMs;
+        songLen = s_musicSongLen;
+        memcpy(song, s_musicSong, songLen);
+        snprintf(fromName, sizeof(fromName), "%s", s_musicFrom);
+    }
+    MusicEngine::Song songDec;
+    if (MusicEngine::decodeSong(song, songLen, &songDec)) {
+        if ((myCaps() & netframe::CAPS_SPEAKER) && !MusicSynth::playing()) {
+            const bool ok = MusicSynth::play(songDec, posMs);
+            ESP_LOGI(TAG, "festa de \"%s\" %s (pos %u ms)", fromName,
+                     ok ? "continuou aqui" : "nao coube no alto-falante",
+                     (unsigned)posMs);
+        } else {
+            ESP_LOGI(TAG, "festa de \"%s\" recusada (sem speaker ou ocupado)", fromName);
+        }
+    } else {
+        // sem else isto morria em silencio (bancada: a song de 84 B
+        // remontava no 4848 e nada acontecia)
+        ESP_LOGW(TAG, "festa de \"%s\": song nao decoda (%u B)",
+                 fromName, (unsigned)songLen);
+    }
+}
+
 void tick() {
     if (!s_inited) init();
     Resources::tick();
@@ -417,44 +455,9 @@ void tick() {
         CelerNet::setCaps(myCaps());
     }
 
-    // Handoff pendente: copia sob o lock (o handler da malha e a res_rx
-    // escrevem sob ele) e toca fora — decodificar com o lock tomado atrasaria
-    // a chegada de novos envelopes. Sem a copia, a leitura corria ao mesmo
-    // tempo em que o handler preenchia s_musicSong (festa tocada com lixo).
-    bool have = false;
-    uint32_t posMs = 0;
-    uint16_t songLen = 0;
-    char fromName[16] = {0};
-    uint8_t song[sizeof(s_musicSong)];
-    {
-        QLock q;
-        have = s_musicPend;
-        if (have) {
-            s_musicPend = false;
-            posMs = s_musicPosMs;
-            songLen = s_musicSongLen;
-            memcpy(song, s_musicSong, songLen);
-            snprintf(fromName, sizeof(fromName), "%s", s_musicFrom);
-        }
-    }
-    if (have) {
-        MusicEngine::Song songDec;
-        if (MusicEngine::decodeSong(song, songLen, &songDec)) {
-            if ((myCaps() & netframe::CAPS_SPEAKER) && !MusicSynth::playing()) {
-                const bool ok = MusicSynth::play(songDec, posMs);
-                ESP_LOGI(TAG, "festa de \"%s\" %s (pos %u ms)", fromName,
-                         ok ? "continuou aqui" : "nao coube no alto-falante",
-                         (unsigned)posMs);
-            } else {
-                ESP_LOGI(TAG, "festa de \"%s\" recusada (sem speaker ou ocupado)", fromName);
-            }
-        } else {
-            // sem else isto morria em silencio (bancada: a song de 84 B
-            // remontava no 4848 e nada acontecia)
-            ESP_LOGW(TAG, "festa de \"%s\": song nao decoda (%u B)",
-                     fromName, (unsigned)songLen);
-        }
-    }
+    // A flag so evita tomar o mutex em vazio. Confere de novo sob
+    // QLock antes de consumir, mesmo se os dois pumps viram a pendencia.
+    if (s_musicPend.load(std::memory_order_acquire)) playPendingMusic();
 }
 
 }  // namespace Pack

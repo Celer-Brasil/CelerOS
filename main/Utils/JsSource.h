@@ -54,11 +54,14 @@ char* readJsSource(FILE* f, bool psram, size_t expected, size_t& len, bool& oom,
         }
         return !ferror(f) && (!raw || bytes == raw);
     };
-    size_t bytes;
-    JsStripper count;
-    if (!pass(count, bytes)) return nullptr;
-    raw = bytes;
-    const size_t need = count.finish();
+    size_t bytes, need;
+    // O contador e o escritor nao precisam coexistir na pilha.
+    {
+        JsStripper count;
+        if (!pass(count, bytes)) return nullptr;
+        raw = bytes;
+        need = count.finish();
+    }
     if (!need || fseek(f, 0, SEEK_SET) != 0) return nullptr;
     char* buf = alloc(need + 1, false);
     if (!buf) {

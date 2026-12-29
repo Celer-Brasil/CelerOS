@@ -45,42 +45,38 @@ inline bool isSpace(char c) {
 // de um objeto interno (`"extra":{"api":77}`) nao casa. Devolve false se a
 // chave nao existe ou o literal esta malformado.
 inline bool keyValuePos(const std::string& js, const char* key, size_t& pos) {
-    const size_t klen = strlen(key);
-    size_t i = 0;
+    const char* p = js.data();
+    const char* end = p + js.size();
     int depth = 0;
-    while (i < js.size()) {
-        const char c = js[i];
+    while (p < end) {
+        const char c = *p++;
         if (c != '"') {
             if (c == '{' || c == '[') depth++;
             else if (c == '}' || c == ']') depth--;
-            i++;
             continue;
         }
-        // Compara direto na entrada. Mesmo uma descricao de varios KB
-        // custa espaco constante nas buscas por campos do manifesto.
-        size_t j = i + 1;
-        size_t matched = 0;
-        bool same = depth == 1;
-        for (; j < js.size(); j++) {
-            char d = js[j];
-            if (d == '"') break;
-            if (d == '\\') {
-                if (++j == js.size()) return false;
-                d = js[j];
-            }
-            if (same && (matched >= klen || d != key[matched])) same = false;
-            ++matched;
+        const char* start = p;
+        while (p < end && *p != '"') {
+            if (*p == '\\' && ++p == end) return false;
+            ++p;
         }
-        if (j >= js.size()) return false;  // literal sem fechamento
-        if (same && matched == klen) {
-            size_t c2 = j + 1;
-            while (c2 < js.size() && isSpace(js[c2])) c2++;
-            if (c2 < js.size() && js[c2] == ':') {
-                pos = c2 + 1;
-                return true;
-            }
+        if (p == end) return false;
+        const char* close = p++;
+        if (depth != 1) continue;
+        while (p < end && isSpace(*p)) ++p;
+        if (p == end || *p != ':') continue;
+        // Compara apenas chaves de topo, sem copiar valores ou objetos aninhados.
+        const char* k = key;
+        while (start < close && *k) {
+            if (*start == '\\') ++start;
+            if (*start != *k) break;
+            ++start;
+            ++k;
         }
-        i = j + 1;
+        if (start == close && !*k) {
+            pos = p + 1 - js.data();
+            return true;
+        }
     }
     return false;
 }

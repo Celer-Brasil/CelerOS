@@ -196,6 +196,12 @@ static void testAppManifest() {
     CHECK(m.api == 64 && m.main == "go.js");
     CHECK(!parseAppManifest("{\"description\":\"fim\\").hasApi);
 
+    // Primeira chave de topo, mesmo com escapes. Uma chave incompleta
+    // nao invalida os campos completos que vieram antes.
+    m = parseAppManifest(R"({"apiExtra":9,"a\pi" : 42,"api":7,"version":"fim\)");
+    CHECK(m.hasApi && m.api == 42 && m.version.empty());
+    CHECK(parsePermissions(R"({"permissionsX":["usb"],"permissions":[],"permissions":["input"]})") == 0);
+
     // presente e ilegivel = marcado (o launcher recusa com mensagem)
     m = parseAppManifest("{\"api\":\"56\"}");
     CHECK(m.hasApi && m.apiInvalid && m.api == 0);
@@ -380,6 +386,13 @@ static void testJsSourceRecovery() {
 }
 
 static void testJsStrip() {
+    // A palavra so e consultada no proximo '(' ou '/'. Comentarios e
+    // quebras de bloco nao podem trocar regex por divisao e vice-versa.
+    CHECK(strip("return/**/ /a  b/;") == "return /a  b/;");
+    CHECK(strip("if /* c */ (x) /a  b/;") == "if (x) /a  b/;");
+    CHECK(strip("obj.if/**/(x) / 2 // fim") == "obj.if (x) / 2");
+    CHECK(strip("return valor/**/ / 2 // fim") == "return valor / 2");
+    CHECK(stripInPlace("if// c\n(x) return/* c */ /a  b/;") == "if\n(x) return /a  b/;");
     CHECK(stripInPlace("a = b / c; r = /x\\/y/g; /* k */ d") == strip("a = b / c; r = /x\\/y/g; /* k */ d"));
     CHECK(stripInPlace("x=1/**/2;// fim") == strip("x=1/**/2;// fim"));
     CHECK(strip("var a = 1; // c\nvar b = 2;") == "var a = 1;\nvar b = 2;");

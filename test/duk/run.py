@@ -221,9 +221,13 @@ def run_cache(exe):
         modules = {
             'vazio.js': '++loads; module.exports = undefined;',
             'dep.local.js': 'module.exports = {};',
+            # A barra do comentario e o asterisco caem em blocos distintos.
+            'partido.js': ' ' * 255 + '/*' + 'x' * 512 + '*/ module.exports = require("interno");',
+            'interno.js': 'module.exports = function() { return /a  b/.test("a  b"); };',
             'retry.js': 'if (++tries === 1) throw Error("falha"); module.exports = 42;',
             'main.js': r'''
                 var loads = 0, tries = 0;
+                if (!require("partido")()) throw Error("leitura em blocos");
                 var dep = require("dep.local.js");
                 for (var i = 0; i < 1000; ++i) {
                     if (require("dep.local") !== dep) throw Error("identidade");

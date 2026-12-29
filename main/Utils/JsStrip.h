@@ -78,7 +78,7 @@ private:
     bool m_slash = false;       // Code: '/' visto, aguardando o proximo
     bool m_lineStart = true;
     bool m_space = false;       // espaco pendente (so sai antes de codigo)
-    char m_last = 0;            // ultimo token: 0 inicio, 'a' operando, 'k' keyword, ou pontuacao
+    char m_last = 0;            // ultimo token: 0 inicio, 'a' operando, 'w' palavra, 'k' apos controle
     char m_word[12];
     int m_wlen = 0;             // -1: palavra longa demais (nao e keyword)
     bool m_dot = false;         // '.' visto: a palavra seguinte e propriedade
@@ -130,34 +130,32 @@ private:
         const bool prop = m_dot;
         m_dot = false;
         m_last = 'a';
-        if (m_wlen > 0 && !prop) {
-            static const char* const kKw[] = {"return", "typeof", "case",   "do",         "else",
-                                              "in",     "new",    "void",   "delete",     "throw",
-                                              "instanceof"};
-            // palavras que esperam '(' de cabeca de controle: o ')' delas
-            // devolve posicao de STATEMENT, onde '/' abre regex
-            static const char* const kHead[] = {"if", "while", "for", "with", "switch", "catch"};
+        // So '(' e '/' precisam conhecer a palavra anterior. Adiar a
+        // busca evita testar 17 palavras para cada numero e identificador.
+        // Espacos e comentarios preservam m_word ate o proximo token.
+        if (m_wlen >= 2 && !prop) {
             m_word[m_wlen] = 0;
-            for (const char* kw : kKw) {
-                if (strcmp(m_word, kw) == 0) {
-                    m_last = 'k';
-                    break;
-                }
-            }
-            if (m_last == 'a') {
-                for (const char* kw : kHead) {
-                    if (strcmp(m_word, kw) == 0) {
-                        m_last = 'c';
-                        break;
-                    }
-                }
-            }
+            m_last = 'w';
         }
         m_wlen = 0;
     }
 
+    bool controlHead() const {
+        if (m_last != 'w') return false;
+        static const char* const heads[] = {"if", "while", "for", "with", "switch", "catch"};
+        for (const char* word : heads)
+            if (strcmp(m_word, word) == 0) return true;
+        return false;
+    }
+
     bool regexAllowed() const {
-        if (m_last == 0 || m_last == 'k') return true;
+        if (m_last == 'w') {
+            static const char* const keywords[] = {"return", "typeof", "case", "do", "else",
+                                                   "in", "new", "void", "delete", "throw", "instanceof"};
+            for (const char* word : keywords)
+                if (strcmp(m_word, word) == 0) return true;
+            return controlHead();
+        }
         if (m_last == 'a' || m_last == ')' || m_last == ']') return false;
         return true;  // pontuacao/operador: o proximo e expressao
     }
@@ -293,7 +291,7 @@ private:
                 code(c);
                 // cabeca de controle (if/while/for/...): o ')' dela devolve
                 // posicao de STATEMENT — la um '/' abre regex
-                pushParen(m_last == 'c');
+                pushParen(controlHead());
                 m_last = c;
                 m_dot = false;
                 return;

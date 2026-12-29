@@ -117,6 +117,24 @@ FILE* openModule(duk_context* ctx, const char* path) {
     return f;
 }
 
+// O buffer de leitura fica na pilha so durante a leitura. Nao o mantenha
+// por nivel de require enquanto o Duktape compila e executa outros modulos.
+[[gnu::noinline]] bool readModule(FILE* f, size_t size, char* out, size_t& len) {
+    celer::JsStripper strip(out, size);
+    char chunk[256];
+    size_t got = 0;
+    while (got < size) {
+        const size_t left = size - got;
+        const size_t n = fread(chunk, 1, left < sizeof(chunk) ? left : sizeof(chunk), f);
+        if (n == 0) return false;
+        strip.feed(chunk, n);
+        got += n;
+    }
+    if (fgetc(f) != EOF || ferror(f)) return false;
+    len = strip.finish();
+    return len <= size;
+}
+
 const SharedDep* findSharedDep(const char* mod) {
     for (int i = 0; i < s_sharedDepCount; i++) {
         if (strcmp(s_sharedDeps[i].name, mod) == 0) return &s_sharedDeps[i];
@@ -318,22 +336,13 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         fclose(f);
         duk_error(ctx, DUK_ERR_ERROR, "require: sem memoria p/ o modulo");
     }
-    celer::JsStripper strip(src + pre);
-    size_t got = 0;
-    for (char chunk[512]; got < (size_t)fsz;) {
-        const size_t left = (size_t)fsz - got;
-        const size_t n = fread(chunk, 1, left < sizeof(chunk) ? left : sizeof(chunk), f);
-        if (n == 0) break;
-        strip.feed(chunk, n);
-        got += n;
-    }
-    const bool complete = got == (size_t)fsz && fgetc(f) == EOF && !ferror(f);
+    size_t len = 0;
+    const bool complete = readModule(f, (size_t)fsz, src + pre, len);
     fclose(f);
     if (!complete) {
         free(src);
         duk_error(ctx, DUK_ERR_ERROR, "require: leitura incompleta do modulo");
     }
-    size_t len = strip.finish();
     src[pre + len] = '\n';
     src[pre + len + 1] = '}';
     const size_t srcLen = pre + len + 2;

@@ -212,7 +212,11 @@ card — `celerctl apps store --sd celeros.mygame` (the launcher scans
 `/local/apps` **and** `/sd/apps`; keep the app in exactly one of them). The
 card must be **FAT32**: exFAT is unreadable by FatFs, and the device shell
 has `sd format` (schedules the format for the next boot and **WIPES the
-card**). Pin/limit details in `boards/AGENTS.md`.
+card**). Back up the card first. To check a mounted card without reformatting,
+use `celerctl sd-check`. It writes, reads and removes two temporary files.
+The optional shell command `sd format probe` **erases the card** and samples
+sector addresses before formatting. Check the result with `sd` after restart.
+See the [S31 guide](../boards/guition-s31/README.md#microsd) for limitations.
 
 Full documentation: **[Game Engine Guide](Game_Engine_Guide.md)**.
 

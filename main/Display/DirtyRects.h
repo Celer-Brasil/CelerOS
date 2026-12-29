@@ -26,6 +26,20 @@ struct DirtyRect {
     int32_t l, t, r, b;  // inclusivo
 };
 
+/// Saida ja recortada. Coordenadas negativas e a uniao ficam em DirtyRect
+/// ate o ultimo passo. O painel tem no maximo UINT16_MAX por eixo.
+struct ClippedRect {
+    uint16_t l, t, r, b;
+
+    ClippedRect& operator=(const DirtyRect& c) {
+        l = (uint16_t)c.l;
+        t = (uint16_t)c.t;
+        r = (uint16_t)c.r;
+        b = (uint16_t)c.b;
+        return *this;
+    }
+};
+
 template <int K>
 class DirtyRects {
 public:
@@ -108,7 +122,12 @@ public:
 
     // Recorta ao painel (pw x ph) e entrega as caixas em out[] (>= K), ou
     // so a uniao quando elas ja cobrem >= 3/4 dela. Zera o conjunto.
-    int take(DirtyRect* out, int32_t pw, int32_t ph) {
+    int take(DirtyRect* out, int32_t pw, int32_t ph) { return takeImpl(out, pw, ph); }
+    int take(ClippedRect* out, uint16_t pw, uint16_t ph) { return takeImpl(out, pw, ph); }
+
+private:
+    template <class Rect>
+    int takeImpl(Rect* out, int32_t pw, int32_t ph) {
         int m = 0;
         int64_t sum = 0;
         DirtyRect u = {0, 0, -1, -1};
@@ -133,17 +152,21 @@ public:
         return m;
     }
 
-private:
     DirtyRect _rs[K];
     int _n = 0;
     int _last = 0;
 
-    static int64_t area(const DirtyRect& a) {
+    [[gnu::always_inline]] static int64_t area(const DirtyRect& a) {
         return (int64_t)(a.r - a.l + 1) * (int64_t)(a.b - a.t + 1);
     }
-    static bool worthMerging(const DirtyRect& a, const DirtyRect& b) {
+    // Rejeicao de caixas distantes no proprio laco. Mesmo com -Oz, o
+    // custo da chamada e da uniao fica so para vizinhas de verdade.
+    [[gnu::always_inline]] static bool worthMerging(const DirtyRect& a, const DirtyRect& b) {
         if (b.l > a.r + kGap || b.r < a.l - kGap || b.t > a.b + kGap || b.b < a.t - kGap)
             return false;
+        return mergeCostOk(a, b);
+    }
+    static bool mergeCostOk(const DirtyRect& a, const DirtyRect& b) {
         // Spans alinhados e contiguos: a uniao nao inclui pixels extras.
         if ((a.l == b.l && a.r == b.r && b.t <= a.b + 1 && a.t <= b.b + 1) ||
             (a.t == b.t && a.b == b.b && b.l <= a.r + 1 && a.l <= b.r + 1)) return true;
@@ -157,7 +180,7 @@ private:
         const int64_t smaller = aa < ab ? aa : ab;
         return area(u) <= aa + ab + smaller / 4 + 32;
     }
-    static void unite(DirtyRect& a, const DirtyRect& b) {
+    [[gnu::always_inline]] static void unite(DirtyRect& a, const DirtyRect& b) {
         if (b.l < a.l) a.l = b.l;
         if (b.t < a.t) a.t = b.t;
         if (b.r > a.r) a.r = b.r;

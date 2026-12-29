@@ -264,7 +264,7 @@ void KeyboardScreen::rebuild() {
     // Tecla com proporcao fixa (~1.25x a largura), bloco ancorado no rodape:
     // preencher o resto da tela virava tecla de 90px+ (teclado comendo a tela
     // no 480x480). O espaco que sobra fica entre o campo e as teclas.
-    const int bottom = UI::H - UI::sy(4);
+    const int bottom = UI::H - m_bottomInset - UI::sy(4);
     int keyH = u + u / 4;
     int top = bottom - (4 * keyH + 3 * rowGap);
     const int minTop = m_showField ? fieldRect().y + fieldRect().h + UI::sy(5) : UI::sy(2);
@@ -584,8 +584,8 @@ void KeyboardScreen::draw(Canvas& c) {
     if (m_persistent && m_showKeys) {
         const bool split = splitKeyboard();
         const int w = split ? splitLayout().side() : UI::W;
-        c.fillRect({0, m_keysTop, w, UI::H - m_keysTop}, THEME_BG);
-        if (split) c.fillRect({UI::W - w, m_keysTop, w, UI::H - m_keysTop}, THEME_BG);
+        c.fillRect({0, m_keysTop, w, UI::H - m_bottomInset - m_keysTop}, THEME_BG);
+        if (split) c.fillRect({UI::W - w, m_keysTop, w, UI::H - m_bottomInset - m_keysTop}, THEME_BG);
     }
 
     const uint32_t now = millis();

@@ -14,17 +14,18 @@ namespace NativeVideo {
 template<int K>
 class Overlay {
     using Rect = celer::DirtyRect;
-    Rect last{}, pending[K];
+    Rect last{};
+    celer::ClippedRect pending[K];
     int count = 0;
     bool initialized = false, ready = false;
 public:
     void reset() { initialized = false; }
 
     bool compose(uint16_t* dst, int pitch, const uint16_t* src, int stride,
-                 int width, int height, Rect view, const Rect* dirty, int n) {
+                 int width, int height, Rect view, const celer::ClippedRect* dirty, int n) {
         const bool changed = !initialized || last.l != view.l || last.r != view.r ||
                              last.t != view.t || last.b != view.b;
-        const Rect all{0, 0, width-1, height-1};
+        const celer::ClippedRect all{0, 0, (uint16_t)(width-1), (uint16_t)(height-1)};
         if (changed) {
             last = view;
             initialized = true;
@@ -33,7 +34,7 @@ public:
             n = 1;
             count = 0;
         }
-        auto copy = [&](Rect box) {
+        auto copy = [&](celer::ClippedRect box) {
             for (int y = box.t; y <= box.b; ++y) {
                 auto span = [&](int left, int right) {
                     if (left <= right)

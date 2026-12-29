@@ -9,6 +9,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB.csv"
 # Leitura de /local pelo cache da flash, sem transacao SPI por bloco.
 CONFIG_LITTLEFS_MMAP_PARTITION=y
 CONFIG_SPIRAM=y
+CONFIG_CELEROS_LAUNCHER_HOME=y
 CONFIG_SPIRAM_MODE_OCT=y
 # 120MHz (experimental) nao compila no IDF 6.1.0 com flash QIO 80MHz:
 # tabela MSPI_TIMING_FLASH_CONFIG_TABLE_CORE_CLK_240M_MODULE_CLK_80M_STR_MODE

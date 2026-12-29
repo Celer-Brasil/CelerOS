@@ -2,6 +2,9 @@
 #define CELEROS_LAYOUT_H
 
 #include "Boards/Board.h"
+#if CONFIG_CELEROS_LAUNCHER_HOME
+#include "DisplayMetrics.h"
+#endif
 
 // ============================================================================
 // Layout adaptativo do CelerOS.
@@ -56,6 +59,9 @@ inline void init(int w, int h, int insetPx = 0) {
     H = h;
     inset = insetPx;
     big = (w >= 400);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    metrics.measure(w, h, BoardTraits::diagonalInches100);
+#endif
 
     HEADER_H        = sy(30);
     LIST_Y          = sy(45);

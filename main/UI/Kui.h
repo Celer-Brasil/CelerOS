@@ -461,6 +461,8 @@ public:
 
     // Le o touch agora e entrega 0..1 eventos ao handler.
     void poll(const Handler& onEvent);
+    // Para o teclado acoplado: reaproveitar a amostra filtrada pelo sistema.
+    void pollSample(bool down, uint16_t x, uint16_t y, const Handler& onEvent);
 
     // Janela de quarentena: os pumps descartam eventos ate a janela vencer E o
     // vidro ler dedo solto. Para transicoes feitas pelo sistema (app JS

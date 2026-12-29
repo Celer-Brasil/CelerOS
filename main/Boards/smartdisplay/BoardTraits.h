@@ -3,6 +3,7 @@
 
 // Traços de compilacao da SmartDisplay 4" (480x480): fontes de tela grande.
 namespace BoardTraits {
+constexpr int diagonalInches100 = 400;
 constexpr bool largeUi = true;
 }
 

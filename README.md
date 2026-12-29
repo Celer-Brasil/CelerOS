@@ -119,6 +119,37 @@ Firmware 1.6: the **UI toolkit** (`UI.*`, API 22), **multi-file JS apps** with `
 
 Earlier in the 1.5 cycle: on-device AI (`AI.chat` with function calling, API 18–20), voice and the **wake word "Hi Celer"** running on-device (API 19–20), the JavaScript debugger over USB, watch deep sleep with a ULP-RISC-V sentinel, **Phone Link** over [Gadgetbridge](https://gadgetbridge.org) (`Phone.*`, API 15), **watchface plugins** (API 16), runtime APIs 12–17 (timers, per-app `Storage`, async HTTP, `playTone`/`playWav`, permissions), the sixth board (barebone devkit), the **CelerOS Flasher** and the **App SDK**.
 
+## Home screen and app drawer
+
+On the Guition S31 and 480 × 480 SmartDisplay, swipe up from the middle of the screen or tap **Todos os apps** (**Apps** on SmartDisplay) to open the drawer. Swipe sideways to change pages. Swipe down from the middle of the grid or tap **Início** to go home. Swipe down from the middle of the home screen to open notifications.
+
+* Tap **Buscar** or the search field at the top of the drawer. Search ignores case and Portuguese accents. A counter shows how many apps match. Tap the query to edit or the **x** to clear it.
+* Tap **+** in Favorites and choose an app from the drawer. You can still search and swipe through pages. Numbered badges mark existing favorites. Picking one moves it to the empty slot. Tap **Cancelar** to leave without making changes.
+* On the home screen, hold an icon for 600 ms and drag it to Favorites to preview the result. Drop it to move a shortcut, swap two favorites or replace one with a suggestion or recent app. Release outside the row to cancel.
+* Hold an app and release without dragging to see **Fixar** or **Tirar**. When all four slots are full, **Fixar** lets you choose which shortcut to replace. **Remover** asks for separate confirmation and deletes the app and its data.
+* **Recentes** shows cards for the last four drawer apps opened since boot, each with its launch time. Tap to reopen, swipe a card up or tap its **X** to dismiss it. **Limpar tudo** clears the history in RAM and keeps installed apps, data and favorites.
+* Tap the three dots or hold an empty area of the home screen for 600 ms to customize it. Choose **Favoritos** or **Grade** to set the default view at startup and after exiting apps.
+
+### Display size and readability
+
+In **Tela inicial**, choose **Compacto**, **Padrão** or **Grande**. Under **Texto dos apps na grade**, choose **Auto**, **Menor** or **Maior**. The preview shows how many columns and rows fit in the drawer. Changes are saved as you make them. Tap **Pronto** to finish.
+
+The system estimates pixel density from the nominal diagonal and resolution, using 160 dpi as the baseline for logical units. Available width, aspect ratio, icon size and font constrain the grid. By default, the 7" S31 shows 6 × 4 apps per page and the 4" SmartDisplay shows 4 × 3. Display sizing covers the launcher, notification shade and Kui dialogs. Apps retain the 240 × 320 virtual canvas and native pixel mode.
+
+The firmware feature is optional (`CONFIG_CELEROS_LAUNCHER_HOME`). Other boards keep their existing launcher.
+
+### Navigation gestures
+
+Swipe up from the **center of the bottom edge** and release to go home. To open **Recentes**, swipe up and hold for half a second before lifting your finger. Slide back to the edge before releasing to cancel. Inside an app, these gestures exit the app like the top bar X. Save your work before leaving. Each app can restore only the state it saved.
+
+The bottom corners still open notifications. In **Tela inicial**, under **Centro da borda inferior**, choose **Notificações** to restore that shortcut across the entire bottom edge or **Início e recentes** for center navigation. The setting survives a restart.
+
+### Notifications and quick settings
+
+On the S31 and SmartDisplay, pull down from the center of the top edge to see notifications and shortcuts for Wi-Fi, Do Not Disturb, the flashlight and settings. Tap a notification to read more or swipe the card sideways to dismiss it.
+
+Tap **Expandir** or pull the header down to adjust brightness and volume. Pull down from the top left to go straight to these controls. This shortcut keeps notifications unread until the list opens. Swipe up to collapse the controls. Tap **X** to close the panel.
+
 ## Screenshots
 
 | Launcher | App Store | Settings |

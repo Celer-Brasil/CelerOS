@@ -78,12 +78,7 @@ bool JSBindings::readAppTouch(duk_context *ctx, int *jx, int *jy) {
     // Coordenadas no espaco de projeto 240x320 (hit-zones dos apps batem);
     // fixo: vertical desconta a topbar; retratil: tela cheia 1:1
     *jx = (int)tx * 240 / tftInstance->width();
-    int offY = s_topbarFixed ? UI::topbarH() : 0;
-    *jy = ((int)ty - offY) * 320 / ((int)tftInstance->height() - offY);
-    // toque na faixa da topbar que o chrome NAO consumiu: y virtual negativo
-    // — o cast direto devolvia ~-3 a -40 ao app (o caminho multi clampa
-    // desde a API 43; o getTouch simples ficou de fora do mesmo corte)
-    if (*jy < 0) *jy = 0;
+    *jy = appTouchY(ty);
     return true;
 #else
     (void)tx; (void)ty; (void)touched;  // sem vidro: nao ha dedo nem chrome
@@ -127,19 +122,14 @@ size_t JSBindings::readAppTouches(duk_context *ctx, kui::TouchPoint *out, size_t
             n--;
         }
     }
-    int offY = s_topbarFixed ? UI::topbarH() : 0;
     for (size_t i = 0; i < n && i < max; i++) {
         if (s_nativeCanvas) {  // Canvas nativo (API 28): toque em pixels fisicos
             out[i].x = pts[i].x;
             out[i].y = pts[i].y;
         } else {
             out[i].x = (uint16_t)((int)pts[i].x * 240 / tftInstance->width());
-            // dedo secundario DENTRO da faixa da topbar (o primario e
-            // consumido pelo chrome, o secundario nao): y virtual negativo —
-            // o cast direto em uint16 dava a volta (app via y ~65400)
-            int vy = ((int)pts[i].y - offY) * 320 / ((int)tftInstance->height() - offY);
-            if (vy < 0) vy = 0;
-            out[i].y = (uint16_t)vy;
+            // Um secundario sobre as barras continua dentro do canvas.
+            out[i].y = (uint16_t)appTouchY(pts[i].y);
         }
         out[i].id = pts[i].id;
         out[i].size = pts[i].size;
@@ -422,6 +412,11 @@ duk_ret_t JSBindings::js_getInfo(duk_context *ctx) {
     // escala nao uniforme do 240x320
     putInt(ctx, "screenW", UI::W);
     putInt(ctx, "screenH", UI::H);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    // API 70: o vidro nao encolhe. A area fisica util do canvas, sim.
+    putInt(ctx, "navigationBarHeight", s_nav.bar);
+    putInt(ctx, "appHeight", appHeight());
+#endif
 
     // Chip & CPU (frequencia vem do Compat — SystemInfo nao expoe)
     putUint(ctx, "cpuFreqMHz", ESP.getCpuFreqMHz());

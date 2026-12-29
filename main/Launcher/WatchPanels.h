@@ -10,7 +10,8 @@
 //       1/3 central  -> Central de notificacoes;
 //       1/3 direito  -> fica com o app: e o gesto que revela a topbar
 //          retratil (jogos); tela nativa nao abre painel nele;
-//   - borda de baixo, arrastar para cima  -> Central de notificacoes;
+//   - borda de baixo, arrastar para cima -> notificacoes. Com Inicio e
+//     gestos ativos, o terco central abre Inicio (segurar: Recentes);
 //   - borda esquerda, arrastar p/ direita -> sai do app JS (telas nativas ja
 //     tinham o voltar).
 //
@@ -22,6 +23,9 @@
 
 #include "../UI/Kui.h"
 #include <stdint.h>
+#if CONFIG_CELEROS_LAUNCHER_HOME
+#include "Navigation.h"
+#endif
 
 namespace WatchPanels {
 
@@ -34,7 +38,7 @@ bool enabled();
 void request(Panel p, bool returnHome);
 void service();  // loop da UI
 
-// Borda tocada (coordenadas fisicas): 1 cima, 2 baixo, 3 esquerda, 0 nada.
+// Borda tocada (coordenadas fisicas): 1 cima, 2 baixo, 3 esquerda, 4 navegacao, 0 nada.
 int edgeAt(int x, int y);
 
 // Terco horizontal da borda de cima (coordenadas fisicas): 0 esquerda,

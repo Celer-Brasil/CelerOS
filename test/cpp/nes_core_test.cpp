@@ -417,7 +417,7 @@ static void testSwapOverlay()
     for (int i = 0; i < 28; ++i) canvas[i] = i + 1;
     celer::DirtyRect view{1, 1, 4, 2};
     bool expectRetained = false;
-    auto check = [&](int page, const celer::DirtyRect* boxes = nullptr, int n = 0) {
+    auto check = [&](int page, const celer::ClippedRect* boxes = nullptr, int n = 0) {
         auto* dst = pages[page];
         for (int y = view.t; y <= view.b; ++y)
             for (int x = view.l; x <= view.r; ++x) dst[y*8+x] = 123;
@@ -431,7 +431,7 @@ static void testSwapOverlay()
         return true;
     };
     CHECK(check(0) && check(1), "SWP1 preserva a cena e o padding dos dois buffers");
-    const celer::DirtyRect edits[] = {{0,1,5,1}, {1,3,1,3}};
+    const celer::ClippedRect edits[] = {{0,1,5,1}, {1,3,1,3}};
     canvas[7] = 42; canvas[12] = 71; canvas[22] = 99;
     expectRetained = true;
     CHECK(check(0, edits, 2) && check(1) && check(0), "SWP1 repete o HUD no buffer seguinte");

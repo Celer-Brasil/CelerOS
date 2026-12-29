@@ -8,6 +8,11 @@
 #include "../../main/Boards/guition-s31/Battery.h"
 #include "../../main/Compat/Millis.h"
 #include "../../main/Display/LcdStandby.h"
+#include "../../main/Launcher/HomeModel.h"
+#include <map>
+#include "../../main/Launcher/Navigation.h"
+#include "../../main/Runtime/AppNavigation.h"
+#include "../../main/Launcher/PanelLayout.h"
 #include "../../main/UI/VolumeBar.h"
 #include "../../main/UI/ScrollPhysics.h"
 #include <cmath>
@@ -936,8 +941,300 @@ static void testMemWatch() {
     CHECK(MemWatch::classify(15 * k, 1 * k, Level::Low) == Level::Low);
 }
 
-// Settings: registro tipado puro (defaults, faixas, parse). O backend NVS
-// fica no .cpp do firmware; aqui valida o que decide o valor.
+static std::vector<UI::DisplayMetrics> displayProfiles() {
+    using M = UI::DisplayMetrics;
+    std::vector<M> result;
+    for (bool wide : {false, true}) {
+        M m;
+        m.measure(wide ? 1024 : 480, wide ? 600 : 480, wide ? 700 : 400);
+        for (auto scale : {M::Compact, M::Normal, M::Large}) {
+            for (auto labels : {M::Auto, M::SmallText, M::LargeText}) {
+                m.configure(scale, labels);
+                result.push_back(m);
+            }
+        }
+    }
+    return result;
+}
+
+static void testDisplayMetrics() {
+    using M = UI::DisplayMetrics;
+    M m;
+    m.measure(0, 0, 0);
+    CHECK(m.ppi == 0 && m.dpi == 160 && m.dp(48) == 48);
+    m.measure(240, 320, 280);
+    CHECK(m.ppi == 143);
+    m.measure(480, 480, 400);
+    CHECK(m.ppi == 170 && m.columns == 4 && m.rows == 3 && !m.wide);
+    m.measure(1024, 600, 700);
+    CHECK(m.ppi == 170 && m.widthDp == 963 && m.wide && m.columns == 6 && m.rows == 4);
+    m.configure(M::Compact, M::Auto);
+    CHECK(m.columns == 7 && m.rows == 4 && m.target == 51);
+    m.configure(M::Large, M::Auto);
+    CHECK(m.columns == 5 && m.rows == 3 && m.target == 61);
+    m.configure(M::Normal, M::Auto);
+    m.measure(2048, 1200, 700);
+    CHECK(m.ppi == 339 && m.wide && m.columns == 6 && m.rows == 4);
+    m.measure(1024, 600, 400);
+    CHECK(m.ppi == 297 && !m.wide && m.columns < 6);
+    m.measure(600, 1024, 700);
+    CHECK(m.ppi == 170 && !m.wide && m.widthDp < m.heightDp);
+    struct R { int x,y,w,h; };
+    for (const auto& profile : displayProfiles()) {
+        UI::HomeLayout<R> home{profile};
+        UI::AppearanceLayout<R> prefs{profile};
+        CHECK(profile.target >= 51 && profile.gridTop + profile.gridHeight + profile.footer == profile.h);
+        CHECK(profile.gridHeight / profile.rows >= (profile.bigLabels ? 108 : 100));
+        CHECK(profile.w / profile.columns >= (profile.bigLabels ? 112 : 88));
+        CHECK(profile.bigLabels == (profile.labels == M::LargeText || (profile.labels == M::Auto &&
+              (profile.wide ? profile.scale != M::Compact : profile.scale == M::Large))));
+        auto check = [&](const std::vector<R>& rects) {
+            for (size_t i = 0; i < rects.size(); ++i) {
+                const auto a = rects[i];
+                CHECK(a.x >= 0 && a.y >= 0 && a.x+a.w <= profile.w && a.y+a.h <= profile.h);
+                CHECK(a.w >= profile.target && a.h >= profile.target);
+                for (size_t j = 0; j < i; ++j) {
+                    const auto b = rects[j];
+                    CHECK(a.x+a.w <= b.x || b.x+b.w <= a.x || a.y+a.h <= b.y || b.y+b.h <= a.y);
+                }
+            }
+        };
+        std::vector<R> boxes;
+        for (int i = 0; i < 12; ++i) boxes.push_back(home.slot(i));
+        CHECK(home.slot(0).h >= 100 && home.slot(0).y >= profile.header);
+        check(boxes);
+        check({home.search()});
+        boxes = {prefs.done()};
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < (i < 2 ? 3 : 2); ++j) boxes.push_back(prefs.choice(i,j));
+        check(boxes);
+    }
+}
+
+static void testControlCenter() {
+    struct Rect { int x, y, w, h; };
+    using Layout = panels::Layout<Rect>;
+    for (const auto& m : displayProfiles()) {
+        const Layout g{m};
+        for (bool expanded : {false, true}) {
+            std::vector<Rect> controls{g.close(), g.toggle()};
+            for (int i = 0; i < 4; ++i) controls.push_back(g.tile(i, expanded));
+            if (expanded) {
+                for (int i : {0, 1}) {
+                    const auto card = g.meter(i);
+                    controls.push_back(card);
+                    for (bool mute : {false, true}) {
+                        const auto r = g.track(i, mute);
+                        CHECK(r.w > 100 && r.h >= m.target);
+                        CHECK(r.x - g.sy(9) >= card.x && r.x + r.w + g.sy(9) <= card.x + card.w);
+                        CHECK(r.y >= card.y + 28 && r.y + r.h < card.y + card.h);
+                    }
+                }
+            } else {
+                controls.push_back(g.clear());
+                controls.push_back({0, g.listTop(), m.w, g.bottom() - g.listTop()});
+            }
+            for (size_t i = 0; i < controls.size(); ++i) {
+                const auto a = controls[i];
+                CHECK(a.x >= 0 && a.y >= 0 && a.x + a.w <= m.w && a.y + a.h <= m.h);
+                CHECK(a.w >= m.target && a.h >= m.target);
+                for (size_t j = 0; j < i; ++j) {
+                    const auto b = controls[j];
+                    CHECK(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+                }
+            }
+        }
+        const int view = g.bottom() - g.listTop();
+        const int top = 2 * g.rowHeight(false);
+        CHECK(panels::reveal(0, top, g.rowHeight(true), view) == std::max(0, top + g.rowHeight(true) - view));
+        CHECK(panels::reveal(top + 10, top, g.rowHeight(true), view) == top);
+        CHECK(panels::reveal(0, 0, g.rowHeight(true), view) == 0);
+    }
+    using panels::Action;
+    using panels::vertical;
+    CHECK(vertical(false, true, true, false, true) == Action::None);
+    CHECK(vertical(false, true, true, true, true) == Action::Expand);
+    CHECK(vertical(false, false, true, true, true) == Action::None);
+    CHECK(vertical(false, false, true, true, false) == Action::Close);
+    CHECK(vertical(false, false, false, false, true) == Action::Close);
+    CHECK(vertical(true, true, false, true, true) == Action::None);
+    CHECK(vertical(true, false, false, true, true) == Action::Collapse);
+}
+
+static void testAppNavigation() {
+    using Nav = AppNavigation;
+    for (const auto& m : displayProfiles()) {
+        Nav nav{};
+        Nav::Button action;
+        nav.reset(m.w, m.h, m.target, true);
+        CHECK(nav.visible(false) && !nav.visible(true));
+        CHECK(nav.bar >= m.target && nav.pitch >= nav.bar);
+        const int mid = m.w / 2, y = m.h - nav.bar/2;
+        CHECK(nav.hit(mid, nav.top()-1) == Nav::None);
+        CHECK(nav.hit(mid, nav.top()) == Nav::Home);
+        for (int i = Nav::Back; i <= Nav::Recent; ++i) {
+            const int x = nav.center(i);
+            CHECK(nav.poll(true, x, y, false, 10, action) && nav.hot == i && action == Nav::None);
+            CHECK(nav.poll(false, 0, 0, false, 55, action) && action == i);
+            CHECK(!nav.poll(false, 0, 0, false, 60, action) && action == Nav::None);
+        }
+        // Cruzar para outro botao, voltar e soltar nao executa nenhum.
+        CHECK(nav.poll(true, mid, y, false, 70, action));
+        CHECK(nav.poll(true, nav.center(Nav::Back), y, false, 80, action));
+        CHECK(nav.poll(true, mid, y, false, 90, action));
+        CHECK(nav.poll(false, 0, 0, false, 100, action) && action == Nav::None);
+        CHECK(!nav.poll(true, mid, nav.top()-1, false, 120, action));
+        CHECK(!nav.poll(true, mid, y, false, 125, action));
+        CHECK(!nav.poll(false, 0, 0, false, 130, action));
+        nav.reset(m.w, m.h, m.target, false);
+        CHECK(!nav.visible(false));
+        CHECK(nav.poll(true, mid, m.h-1, false, 200, action));
+        CHECK(nav.poll(true, mid, nav.top(), false, 220, action) && nav.visible(false));
+        CHECK(nav.poll(false, 0, 0, false, 230, action) && action == Nav::None);
+        CHECK(nav.poll(true, mid, y, false, 3200, action));
+        nav.expire(6300);
+        CHECK(nav.visible(false));
+        CHECK(nav.poll(false, 0, 0, false, UINT32_MAX-999, action) && action == Nav::Home);
+        nav.expire(1999);
+        CHECK(nav.visible(false));
+        nav.expire(2000);
+        CHECK(!nav.visible(false));
+        nav.backPending = true;
+        CHECK(nav.takeBack() && !nav.takeBack());
+        nav.reset(m.w, m.h, m.target, false);
+        CHECK(!nav.backPending && !nav.shown && !nav.backHandler);
+    }
+}
+
+static void testBottomNavigation() {
+    using launcher::Destination;
+    launcher::BottomGesture gesture;
+    CHECK(gesture.release(1200) == Destination::None);
+    gesture.move(3, -59, 60, 1500);
+    CHECK(gesture.release(1900) == Destination::None);
+    gesture.move(75, -60, 60, 2000);
+    CHECK(gesture.release(2400) == Destination::None);
+    gesture.move(3, -65, 60, 2500);
+    gesture.move(-5, -45, 60, 2750);
+    CHECK(gesture.release(3100) == Destination::None);
+    gesture.move(0, -60, 60, 3200);
+    CHECK(gesture.release(3519) == Destination::Home);
+    gesture.move(0, -60, 60, 4000);
+    gesture.move(1, -100, 60, 4250);
+    CHECK(gesture.release(4320) == Destination::Recent);
+    CHECK(gesture.release(4800) == Destination::None);
+    gesture.move(-20, -78, 60, UINT32_MAX - 199);
+    CHECK(gesture.release(120) == Destination::Recent);
+    struct Rect { int x, y, w, h; };
+    using Layout = launcher::RecentLayout<Rect>;
+    for (const auto& m : displayProfiles()) {
+        const Layout layout{m};
+        for (int count = 1; count <= 4; ++count) {
+            for (int i = 0; i < count; ++i) {
+                const Rect r = layout.card(i, count), x = layout.dismiss(r);
+                CHECK(r.x >= 0 && r.x + r.w <= m.w);
+                CHECK(r.y >= layout.clear().y + layout.clear().h && r.y + r.h < layout.home().y);
+                CHECK(x.w >= m.target && x.x >= r.x + r.w/2 + 32 && x.x + x.w <= r.x + r.w);
+                for (int j = 0; j < i; ++j) {
+                    const Rect prev = layout.card(j, count);
+                    CHECK(prev.x + prev.w <= r.x || prev.y + prev.h <= r.y);
+                }
+            }
+        }
+    }
+}
+
+static void testLauncherHome() {
+    launcher::HomeModel home;
+    std::vector<std::string> ids{"settings", "cad", "game", "/sd/tools.js", "clock", "wifi"};
+    std::vector<std::string> names{"Ajustes", "Cróqui CAD", "Ação", "Ferramentas", "Relógio", "Wi-Fi"};
+    auto refresh = [&](int n) {
+        home.refresh(n, [&](int i) { return ids[i]; }, [&](int i) { return names[i]; });
+    };
+    // Chaves antigas, ordem invalida e uma unica gravacao por troca.
+    std::map<std::string, std::string> prefs = {{"home_pin0","cad"}, {"home_pin1","game"},
+        {"home_pin2","/sd/tools.js"}};
+    auto read = [&](const char* k, const char* fallback) {
+        return prefs.count(k) ? prefs[k] : std::string(fallback);
+    };
+    int writes = 0;
+    auto write = [&](const char* k, const char* value) {
+        ++writes;
+        prefs[k] = value;
+        return true;
+    };
+    auto fail = [](const char*, const char*) { return false; };
+    for (const char* bad : {"", "013", "1123", "1234", "01230"}) {
+        prefs["home_order"] = bad;
+        home.loadPins(read);
+        CHECK(home.order == "0123" && home.pins[2] == "/sd/tools.js" && home.pins[3] == "-");
+    }
+    refresh(5);
+    CHECK(home.preview(0, 1, 1) == 2 && home.preview(1, 1, 1) == 1);
+    CHECK(home.preview(0, 1, -1) == 1 && home.preview(3, 1, 3) == 1 && home.preview(0, 1, 3) == -1);
+    CHECK(home.preview(0, 4, 0) == 4 && home.pinSlot(1) == 0 && home.pinSlot(4) == -1);
+    CHECK(!home.savePin(-1, "game", write) && !home.savePin(4, "game", write));
+    CHECK(!home.savePin(0, "game", fail) && !home.savePin(2, "clock", fail));
+    CHECK(home.savePin(0, "cad", write) && writes == 0 && home.order == "0123");
+    CHECK(home.savePin(1, "cad", write) && prefs["home_order"] == "1023" && writes == 1);
+    home.loadPins(read);
+    CHECK(home.pins[0] == "game" && home.pins[1] == "cad" && home.pins[2] == "/sd/tools.js");
+    CHECK(home.savePin(3, "game", write) && writes == 2 && home.pins[0] == "-");
+    CHECK(home.savePin(3, "clock", write) && writes == 3 && prefs["home_pin1"] == "clock");
+    CHECK(home.savePin(1, "-", write) && writes == 4 && prefs["home_pin0"] == "-");
+    home.loadPins(read);
+    refresh(5);
+    CHECK(home.pinSlot(4) == 3 && home.pinSlot(1) == -1 && home.pinSlot(2) == -1);
+    home.pins = {"cad", "wifi", "/sd/tools.js", "ausente"};
+    refresh(5);  // wifi no catalogo, fora da grade
+    CHECK(home.pinSlot(1) == 0 && home.pinSlot(3) == 2 && home.pinSlot(-1) == 1);
+    CHECK(home.recentCount == 0 && home.cells[0] == 0 && home.cells[1] == 2 && home.cells[2] == 4);
+    home.remember("cad");
+    home.remember("/sd/tools.js");
+    home.remember("cad");
+    home.query = "CROQUI";
+    refresh(5);
+    CHECK(home.recentCount == 2 && home.cells[0] == 1 && home.cells[1] == 3 && home.cells[2] == 0);
+    CHECK(home.matches == 1 && home.results[0] == 1);
+    std::swap(ids[0], ids[1]);
+    std::swap(names[0], names[1]);
+    refresh(3);
+    CHECK(home.recentCount == 1 && home.cells[0] == 0 && home.cells[1] == 1);
+    CHECK(home.cells[4] == 0 && home.cells[6] == -1);
+    CHECK(home.matches == 1 && home.results[0] == 0);
+    home.query = "acao";
+    refresh(5);
+    CHECK(home.matches == 1 && home.results[0] == 2);
+    home.query = "Wi-Fi";
+    refresh(5);
+    CHECK(home.matches == 0);
+    home.query = "A";
+    refresh(5);
+    CHECK(home.matches == 4 && home.results[3] == 3);
+    refresh(0);
+    CHECK(home.matches == 0 && home.recentCount == 0 && home.cells[0] == -1 && home.pinSlot(-1) == 0);
+    for (int i = 0; i < 5; ++i) home.remember(ids[i]);
+    refresh(5);
+    CHECK(home.cells[0] == 4 && home.cells[3] == 1);
+    home.recent = {};
+    home.remember("game", "09:50");
+    home.remember("clock", "09:52");
+    home.remember("game", "09:54");
+    home.remember("ausente", "09:55");
+    refresh(5);
+    CHECK(home.recentCount == 2 && home.recent[home.visible[0]].time == "09:54");
+    home.dismiss(2);
+    home.dismiss(-1);
+    home.dismiss(1);
+    refresh(5);
+    CHECK(home.recentCount == 1 && home.recent[0].key == "ausente" && home.recent[1].key == "game");
+    CHECK(home.pinSlot(0) == 0 && home.recent[2].key.empty());
+    CHECK(home.cells[0] == 2 && home.cells[1] == 1 && home.cells[2] == 4 && home.cells[3] == -1);
+    home.refresh(50, [](int i) { return std::to_string(i); }, [](int) { return "App"; });
+    CHECK(home.matches == 50 && home.results[49] == 49);
+    CHECK(launcher::fold("ÀÉÊÍÓÕÚÇ") == "aeeioouc");
+}
+
 static void testSettings() {
     using Settings::Type;
     const Settings::KeyDef* b = Settings::lookup("brightness");
@@ -1674,7 +1971,7 @@ static void testSfxVoice() {
 // quadro (Supernova, bancada 2026-10-18)
 static void testDirtyRectsScattered() {
     celer::DirtyRects<32> d;
-    celer::DirtyRect out[32];
+    celer::ClippedRect out[32];
     for (int i = 0; i < 30; i++) {
         const int x = (i * 97) % 470, y = (i * 61) % 470;
         d.add(x, y, x, y);
@@ -1747,6 +2044,16 @@ static void testDirtyRects() {
     celer::DirtyRects<8> d;
     celer::DirtyRect out[8];
     CHECK(d.take(out, 480, 480) == 0);
+
+    // A reducao para 16 bits so ocorre DEPOIS de recortar ao painel.
+    celer::ClippedRect clipped[8];
+    d.add(-70000, -70000, 0, 0);
+    d.add(65000, 64000, 90000, 80000);
+    d.add(70000, 200, 71000, 500);
+    CHECK(d.take(clipped, UINT16_MAX, UINT16_MAX) == 2);
+    CHECK(clipped[0].l == 0 && clipped[0].t == 0 && clipped[0].r == 0 && clipped[0].b == 0);
+    CHECK(clipped[1].l == 65000 && clipped[1].t == 64000 && clipped[1].r == 65534 && clipped[1].b == 65534);
+    CHECK(!d.any());
 
     // dois sprites em cantos opostos: 2 caixas, nao o vidro inteiro
     d.add(0, 0, 31, 31);
@@ -4957,6 +5264,11 @@ int main() {
     testMemWatch();
     testServiceHealth();
     testJsHealth();
+    testDisplayMetrics();
+    testControlCenter();
+    testAppNavigation();
+    testBottomNavigation();
+    testLauncherHome();
     testSettings();
     testMusicEngine();
     testMusicHandoff();

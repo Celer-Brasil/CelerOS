@@ -4,6 +4,7 @@
 // Constantes compile-time da placa (o compilador descarta os ramos mortos):
 // tela grande = fontes grandes no binario — sem vidro, sempre false.
 namespace BoardTraits {
+constexpr int diagonalInches100 = 0;
 constexpr bool largeUi = false;
 }
 

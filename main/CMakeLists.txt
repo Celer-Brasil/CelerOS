@@ -74,6 +74,9 @@ set(CELEROS_SRCS
     "Hardware/PowerPolicy.cpp"
     "Display/ScreenPower.cpp"
 )
+if(CONFIG_CELEROS_LAUNCHER_HOME)
+    list(APPEND CELEROS_SRCS "Launcher/Home.cpp")
+endif()
 if(CONFIG_CELEROS_JS_GPIO)
     list(APPEND CELEROS_SRCS "Runtime/JsGpio.cpp")
 endif()
@@ -438,7 +441,7 @@ endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CELEROS_VERSION="1.22.0"
-    CELEROS_API_LEVEL=69
+    CELEROS_API_LEVEL=70
 )
 
 # F3: app JS em task propria ("celerapp") — opt-in via Kconfig

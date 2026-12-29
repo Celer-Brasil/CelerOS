@@ -1060,7 +1060,7 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
                 // na proxima chamada evita alternar dois HUDs diferentes.
                 if (s_frameDirty || touched || m != s_swapOwner) overlay.reset();
                 s_swapOwner = m;
-                celer::DirtyRect dirty[FrameSprite::kMaxDirty];
+                celer::ClippedRect dirty[FrameSprite::kMaxDirty];
                 int n = s_frame->takeDirty(dirty);
                 retained = overlay.compose(back, stride,
                     static_cast<const uint16_t*>(s_frame->getBuffer()), s_frame->stride(),

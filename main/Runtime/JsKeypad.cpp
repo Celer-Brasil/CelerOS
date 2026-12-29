@@ -201,6 +201,7 @@ duk_ret_t JSBindings::js_keypadOpen(duk_context *ctx) {
         return 1;
     }
     s_kb->setPersistent(true);
+    s_kb->setBottomInset(appBottom());
     s_kb->setShowField(field);
     s_kb->setMask(mask);
     s_kb->setHint(hint);
@@ -246,13 +247,20 @@ duk_ret_t JSBindings::js_keypadPoll(duk_context *ctx) {
     // acendia sem sair (bug do Terminal)
     s_appTouchRead = true;  // este poll ja consultou o chrome do quadro
     bool touched = kui::readTouch(&tx, &ty);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    s_nav.backHandler = true;
+#endif
     if (pollAppChrome(touched, tx, ty)) {
         keypadCloseSession();
         throwAppExit(ctx);  // nao retorna
     }
 
     s_kbEvent = KB_EV_NONE;
-    s_kbPump.poll([](const kui::TouchEvent& ev) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    s_nav.backHandler = false;
+    if (s_nav.takeBack()) s_kbEvent = KB_EV_CANCEL;
+#endif
+    s_kbPump.pollSample(touched, tx, ty, [](const kui::TouchEvent& ev) {
         s_kb->onTouch(ev);
         if (ev.type != kui::TouchEvent::Drag) s_kb->markDirty();  // tecla "afunda"
     });
@@ -296,8 +304,8 @@ duk_ret_t JSBindings::js_keypadRect(duk_context *ctx) {
     // O espaco do app comeca abaixo da topbar do sistema.
     int topV = 320;
     if (s_kb && tftInstance) {
-        int offY = s_topbarFixed ? UI::topbarH() : 0;
-        int appH = tftInstance->height() - offY;
+        int offY = appTop();
+        int appH = appHeight();
         if (appH < 1) appH = 1;
         topV = (int)(((long)s_kb->keysTop() - offY) * 320 / appH);
         if (topV < 0) topV = 0;

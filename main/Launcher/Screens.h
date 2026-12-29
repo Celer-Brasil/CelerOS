@@ -7,6 +7,10 @@
 
 #include "../UI/Kui.h"
 #include "../UI/Keyboard.h"
+#if CONFIG_CELEROS_LAUNCHER_HOME
+#include "HomeModel.h"
+#include <memory>
+#endif
 #if CONFIG_CELEROS_A2DP
 #include "../UI/AudioControls.h"
 #endif
@@ -24,6 +28,41 @@ public:
     bool partialFrame(kui::Rect& out) override;
 
 private:
+    int drawerCount() const;
+    int drawerPages() const;
+    int drawerEntry(int slot) const;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    launcher::HomeModel m_home;
+    int m_pickSlot = -1;    // gaveta seleciona para esta vaga, sem iniciar o app
+    int m_place = -1;       // app na mao ou aguardando escolha de uma vaga
+    int m_drop = -1;        // destino da previa, sempre relativo aos favoritos
+    bool placeTouch(const kui::TouchEvent& ev);
+    void saveFavorite(int slot, int entry);
+    void chooseEntry(int entry);
+    bool m_overview = false;
+    void showRecents();
+    void drawRecents(kui::Canvas& c);
+    bool recentTouch(const kui::TouchEvent& ev);
+    kui::Rect m_pressRegion;
+    bool m_atHome = true, m_startHome = true, m_loaded = false;
+    std::unique_ptr<kui::KeyboardScreen> m_keyboard;
+    std::string m_confirmPath;
+    void refreshHome();
+    void showView(bool home, const std::string& query = "");
+    void drawHome(kui::Canvas& c);
+    void drawDrawerHeader(kui::Canvas& c);
+    void drawDrawerBar(kui::Canvas& c);
+    int homeSlotAt(int x, int y) const;
+    kui::Rect pressRegion(int x, int y) const;
+    void activateHome(int slot);
+    void homeDirection(int dx, int dy);
+    bool homeTouch(const kui::TouchEvent& ev);
+    void openSearch();
+    void homeOptions();
+    void shortcutActions(int entry);
+    void togglePin(int entry);
+    void rememberLaunch(int entry);
+#endif
     kui::Rect cellRect(int entryIndex) const;
     void drawStatusBar(kui::Canvas& c);
     // Suja so a faixa do cabecalho (relogio/rede/nao-lidas). Se ja havia

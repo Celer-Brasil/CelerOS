@@ -139,19 +139,27 @@ int LauncherUI::totalEntries() {
 }
 
 int LauncherUI::cols() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    return UI::metrics.columns;
+#else
     // Paisagem larga: celulas de pelo menos 160 px para legendas e toque.
     if (UI::W >= 800 && UI::W > UI::H) return UI::W / 160;
     // 4 colunas a partir de 300px (SmartDisplay 480 e CYD landscape 320,
     // celula de 80px com icone de 48); retrato estreito fica com 3
     return (UI::W >= 300) ? 4 : 3;
+#endif
 }
 
 int LauncherUI::rows() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    return UI::metrics.rows;
+#else
     int labelH = UI::big ? 26 : 14;
     int cellH = Icon::SIZE + labelH + (UI::big ? 18 : 10);
     int areaH = UI::H - UI::sy(56) - UI::sy(10) - UI::sy(28);
     int r = areaH / cellH;
     return (r < 1) ? 1 : r;
+#endif
 }
 
 int LauncherUI::cellsPerPage() {

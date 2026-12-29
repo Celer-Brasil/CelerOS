@@ -24,6 +24,13 @@ using namespace kui;
 // ============================================================ Launcher =====
 
 namespace {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+bool wideGrid() { return UI::metrics.wide; }
+int gridUnit(int v) { return UI::metrics.dp(v * 3 / 2); }
+int gridHeaderH() { return UI::metrics.header; }
+int gridTop() { return UI::metrics.gridTop; }
+int gridAreaH() { return UI::metrics.gridHeight; }
+#else
 // O passo horizontal dos apps estica com o vidro. Na grade larga, manter
 // raios, margens e glifos proporcionais a altura da barra.
 bool wideGrid() { return LauncherUI::gridCols() > 4; }
@@ -31,6 +38,7 @@ int gridUnit(int v) { return wideGrid() ? UI::sy(v) : UI::sx(v); }
 int gridHeaderH() { return UI::sy(56); }
 int gridTop() { return gridHeaderH() + UI::sy(10); }
 int gridAreaH() { return UI::H - gridTop() - UI::sy(28); }
+#endif
 int gridCellW() { return UI::W / LauncherUI::gridCols(); }
 int gridCellH() { return gridAreaH() / LauncherUI::gridRows(); }
 int gridLeft() { return (UI::W - LauncherUI::gridCols() * gridCellW()) / 2; }
@@ -75,6 +83,29 @@ void drawWifiGlyph(kui::Canvas& c, int cx, int by, bool on) {
 }
 }  // namespace
 
+// A pagina e o foco usam posicoes na gaveta. So converter em indice do
+// catalogo para ler metadados ou abrir um app (inclusive via gamepad).
+int LauncherScreen::drawerCount() const {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!m_home.query.empty()) return m_home.matches;
+#endif
+    return LauncherUI::gridTotalEntries();
+}
+
+int LauncherScreen::drawerPages() const {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!m_home.query.empty()) return 1 + std::max(0, m_home.matches - 1) / gridCellsPerPage();
+#endif
+    return LauncherUI::gridTotalPages();
+}
+
+int LauncherScreen::drawerEntry(int slot) const {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!m_home.query.empty()) return m_home.results[slot];
+#endif
+    return slot;
+}
+
 kui::Rect LauncherScreen::cellRect(int entryIndex) const {
     if (listMode()) {
         return {listMargin(), gridTop() + entryIndex * listRowH() - m_scroll,
@@ -99,6 +130,14 @@ int LauncherScreen::dragXOff() const {
 }
 
 bool LauncherScreen::partialFrame(kui::Rect& out) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    // O realce muda uma unica celula. Nunca reaproveitar um quadro de
+    // outra tela ou levar o realce para a faixa deslocada pelo arrasto.
+    if (m_pressRegion.w && !m_needClear && !m_headerOnly && !m_dragDx && !m_dragPushed) {
+        out = m_pressRegion;
+        return true;
+    }
+#endif
     // No OLED compacto, icones e fontes ultrapassam as celulas. A faixa
     // geometrica da grade nao contem todos os pixels que se moveram.
     if (!listMode() && (gridCellW() < Icon::SIZE || gridCellH() < Icon::SIZE)) return false;
@@ -123,7 +162,7 @@ bool LauncherScreen::partialFrame(kui::Rect& out) {
     // miolo muda) e sem arrasto nao ha o que reaproveitar do quadro anterior.
     if (listMode() || m_dragDx == 0 || m_dragPushed == 0) return false;
     if (m_needClear) return false;  // vidro pode ter conteudo de outra tela
-    if (dragPage() < 0 || dragPage() >= LauncherUI::gridTotalPages()) return false;
+    if (dragPage() < 0 || dragPage() >= drawerPages()) return false;
     // Trocou de lado no meio do gesto (raro): as duas faixas mudam — quadro
     // inteiro e mais barato que compor as duas.
     if ((m_dragDx < 0) != (m_dragPushed < 0)) return false;
@@ -162,7 +201,13 @@ void LauncherScreen::onEnter() {
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
     }
-    if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    refreshHome();
+    const auto to = launcher::takeDestination();
+    if (to == launcher::Destination::Recent) showRecents();
+    else if (to == launcher::Destination::Home) showView(true);
+#endif
+    if (page >= drawerPages()) page = drawerPages() - 1;
     if (page < 0) page = 0;
     clampScroll();  // lista pode ter encolhido: rolagem valida na entrada
     m_noWifiPref = FileSystem::exists("/local/nowifi.txt");
@@ -172,7 +217,7 @@ void LauncherScreen::onEnter() {
 }
 
 void LauncherScreen::clampScroll() {
-    int total = LauncherUI::gridTotalEntries() * listRowH();
+    int total = drawerCount() * listRowH();
     int maxS = total - (listBottom() - gridTop());
     if (maxS < 0) maxS = 0;
     if (m_scroll > maxS) m_scroll = maxS;
@@ -183,6 +228,15 @@ void LauncherScreen::drawStatusBar(kui::Canvas& c) {
     int hdr = gridHeaderH();
     c.fillGradient({0, 0, UI::W, hdr}, 0, THEME_CARD, THEME_BG);
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!m_atHome) {
+#if CONFIG_CELEROS_A2DP
+        m_audioRect = {};
+#endif
+        drawDrawerHeader(c);
+        return;
+    }
+#endif
     // relogio + data (esquerda; inset = cantos arredondados do vidro)
     int x = gridUnit(14) + UI::inset;
     std::string now = TimeManager::getFormattedTime();
@@ -265,9 +319,19 @@ void LauncherScreen::draw(kui::Canvas& c) {
     // entao o fundo nao precisa ser repintado e so a barra de cima e composta
     // (o recorte do canvas ja limita tudo a essa faixa).
     const bool headerPass = m_headerOnly && c.partial();
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const bool pressPass = m_pressRegion.w && !m_dragDx && c.partial() && !headerPass;
+    m_pressRegion = {};
+#endif
     m_headerOnly = false;
     if (clearBg && c.mode() == kui::Canvas::Direct) c.fill(THEME_BG);
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_overview) {
+        drawRecents(c);
+        return;
+    }
+#endif
     if (headerPass) {
         // So a faixa do cabecalho mudou: recompoe a barra e para. O recorte
         // do renderRegion mantem a grade intacta no buffer, e o gradiente da
@@ -288,7 +352,7 @@ void LauncherScreen::draw(kui::Canvas& c) {
         c.setClip(viewport);
         const lgfx::IFont* f = kui::type::body();
         const int first = std::max(0, (m_scroll + viewport.y - gridTop()) / listRowH());
-        const int total = LauncherUI::gridTotalEntries();
+        const int total = drawerCount();
         for (int entry = first; entry < total; entry++) {
             kui::Rect r = cellRect(entry);
             if (r.y >= listBottom()) break;
@@ -313,19 +377,31 @@ void LauncherScreen::draw(kui::Canvas& c) {
         return;
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_atHome) {
+        drawHome(c);
+        return;
+    }
+#endif
     // Em telas largas as paginas ficam lado a lado. A grade compacta
     // preserva a transicao de capa para limitar o trafego do display.
     const bool slide = wideGrid() && m_dragDx != 0;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const lgfx::IFont* labelFont = UI::metrics.bigLabels ? kui::type::body() : kui::type::caption();
+    const int labelGap = std::min(UI::metrics.dp(6), 9);
+#else
     const lgfx::IFont* labelFont = wideGrid() ? kui::type::body() : kui::type::caption();
     const int labelGap = UI::big ? 8 : 4;
+#endif
     kui::Rect cull{0, 0, UI::W, UI::H};  // passada parcial: so as celulas da faixa
     auto drawPage = [&](int pg, int xOff) {
-        if (pg < 0 || pg >= LauncherUI::gridTotalPages()) return;
+        if (pg < 0 || pg >= drawerPages()) return;
         const int per = gridCellsPerPage();
-        const int end = std::min(LauncherUI::gridTotalEntries(), (pg + 1) * per);
+        const int end = std::min(drawerCount(), (pg + 1) * per);
         const int labelH = c.fontHeight(labelFont);
-        for (int entry = pg * per; entry < end; entry++) {
-            kui::Rect cell = cellRect(entry);
+        for (int slot = pg * per; slot < end; slot++) {
+            kui::Rect cell = cellRect(slot);
+            const int entry = drawerEntry(slot);
             cell.x += xOff;
             if (cell.x + cell.w <= 0 || cell.x >= UI::W || !c.visible(cell)) continue;
             // fora da faixa que muda: nao recompõe (icone custa readRect+blend)
@@ -333,14 +409,17 @@ void LauncherScreen::draw(kui::Canvas& c) {
             int iconX = cell.x + (cell.w - Icon::SIZE) / 2;
             int iconY = cell.y + (cell.h - Icon::SIZE - labelGap - labelH) / 2;
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+            const int pad = std::min(gridUnit(6), std::max(0, iconY - cell.y));
+#else
+            const int pad = gridUnit(6);
+#endif
             if (xOff == 0 && kui::canvasBuffered() && kui::isPressed(cell)) {
-                int pad = gridUnit(6);
                 c.fillRoundRect({cell.x + pad, iconY - pad, cell.w - 2 * pad, Icon::SIZE + labelGap + labelH + 2 * pad},
                                 gridUnit(12), THEME_RAISED);
             }
             // foco do gamepad (API 61): contorno na celula em foco
-            if (xOff == 0 && entry == m_focus) {
-                int pad = gridUnit(6);
+            if (xOff == 0 && slot == m_focus) {
                 c.drawRoundRect({cell.x + pad, iconY - pad, cell.w - 2 * pad, Icon::SIZE + labelGap + labelH + 2 * pad},
                                 gridUnit(12), THEME_ACCENT);
             }
@@ -352,10 +431,28 @@ void LauncherScreen::draw(kui::Canvas& c) {
             } else {
                 c.drawAppTile(label.c_str(), iconX, iconY);
             }
+#if CONFIG_CELEROS_LAUNCHER_HOME
+            if (m_pickSlot >= 0) {
+                const int pin = m_home.pinSlot(entry);
+                if (pin >= 0) {
+                    const int radius = c.fontHeight(kui::type::caption()) / 2 + 3;
+                    const int cx = iconX + Icon::SIZE - 5, cy = iconY + radius;
+                    const char number[] = {char('1' + pin), 0};
+                    c.fillCircle(cx, cy, radius, THEME_ACCENT);
+                    c.text(number, cx, cy, kui::type::caption(), THEME_ON_ACCENT, MC_DATUM);
+                }
+            }
+#endif
             c.text(c.ellipsize(label, labelFont, cell.w - gridUnit(6)), cell.x + cell.w / 2,
                    iconY + Icon::SIZE + labelGap, labelFont, THEME_TEXT, TC_DATUM);
         }
     };
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (pressPass) {
+        drawPage(page, 0);
+        return;
+    }
+#endif
     auto drawGrid = [&]() {
         drawPage(page, slide ? m_dragDx : 0);
         if (m_dragDx == 0) return;
@@ -394,13 +491,25 @@ void LauncherScreen::draw(kui::Canvas& c) {
     c.clearClip();
     m_dragPushed = m_dragDx;
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    drawDrawerBar(c);
+#endif
     // indicador de pagina: pilula na atual
-    int tp = LauncherUI::gridTotalPages();
+    int tp = drawerPages();
     if (tp > 1) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        int dotsY = UI::H - UI::metrics.footer / 2;
+#else
         int dotsY = UI::H - UI::sy(14);
+#endif
         int d = gridUnit(3);
         int activeW = gridUnit(16);
         int gap = gridUnit(8);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        const int step = std::max(4, (UI::W / 3 - activeW) / (tp - 1));
+        d = std::min(d, step / 3);
+        gap = std::min(gap, step - 2 * d);
+#endif
         int total = (tp - 1) * (2 * d + gap) + activeW;
         int x = UI::cx() - total / 2;
         for (int i = 0; i < tp; i++) {
@@ -417,11 +526,17 @@ int LauncherScreen::entryAt(int x, int y) const {
         const int offset = y - gridTop() + m_scroll;
         if (offset < 0) return -1;
         const int entry = offset / listRowH();
-        return entry < LauncherUI::gridTotalEntries() && cellRect(entry).contains(x, y) ? entry : -1;
+        return entry < drawerCount() && cellRect(entry).contains(x, y) ? entry : -1;
     }
-    for (int entry = page * gridCellsPerPage();
-         entry < (page + 1) * gridCellsPerPage() && entry < LauncherUI::gridTotalEntries(); entry++) {
-        if (cellRect(entry).contains(x, y)) return entry;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_atHome) {
+        const int slot = homeSlotAt(x, y);
+        return slot >= 0 && slot < 8 ? m_home.cells[slot] : -1;
+    }
+#endif
+    for (int slot = page * gridCellsPerPage();
+         slot < (page + 1) * gridCellsPerPage() && slot < drawerCount(); slot++) {
+        if (cellRect(slot).contains(x, y)) return drawerEntry(slot);
     }
     return -1;
 }
@@ -448,14 +563,41 @@ void LauncherScreen::padNav() {
         return;
     }
     const uint32_t now = millis();
-    const int total = LauncherUI::gridTotalEntries();
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const auto pressed = p.buttons & ~m_prevPadButtons;
+    if ((m_overview || m_place >= 0) && (pressed & kPadB)) {
+        m_prevPadButtons = p.buttons;
+        showView(true);
+        return;
+    }
+    if (!m_atHome && (pressed & kPadB) && page == 0) {
+        m_prevPadButtons = p.buttons;
+        showView(m_home.query.empty());
+        return;
+    }
+    if (m_atHome && (pressed & kPadA)) {
+        m_prevPadButtons = p.buttons;
+        if (m_overview && !m_home.recentCount) showView(true);
+        else if (m_focus < 0) homeDirection(0, 0);
+        else activateHome(m_focus);
+        return;
+    }
+    const int total = m_overview ? m_home.recentCount : m_atHome ? 12 : drawerCount();
+#else
+    const int total = drawerCount();
+#endif
     if (total <= 0) return;
     if (m_focus >= total) m_focus = total - 1;  // rescan encolheu a grade
     // o dedo paginou por cima do pad (arrasto/elastico): o foco apontava
     // para uma entrada de OUTRA pagina e um A aqui abria app invisivel.
     // Foco morre; o proximo A/direcao re-arma na pagina visivel (o propio
     // navegar do pad troca page E m_focus juntos, nunca cai aqui).
-    if (!listMode() && m_focus >= 0 && m_focus / gridCellsPerPage() != page) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const bool paged = !m_atHome;
+#else
+    const bool paged = !listMode();
+#endif
+    if (paged && m_focus >= 0 && m_focus / gridCellsPerPage() != page) {
         m_focus = -1;
     }
 
@@ -469,7 +611,11 @@ void LauncherScreen::padNav() {
             markDirty();
             return;
         }
-        launchEntry(m_focus);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        chooseEntry(drawerEntry(m_focus));
+#else
+        launchEntry(drawerEntry(m_focus));
+#endif
         return;
     }
     if ((novo & kPadB) && !listMode() && page > 0) {
@@ -502,6 +648,12 @@ void LauncherScreen::padNav() {
     m_navDirX = (int8_t)dx;
     m_navDirY = (int8_t)dy;
     m_lastNavMs = now;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_atHome) {
+        homeDirection(dx, dy);
+        return;
+    }
+#endif
 
     if (m_focus < 0) {
         m_focus = page * gridCellsPerPage();
@@ -534,7 +686,7 @@ void LauncherScreen::padNav() {
     else if (col >= cols) { col = 0; npage++; }
     if (row < 0) { row = LauncherUI::gridRows() - 1; npage--; }
     else if (row >= LauncherUI::gridRows()) { row = 0; npage++; }
-    if (npage < 0 || npage >= LauncherUI::gridTotalPages()) return;  // borda: fica
+    if (npage < 0 || npage >= drawerPages()) return;  // borda: fica
     int nf = npage * per + row * cols + col;
     if (nf >= total) {
         if (dx != 0) return;  // linha incompleta da direita: nao serpenteia
@@ -589,6 +741,9 @@ void LauncherScreen::openAppActions(int entry) {
 void LauncherScreen::launchEntry(int entry) {
     const uint32_t missing = LauncherUI::appEntryMissingPerms(entry);
     if (missing == 0) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        rememberLaunch(entry);
+#endif
         Navigator::push(AppHostScreen::instance(entry));
         return;
     }
@@ -604,7 +759,11 @@ void LauncherScreen::launchEntry(int entry) {
     allow.label = "Permitir";
     const std::string grantPath = LauncherUI::appEntryPath(entry);
     const std::string grantPkg = LauncherUI::appEntryPkg(entry);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    allow.onTap = [this, grantPath, grantPkg, missing] {
+#else
     allow.onTap = [grantPath, grantPkg, missing] {
+#endif
         Navigator::closeDialog();
         // Re-resolve pelo caminho: o rescan (celerctl install) com o
         // consentimento aberto desloca os indices e o "Permitir" concedia as
@@ -621,6 +780,9 @@ void LauncherScreen::launchEntry(int entry) {
             Navigator::toast("Permissão não salva. Abra o app novamente.", THEME_WARN);
             return;
         }
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        rememberLaunch(idx);
+#endif
         Navigator::push(AppHostScreen::instance(idx));
     };
     m_dlg.buttons.push_back(allow);
@@ -642,7 +804,10 @@ void LauncherScreen::uninstall(int entry) {
     const std::string name = LauncherUI::appEntryName(entry);
     bool ok = LauncherUI::uninstallEntry(entry);
     LauncherUI::scanLocalApps();  // ja: a grade reflete na hora
-    if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    refreshHome();
+#endif
+    if (page >= drawerPages()) page = drawerPages() - 1;
     clampScroll();  // entrada sumida: rolagem/lista em modo lista volta pro fim
     Navigator::toast(ok ? name + " removido" : "Falha ao remover " + name, ok ? THEME_OK : THEME_ERR);
     m_needClear = true;  // a grade mudou: quadro inteiro (nao passada de cabecalho)
@@ -650,13 +815,23 @@ void LauncherScreen::uninstall(int entry) {
 }
 
 bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
-    const int tp = LauncherUI::gridTotalPages();
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_place >= 0) return placeTouch(ev);
+    if (m_overview) return recentTouch(ev);
+#endif
+    const int tp = drawerPages();
 
     if (ev.type == TouchEvent::Press) {
         m_listDragging = false;
         m_pressMs = millis();
         m_pressEntry = entryAt(ev.x, ev.y);
         m_longFired = false;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        if (kui::canvasBuffered() && !m_needClear && !m_headerOnly) {
+            m_pressRegion = pressRegion(ev.x, ev.y);
+            if (m_pressRegion.w > 0) return false;
+        }
+#endif
         // realce do pressionado so com buffer (offscreen); no modo direto
         // cada press/release limparia a tela inteira — e o Z do touch
         // resistivo oscila ao deslizar (re-deteccoes = piscadas)
@@ -706,6 +881,10 @@ bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
         return entry >= 0;
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (homeTouch(ev)) return true;
+    if (m_atHome && ev.type == TouchEvent::Drag) return false;
+#endif
     // arrasto horizontal: a pagina acompanha o dedo
     if (ev.type == TouchEvent::Drag) {
         if (kui::touchState().moved && ev.startY > gridHeaderH() && abs(ev.dx()) > abs(ev.dy())) {
@@ -763,13 +942,13 @@ bool LauncherScreen::onTouch(const kui::TouchEvent& ev) {
         return true;
     }
 
-    for (int entry = page * gridCellsPerPage();
-         entry < (page + 1) * gridCellsPerPage() && entry < LauncherUI::gridTotalEntries(); entry++) {
-        if (!cellRect(entry).contains(ev.x, ev.y)) continue;
-        launchEntry(entry);
-        return true;
-    }
-    return false;
+    const int entry = entryAt(ev.x, ev.y);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (entry >= 0) chooseEntry(entry);
+#else
+    if (entry >= 0) launchEntry(entry);
+#endif
+    return entry >= 0;
 }
 
 void LauncherScreen::onTick(uint32_t dtMs) {
@@ -779,13 +958,30 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     // waitEntry do "run" esperava um scan que nunca vinha
     if (LauncherUI::needsRescan) {
         LauncherUI::scanLocalApps();
-        if (page >= LauncherUI::gridTotalPages()) page = LauncherUI::gridTotalPages() - 1;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        refreshHome();
+        m_focus = -1;
+        if (touchState().down) m_longFired = true;
+#endif
+        if (page >= drawerPages()) page = drawerPages() - 1;
         if (page < 0) page = 0;
         clampScroll();  // apps a menos: rolagem antiga apontava alem do fim
         m_needClear = true;  // grade mudou: quadro inteiro
         markDirty();
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    // O callback do teclado ja voltou. Liberar so fora do proprio onResult.
+    m_keyboard.reset();
+    if (!m_confirmPath.empty()) {
+        const int index = LauncherUI::findEntry(m_confirmPath);
+        m_confirmPath.clear();
+        if (index >= 0 && index < LauncherUI::gridTotalEntries() && !LauncherUI::appEntryIsSystem(index)) {
+            openAppActions(index);
+            return;
+        }
+    }
+#endif
     // "run" do shell (celerctl shell "run <app>")
     std::string req;
     if (LauncherUI::takeLaunchRequest(req)) {
@@ -808,6 +1004,17 @@ void LauncherScreen::onTick(uint32_t dtMs) {
     // ou dialogo aberto suspendem (padNav cuida das bordas para nao vazar)
     padNav();
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_overview || m_place >= 0 || m_pickSlot >= 0) return;
+    const auto& finger = touchState();
+    if (m_atHome && finger.down && !finger.moved && !m_longFired && !Navigator::dialogOpen() &&
+        finger.startY >= gridHeaderH() && homeSlotAt(finger.startX, finger.startY) < 0 &&
+        millis() - m_pressMs >= 600) {
+        m_longFired = true;
+        homeOptions();
+        return;
+    }
+#endif
     // pressionar e segurar (600 ms, sem arrastar) num app: acoes do app
     const kui::TouchState& ts = kui::touchState();
     // A grade pode ter encolhido (rescan com o dedo na tela): o indice do
@@ -822,10 +1029,26 @@ void LauncherScreen::onTick(uint32_t dtMs) {
             // m_dlg e o MESMO objeto que o Navigator pode estar mostrando
             // (consentimento pendente): abre-las por cima trocava o dialogo
             // vivo (botoes/onTimeout do outro) por "Remover app?"
-            if (!kui::Navigator::dialogOpen()) openAppActions(m_pressEntry);
+            if (!kui::Navigator::dialogOpen()) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+                if (m_atHome) {
+                    // Soltar parado abre o menu. Arrastar mostra o destino
+                    // antes de gravar e nao dispara o gesto vertical da tela.
+                    m_place = m_pressEntry;
+                    m_focus = -1;
+                    m_needClear = true;
+                    markDirty();
+                } else shortcutActions(m_pressEntry);
+#else
+                openAppActions(m_pressEntry);
+#endif
+            }
         }
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!m_atHome) return;  // a busca substitui a barra de status
+#endif
     // relogio/rede mudam no maximo por segundo: sem formatar string a cada 5 ms
     m_pollAccumMs += dtMs;
     if (m_pollAccumMs < 250) return;
@@ -852,6 +1075,9 @@ void LauncherScreen::onTick(uint32_t dtMs) {
 // onResume/entrada, arrasto em curso, foco de gamepad), o quadro continua
 // inteiro — a flag so vale quando NADA mais mudou.
 void LauncherScreen::markHeaderDirty() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (m_pressRegion.w > 0) m_needClear = true;
+#endif
     if (m_needClear || m_dragDx != 0) {
         markDirty();
         return;

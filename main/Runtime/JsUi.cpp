@@ -321,7 +321,10 @@ duk_ret_t JSBindings::js_uiBegin(duk_context* ctx) {
         if (tftInstance) gfx()->setClipRect(s_savedClip[0], s_savedClip[1], s_savedClip[2], s_savedClip[3]);
     }
     int jx = 0, jy = 0;
-    bool touched = readAppTouch(ctx, &jx, &jy);  // present + topbar + exit
+    bool touched = readAppTouch(ctx, &jx, &jy);  // present + chrome
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    s_nav.backHandler = false;  // o header deste quadro renova o destino
+#endif
 #if CONFIG_CELEROS_UI_EXTRAS
     // clip aberto de um frame que quebrou: volta ao recorte do ultimo frame
     // bom ANTES de guardar o novo (o present acima pode ter mexido nele)
@@ -576,6 +579,15 @@ duk_ret_t JSBindings::js_uiHeader(duk_context* ctx) {
     const char* sub = optStr(ctx, 1, "sub", "");
     bool back = optBool(ctx, 1, "back", false);
     bool tapped = back && tapIn(0, 0, kHeaderH + 8, kHeaderH);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (back) {
+        s_nav.backHandler = true;
+        if (s_nav.takeBack()) {
+            tapped = true;
+            s_full = true;  // mesma invalidacao de tapIn
+        }
+    }
+#endif
     bool pressed = back && pressedIn(0, 0, kHeaderH + 8, kHeaderH);
     if (tftInstance) {
         Slot& s = slot(rectId("header", 0, 0, 240, kHeaderH));
@@ -1152,7 +1164,18 @@ static int runDialog(duk_context* ctx, const char* title, const char* body, cons
     int sx = 0, sy = 0, lastPressed = -2;
     while (true) {
         int jx = 0, jy = 0;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        s_nav.backHandler = true;
+#endif
         bool touched = JSBindings::readAppTouch(ctx, &jx, &jy);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        s_nav.backHandler = false;
+        if (s_nav.takeBack()) {
+            s_t = UiTouch();
+            s_full = true;
+            return 0;  // fechar alerta ou cancelar confirmacao
+        }
+#endif
         const int px = jsx(jx), py = jsy(jy);
         int hit = -1;
         if (touched) {

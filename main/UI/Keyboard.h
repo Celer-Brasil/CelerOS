@@ -51,6 +51,7 @@ public:
     // (tecla/backspace/espaco) disparam onChange para o app re-ecoar a linha.
     std::function<void(const std::string& text)> onEnter;
     std::function<void()> onChange;
+    void setBottomInset(int px) { m_bottomInset = px; }
     void setPersistent(bool p) { m_persistent = p; }
 
     // Teclado puro (System.keypadOpen({field:false})): sem cabecalho, campo
@@ -120,6 +121,7 @@ private:
     Mode m_mode = Lower;
     char m_hint = 0;               // 'n' = numerico (0 = sem hint)
     std::vector<Key> m_keys;
+    int m_bottomInset = 0;
     bool m_persistent = false;
     bool m_showField = true;
     bool m_showKeys = true;        // false = so campo (teclado fisico)

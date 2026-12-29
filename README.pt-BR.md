@@ -119,6 +119,37 @@ O firmware 1.6: o **toolkit UI** (`UI.*`, API 22), **apps JS multi-arquivo** com
 
 Antes disso, no ciclo da 1.5: IA no aparelho (`AI.chat` com function calling, API 18–20), voz e a **wake word "Hi Celer"** rodando no chip (API 19–20), o debugger JavaScript por USB, o deep sleep do watch com sentinela ULP-RISC-V, o **Phone Link** pelo [Gadgetbridge](https://gadgetbridge.org) (`Phone.*`, API 15), **plugins de watchface** (API 16), APIs de runtime 12–17 (timers, `Storage` por app, HTTP assíncrono, `playTone`/`playWav`, permissões), a sexta placa (devkit barebone), o **CelerOS Flasher** e o **SDK de apps**.
 
+## Tela inicial e gaveta de apps
+
+Na Guition S31 e na SmartDisplay 480 × 480, deslize para cima a partir do meio da tela ou toque em **Todos os apps** (**Apps** na SmartDisplay). Deslize para os lados para mudar de página. Para voltar, deslize para baixo no meio da grade ou toque em **Início**. Na tela inicial, deslize para baixo pelo meio para ver as notificações.
+
+* Toque em **Buscar** ou na barra no topo da gaveta. A busca ignora maiúsculas e acentos do português. O contador mostra quantos apps correspondem ao filtro. Toque no texto para editar ou no **x** para limpar.
+* Toque em **+** nos favoritos e escolha um app na gaveta. A busca e as páginas continuam disponíveis. Os números indicam a posição dos atalhos já fixados. Escolher um deles move o atalho para a vaga. **Cancelar** volta sem alterar nada.
+* Na tela inicial, segure um ícone por 600 ms e arraste até os favoritos. A prévia mostra o resultado. Solte para mover, trocar dois favoritos ou substituir um atalho por uma sugestão ou app recente. Solte fora da fileira para cancelar.
+* Segure um app e solte sem arrastar para ver **Fixar** ou **Tirar**. Com os quatro lugares ocupados, **Fixar** permite escolher qual atalho substituir. **Remover** exige uma confirmação separada e apaga o app e seus dados.
+* **Recentes** abre os cartões dos últimos quatro apps da grade usados desde a inicialização. Cada cartão mostra a hora de abertura. Toque para reabrir, deslize o cartão para cima ou toque no **X** para tirá-lo do histórico. **Limpar tudo** apaga o histórico em RAM e preserva apps, dados e favoritos.
+* Toque nos três pontos ou segure uma área vazia do início por 600 ms para personalizar a tela. Escolha **Favoritos** ou **Grade** para definir a tela de abertura e de saída dos apps.
+
+### Escala e legibilidade
+
+Em **Tela inicial**, escolha **Compacto**, **Padrão** ou **Grande**. Em **Texto dos apps na grade**, escolha **Auto**, **Menor** ou **Maior**. A prévia mostra as colunas e linhas disponíveis na gaveta. As escolhas são salvas ao tocar. Use **Pronto** para sair.
+
+A densidade estimada usa a diagonal nominal e a resolução. A escala lógica parte de 160 dpi por unidade de referência. Largura disponível, proporção, tamanho dos ícones e fonte limitam a grade. No padrão, cabem 6 × 4 apps na S31 de 7" e 4 × 3 na SmartDisplay de 4". A escala afeta o launcher, a central de notificações e os diálogos Kui. O espaço virtual de 240 × 320 dos apps e o modo de pixels nativos continuam disponíveis.
+
+O recurso é opcional no firmware (`CONFIG_CELEROS_LAUNCHER_HOME`). As outras placas mantêm o launcher anterior.
+
+### Gestos de navegação
+
+Deslize para cima a partir do **centro da borda inferior** e solte para ir ao início. Para abrir **Recentes**, suba e mantenha o dedo na tela por meio segundo antes de soltar. Volte à borda antes de soltar para cancelar. Em um app, esses gestos encerram a execução como o X da barra superior. Salve seu trabalho antes de sair. Ao reabrir, cada app restaura apenas o que ele próprio salvou.
+
+Os cantos inferiores continuam abrindo notificações. Em **Tela inicial**, na opção **Centro da borda inferior**, escolha **Notificações** para restaurar esse gesto em toda a borda ou **Início e recentes** para navegar pelo centro. A escolha é mantida após reiniciar.
+
+### Notificações e ajustes rápidos
+
+Na S31 e na SmartDisplay, puxe do centro da borda superior para ver as notificações e os atalhos de Wi-Fi, Não perturbe, Lanterna e Ajustes. Toque em uma notificação para ler mais ou deslize o cartão para o lado para dispensá-lo.
+
+Toque em **Expandir** ou puxe o cabeçalho para baixo para ajustar brilho e volume. Para abrir esses controles diretamente, puxe do canto superior esquerdo. Esse atalho mantém as notificações como não lidas até a lista aparecer. Deslize para cima para recolher os controles. Toque no **X** para fechar a central.
+
 ## Screenshots
 
 | Launcher | App Store | Settings |

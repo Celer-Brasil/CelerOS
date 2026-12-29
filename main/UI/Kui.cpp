@@ -682,19 +682,32 @@ void tabs(Canvas& c, const Rect& r, const char* const* labels, int n, int sel, i
 
 Rect dialogCard(const Rect& area, int nButtons) {
     (void)nButtons;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const auto& m = UI::metrics;
+    const int w = std::min(area.w - 2 * m.margin(), m.dp(560));
+    int h = std::max(222, std::min(m.dp(264), UI::H * 3 / 5));
+#else
     int w = area.w - UI::sx(40);
     // Um dialogo centralizado, com seus botoes dentro da mesma coluna.
     if (w > UI::sy(320)) w = UI::sy(320);
     int h = UI::sy(150);
+#endif
     if (h > area.h) h = area.h;
     return {area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
 }
 
 Rect dialogButton(const Rect& card, int i, int n) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const int gap = UI::metrics.gap();
+    const int bh = std::max(UI::metrics.target, UI::metrics.dp(56));
+    const int bw = (card.w - gap * (n+1)) / std::max(1, n);
+    return {card.x + gap + i * (bw + gap), card.y + card.h - bh - gap, bw, bh};
+#else
     int gap = UI::su(10);
     int bw = (card.w - gap * (n + 1)) / (n > 0 ? n : 1);
     int by = card.y + card.h - UI::sy(44);
     return {card.x + gap + i * (bw + gap), by, bw, UI::sy(34)};
+#endif
 }
 
 void dialog(Canvas& c, const Rect& card, const char* title, const char* body, const char* const* buttons,
@@ -712,13 +725,27 @@ void dialog(Canvas& c, const Rect& card, const char* title, const char* body, co
         const lgfx::IFont* bodyFont = type::body();
         if (c.textWidth(title, bodyFont) <= titleMaxW) titleFont = bodyFont;
     }
-    c.text(c.ellipsize(title, titleFont, titleMaxW), card.x + card.w / 2, card.y + UI::sy(24),
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    const int titleY = card.y + card.h / 6;
+#else
+    const int titleY = card.y + UI::sy(24);
+#endif
+    c.text(c.ellipsize(title, titleFont, titleMaxW), card.x + card.w / 2, titleY,
            titleFont, THEME_TEXT, MC_DATUM);
     if (body && *body) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        const int top = titleY + c.fontHeight(titleFont)/2 + UI::metrics.gap();
+        const int bottom = dialogButton(card, 0, n).y - UI::metrics.gap();
+        const int lh = c.fontHeight(type::body()) + 2;
+        const auto lines = c.wrapText(body, type::body(), card.w - 4 * UI::metrics.gap(),
+                                      std::max(1, (bottom - top) / lh));
+        const int y0 = (top + bottom - (int(lines.size()) - 1) * lh) / 2;
+#else
         // corpo em ate 2 linhas centradas em torno do meio do card
         auto lines = c.wrapText(body, type::body(), card.w - UI::su(20), 2);
         int lh = c.fontHeight(type::body()) + UI::sy(2);
         int y0 = card.y + UI::sy(62) - (int)(lines.size() - 1) * lh / 2;
+#endif
         for (size_t i = 0; i < lines.size(); i++) {
             c.text(lines[i], card.x + card.w / 2, y0 + (int)i * lh, type::body(), THEME_TEXT_DIM, MC_DATUM);
         }
@@ -1171,7 +1198,10 @@ bool readTouch(uint16_t* x, uint16_t* y) {
 void TouchPump::poll(const Handler& onEvent) {
     uint16_t x = 0, y = 0;
     bool down = readTouch(&x, &y);
+    pollSample(down, x, y, onEvent);
+}
 
+void TouchPump::pollSample(bool down, uint16_t x, uint16_t y, const Handler& onEvent) {
     // Quarentena: descarta tudo ate a janela vencer com o vidro limpo. Zerar
     // m_down evita um release fantasma do toque que motivou a quarentena.
     // (Comparacao RELATIVA: somar ao millis() estourava no wrap de 49 dias

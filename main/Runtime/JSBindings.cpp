@@ -278,6 +278,61 @@ FrameSprite* s_frame = nullptr;
 bool s_frameDirty = false;
 static bool s_frameSuppressed = false;  // AOD/off: vidro mostrou outra coisa
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+AppNavigation s_nav;
+static bool s_customTop;
+int s_canvasHeight;
+static void useCustomTop() {
+    if (s_customTop) return;
+    s_customTop = true;
+    if (s_topbarFixed) s_canvasHeight -= UI::topbarH();
+}
+static bool s_navPainted;
+static AppNavigation::Button s_navPaintedHot;
+static int s_navMinute;
+static uint32_t s_navClockAt;
+
+// O rodape fica fora do quadro do app: o push recorta a regiao visivel.
+// Assim esconder a barra restaura mesmo um app estatico, sem outro buffer.
+static void drawNavigation(lgfx::LGFXBase& g) {
+    GfxStateGuard guard(g);
+    const int top = s_nav.top(), h = s_nav.bar, cy = top + h/2, r = h/5;
+    g.fillRect(0, top, UI::W, h, THEME_BG);
+    g.drawFastHLine(0, top, UI::W, THEME_STROKE);
+    for (int i = AppNavigation::Back; i <= AppNavigation::Recent; ++i) {
+        const int x = s_nav.center(i);
+        const bool hot = s_nav.hot == i;
+        const uint32_t fg = hot ? THEME_ACCENT : THEME_TEXT;
+        const uint32_t bg = hot ? THEME_ACCENT_D : THEME_BG;
+        if (hot) g.fillRoundRect(x - h*2/3, cy - h/3, h*4/3, h*2/3, h/3, bg);
+        const int stroke = std::max(2, r/4);
+        if (i == AppNavigation::Back) {
+            g.fillTriangle(x-r, cy, x+r*2/3, cy-r, x+r*2/3, cy+r, fg);
+        } else if (i == AppNavigation::Home) {
+            g.fillCircle(x, cy, r, fg);
+            g.fillCircle(x, cy, r-stroke, bg);
+        } else {
+            g.fillRoundRect(x-r, cy-r, 2*r, 2*r, r/3, fg);
+            g.fillRoundRect(x-r+stroke, cy-r+stroke, 2*(r-stroke), 2*(r-stroke), r/4, bg);
+        }
+    }
+    const int gap = UI::metrics.margin(), room = s_nav.center(AppNavigation::Back) - s_nav.pitch/2 - gap;
+    if (room > 0) {
+        const auto clock = TimeManager::getFormattedTime();
+        const auto font = kui::type::caption();
+        if (g.textWidth(clock.c_str(), font) <= room) {
+            g.setTextDatum(ML_DATUM);
+            g.setTextColor(THEME_TEXT_DIM);
+            g.drawString(clock.c_str(), gap, cy, font);
+        }
+        if (kui::wideBattery()) {
+            kui::Canvas c(*s_jsTft, &g);
+            kui::drawBatteryGlyph(c, s_barBattery, s_barCharge, UI::W - gap, cy, room, UI::su);
+        }
+    }
+}
+#endif
+
 // Topbar no estilo da barra que o Terminal desenhava: card, linha de stroke,
 // titulo a esquerda e X a direita. hot (dedo sobre o X) clareia o traco e
 // acende a pastilha — feedback antes de soltar.
@@ -298,6 +353,9 @@ static void drawAppTopbarRaw(lgfx::LGFXBase& g, bool hot) {
     g.fillRect(0, 0, UI::W, h, THEME_CARD);
     g.drawFastHLine(0, h - 1, UI::W, THEME_STROKE);
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    (void)hot;  // so os controles pedidos pelo app ficam no topo
+#else
     // X: glifo menor e colado a direita (a zona de TOQUE continua 40 px —
     // alvo generoso, glifo discreto)
     if (hot) {
@@ -317,6 +375,7 @@ static void drawAppTopbarRaw(lgfx::LGFXBase& g, bool hot) {
     bar(gx - r, h / 2 - r, gx + r, h / 2 + r, t, -t);  // "\"
     bar(gx - r, h / 2 + r, gx + r, h / 2 - r, t, t);   // "/"
 
+#endif
     // chips custom (topbarButtons): da direita p/ a esquerda, antes do X
     for (int i = 0; i < (int)s_tbButtons.size(); i++) {
         const TbButton& b = s_tbButtons[i];
@@ -396,7 +455,7 @@ static int tbButtonAt(int jx) {
 // que nasce numa borda e cruza o limiar encerra o app pelo caminho do X —
 // borda de cima em tercos: esquerda pede os Ajustes rapidos, centro a central
 // de notificacoes, direito NAO abre painel (e o gesto que revela a topbar
-// retratil, tratado no bloco retratil abaixo), baixo a central, esquerda so
+// retratil, tratado no bloco retratil abaixo), baixo a central ou Inicio/Recentes, esquerda so
 // sai. Nao consome o toque (o X/topbar e os apps seguem vendo a borda); o
 // app so perde o gesto que virou sistema.
 // Estado no escopo do arquivo (nao local a funcao) porque o init de cada app
@@ -405,6 +464,9 @@ static int tbButtonAt(int jx) {
 static int s_edgeKind = 0;  // borda do gesto em curso (0 = nenhum)
 static int s_edgeX0 = 0, s_edgeY0 = 0;
 static bool s_edgePrev = false;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+static launcher::BottomGesture s_bottom;
+#endif
 static bool pollWatchEdges(bool touched, uint16_t x, uint16_t y) {
     const bool began = touched && !s_edgePrev;
     s_edgePrev = touched;
@@ -414,6 +476,22 @@ static bool pollWatchEdges(bool touched, uint16_t x, uint16_t y) {
         s_edgeY0 = y;
     }
     if (s_edgeKind == 0) return false;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    // Como no hook nativo, resolver ao soltar. Um toque simples na
+    // borda continua chegando ao app e a volta para baixo cancela.
+    if (s_edgeKind == 4) {
+        if (touched) {
+            s_bottom.move((int)x - s_edgeX0, (int)y - s_edgeY0, UI::sy(60), millis());
+            return false;
+        }
+        s_edgeKind = 0;
+        const auto to = s_bottom.release(millis());
+        if (to == launcher::Destination::None) return false;
+        launcher::navigate(to);
+        s_exitArmed = false;
+        return true;
+    }
+#endif
     if (!touched) {
         s_edgeKind = 0;
         return false;
@@ -450,11 +528,30 @@ bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
     s_volumeDown = touched;
 #endif
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    AppNavigation::Button action;
+    if (s_nav.poll(touched, x, y, s_nativeCanvas, millis(), action)) {
+        touched = false;
+        if (action == AppNavigation::None) return false;
+        if (action == AppNavigation::Back) {
+            // UI.header e os modais resolvem Voltar no proprio frame.
+            if (!s_nav.backHandler) return true;
+            s_nav.backPending = true;
+            return false;
+        }
+        launcher::navigate(action == AppNavigation::Home ? launcher::Destination::Home :
+                                                            launcher::Destination::Recent);
+        return true;
+    }
+#endif
     if (Board::profile().watchGestures && pollWatchEdges(touched, x, y)) {
         touched = false;
         return true;  // sai do app; o launcher empilha o painel pedido
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!s_customTop) return false;
+#endif
     if (!s_topbarFixed) {
         // ---- modo retratil: gesto de revelar + faixa transitoria ----
         retractTick();
@@ -529,6 +626,7 @@ bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
                 s_tbBtnArmed = 0;
                 s_tbHotBtn = -1;
             }
+#if !CONFIG_CELEROS_LAUNCHER_HOME
             if (!s_exitArmed) {
                 if (UI::hitTopbarExit(x, y)) {
                     s_exitArmed = true;
@@ -538,6 +636,7 @@ bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
             } else if (abs((int)x - s_armX) > slopX || abs((int)y - s_armY) > slopY) {
                 s_exitArmed = false;  // deslizou dentro da faixa: nao e tap no X
             }
+#endif
         }
         touched = false;
         return false;
@@ -574,7 +673,7 @@ int JSBindings::mapY(int v) {
     // Nativo: y JA e fisico; topbar fixa nao existe (setNativeCanvas recusa)
     if (s_nativeCanvas) return v;
     return (useSprite && tftSprite) ? appSh(v)
-                                    : (s_topbarFixed ? UI::topbarH() : 0) + appSh(v);
+                                    : appTop() + appSh(v);
 }
 
 
@@ -615,7 +714,12 @@ void JSBindings::applyDisplayClip() {
         h -= s_sysClipTop - y;
         y = s_sysClipTop;
     }
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (s_navPainted) h = std::min(h, s_nav.top() - y);
+    if (!s_appClipOn && s_sysClipTop == 0 && !s_navPainted) {
+#else
     if (!s_appClipOn && s_sysClipTop == 0) {
+#endif
         tftInstance->clearClipRect();
     } else {
         tftInstance->setClipRect(x, y, w, h < 0 ? 0 : h);
@@ -625,6 +729,9 @@ void JSBindings::applyDisplayClip() {
 /// Algum recorte de sistema/app ativo no display (o fast path do
 /// drawPixel nao pode pular o LGFX com clipe ligado).
 bool JSBindings::clipActive() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (s_navPainted) return true;
+#endif
     return s_appClipOn || s_sysClipTop > 0;
 }
 
@@ -656,12 +763,57 @@ bool JSBindings::screenDirectOk() {
     if (ScreenPower::suppressAppFrame()) return false;
     // a faixa e composta no quadro pelo present: escrever por baixo dela no
     // painel apagaria a faixa ate o proximo push
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (s_nav.visible(s_nativeCanvas) || s_navPainted) return false;
+#endif
     if (s_topbarFixed || s_barShown || s_barOnGlass) return false;
     return true;
 #else
     return false;
 #endif
 }
+
+#if CONFIG_CELEROS_UI
+// As 32 caixas ocupam 256 B. So reservar esta pilha depois que os
+// callbacks e servicos voltaram, e apenas se houve desenho.
+[[gnu::noinline]] static bool pushDirtyFrame(CelerDisplay* display, bool wantBar) {
+    celer::ClippedRect rs[FrameSprite::kMaxDirty];
+    const int nr = s_frame->takeDirty(rs);
+    if (!wantBar && s_barGhost) {
+        // o app repintou a area da faixa: os pixels dele cobrem o X e o
+        // fantasma encerra (tap no topo volta a ser do app/gesto)
+        for (int i = 0; i < nr && s_barGhost; i++) {
+            if (rs[i].t < UI::topbarH()) s_barGhost = false;
+        }
+    }
+    if (nr > 0) {
+        // Recorte no destino, caixa a caixa: o pushImage do LovyanGFX so
+        // transfere a area recortada (no watch, o framebuffer do painel
+        // so faz flush dela, ja alinhada). Varias caixas pequenas no
+        // lugar da uniao: 2 sprites em cantos opostos nao sujam mais o
+        // vidro inteiro (banda da PSRAM do painel RGB = sem tremor).
+        // NAO copiar direto sprite->framebuffer por memcpy aqui: uma
+        // copia de quadro inteiro satura a PSRAM, o LCD_CAM perde
+        // prazo e o painel "embaralha" linhas ate o vsync seguinte
+        // (bancada 2026-10-09); o pushSprite por pixel e mais LENTO
+        // justamente por nao afogar o barramento.
+        s_panelTouched = true;  // System.nativeScreen: redesenho total
+        int32_t cx, cy, cw, ch;
+        display->getClipRect(&cx, &cy, &cw, &ch);
+        for (int i = 0; i < nr; i++) {
+            int bottom = rs[i].b;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+            if (s_nav.visible(s_nativeCanvas)) bottom = std::min(bottom, s_nav.top() - 1);
+            if (bottom < rs[i].t) continue;
+#endif
+            display->setClipRect(rs[i].l, rs[i].t, rs[i].r - rs[i].l + 1, bottom - rs[i].t + 1);
+            s_frame->pushSprite(display, 0, 0);
+        }
+        display->setClipRect(cx, cy, cw, ch);
+    }
+    return nr > 0;
+}
+#endif
 
 void JSBindings::present() {
     // Profiling (celerctl top): duracao do present e quais chamadas levaram
@@ -717,15 +869,41 @@ void JSBindings::present() {
     ScreenCapture::service();  // captura pedida por outra task (navegador/celerctl)
     retractTick();
     bool wantBar = s_topbarFixed || s_barShown;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    wantBar = wantBar && s_customTop;
+    const uint32_t navNow = millis();
+    s_nav.expire(navNow);
+    const bool navVisible = s_nav.visible(s_nativeCanvas);
+    bool navDirty = !s_navPainted || s_navPaintedHot != s_nav.hot || s_frameDirty;
+    if (!navVisible && s_navPainted && s_frame) {
+        s_frame->markDirty(0, s_nav.top(), UI::W - 1, UI::H - 1);
+    }
+    if (navVisible && (!s_navPainted || navNow - s_navClockAt >= 1000)) {
+        s_navClockAt = navNow;
+        struct tm t;
+        TimeManager::copyLocal(t);
+        const int minute = 60 * t.tm_hour + t.tm_min;
+        if (s_navMinute != minute) navDirty = true;
+        s_navMinute = minute;
+    }
+    const bool showBattery = navVisible || wantBar;
+    const bool batteryFirst = !s_navPainted && !s_barOnGlass;
+#else
+    const bool showBattery = wantBar;
+    const bool batteryFirst = !s_barOnGlass;
+#endif
     // Na tela larga, atualizar mesmo em app estatico, sem sondar a cada quadro.
-    if (wantBar && kui::wideBattery() &&
-        (!s_barOnGlass || millis() - s_barBatteryAt >= 2000)) {
+    if (showBattery && kui::wideBattery() &&
+        (batteryFirst || millis() - s_barBatteryAt >= 2000)) {
         s_barBatteryAt = millis();
         int pct = BoardIO::batteryPct();
         int charge = BoardIO::chargeState();
         if (pct != s_barBattery || charge != s_barCharge) {
             s_barBattery = pct;
             s_barCharge = charge;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+            navDirty = true;
+#endif
             s_tbDirty = true;
         }
     }
@@ -734,6 +912,13 @@ void JSBindings::present() {
         s_barVolume = BoardIO::volumePct();
         s_tbDirty = true;
     }
+#endif
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (navVisible && navDirty) drawNavigation(*tftInstance);
+    const bool changed = s_navPainted != navVisible;
+    s_navPainted = navVisible;
+    s_navPaintedHot = s_nav.hot;
+    if (changed && !s_frame) applyDisplayClip();
 #endif
     if (s_frame != nullptr) {
         // A topbar vai DENTRO do quadro, antes do push: chega ao vidro atomica
@@ -751,36 +936,7 @@ void JSBindings::present() {
             drawAppTopbar(*s_frame, s_exitArmed);  // entra nas caixas sujas
             s_barGhost = false;                    // faixa composta: nao e fantasma
         }
-        celer::DirtyRect rs[FrameSprite::kMaxDirty];
-        const int nr = s_frame->takeDirty(rs);
-        if (!wantBar && s_barGhost) {
-            // o app repintou a area da faixa: os pixels dele cobrem o X e o
-            // fantasma encerra (tap no topo volta a ser do app/gesto)
-            for (int i = 0; i < nr && s_barGhost; i++) {
-                if (rs[i].t < UI::topbarH()) s_barGhost = false;
-            }
-        }
-        if (nr > 0) {
-            // Recorte no destino, caixa a caixa: o pushImage do LovyanGFX so
-            // transfere a area recortada (no watch, o framebuffer do painel
-            // so faz flush dela, ja alinhada). Varias caixas pequenas no
-            // lugar da uniao: 2 sprites em cantos opostos nao sujam mais o
-            // vidro inteiro (banda da PSRAM do painel RGB = sem tremor).
-            // NAO copiar direto sprite->framebuffer por memcpy aqui: uma
-            // copia de quadro inteiro satura a PSRAM, o LCD_CAM perde
-            // prazo e o painel "embaralha" linhas ate o vsync seguinte
-            // (bancada 2026-10-09); o pushSprite por pixel e mais LENTO
-            // justamente por nao afogar o barramento.
-            pushedFrame = true;  // profiling: quadro que chegou ao vidro
-            s_panelTouched = true;  // System.nativeScreen: redesenho total
-            int32_t cx, cy, cw, ch;
-            tftInstance->getClipRect(&cx, &cy, &cw, &ch);
-            for (int i = 0; i < nr; i++) {
-                tftInstance->setClipRect(rs[i].l, rs[i].t, rs[i].r - rs[i].l + 1, rs[i].b - rs[i].t + 1);
-                s_frame->pushSprite(tftInstance, 0, 0);
-            }
-            tftInstance->setClipRect(cx, cy, cw, ch);
-        }
+        if (s_frame->hasDirty()) pushedFrame = pushDirtyFrame(tftInstance, wantBar);
         s_frameDirty = false;
         s_tbDirty = false;
         s_barOnGlass = wantBar;
@@ -830,6 +986,9 @@ duk_ret_t JSBindings::js_topbarText(duk_context *ctx) {
     while (n && ((uint8_t)t[n] & 0xC0) == 0x80) --n;
     if (s_tbText.size() == n && memcmp(s_tbText.data(), t, n) == 0) return 0;
     s_tbText.assign(t, n);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (n) useCustomTop();
+#endif
     s_tbLabelWidth = -1;
     s_tbDirty = true;
     return 0;
@@ -868,6 +1027,9 @@ duk_ret_t JSBindings::js_topbarButtons(duk_context *ctx) {
         cursor = b.x - 6;
         s_tbButtons.push_back(b);
     }
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    if (!s_tbButtons.empty()) useCustomTop();
+#endif
     duk_push_int(ctx, (int)s_tbButtons.size());   // quantos couberam
     return 1;
 }
@@ -1321,6 +1483,17 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     // dedo que continua no vidro apos a saida vira um pouso novo.
     s_edgeKind = 0;
     s_edgePrev = false;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    s_bottom = {};
+    s_customTop = false;
+    s_navPainted = false;
+    s_navPaintedHot = AppNavigation::None;
+    {
+        const auto mode = CelerSettings::get("nav_bar");
+        s_nav.reset(UI::W, UI::H, UI::metrics.target, mode == "fixed" || (mode != "auto" && topbarFixed));
+        s_canvasHeight = UI::H - appBottom();
+    }
+#endif
 
     // Quadro automatico: alocado uma vez (PSRAM) e reaproveitado entre apps
     if (s_frame == nullptr && Board::profile().hasPsram) {

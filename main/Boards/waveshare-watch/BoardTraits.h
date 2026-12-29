@@ -5,6 +5,7 @@
 // grande (UI::big ativa em runtime com 410 px de largura; flash de 32MB nao
 // e restrição).
 namespace BoardTraits {
+constexpr int diagonalInches100 = 206;
 constexpr bool largeUi = true;
 }
 

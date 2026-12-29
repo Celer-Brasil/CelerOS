@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 69
+### Nível de API: 70
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -1370,9 +1370,36 @@ cores.
 
 ---
 
-## 14. Topbar do Sistema
+## 14. Navegação nos apps
 
-Todo app JS roda sob a **topbar do sistema** — uma faixa desenhada pelo core
+Na API 70, os aparelhos com Início e Recentes (Guition S31 e SmartDisplay)
+mostram **Voltar, Início e Recentes** no rodapé. Voltar cancela um diálogo ou
+o teclado acoplado e, nas telas com `UI.header(título, {back:true})`, tem o
+mesmo efeito da seta do cabeçalho. Sem um destino de retorno, sai do app.
+Início e Recentes encerram o app pelo caminho normal. Escolher um item em
+Recentes abre o app novamente. Salve o estado que precisa sobreviver à saída.
+
+Em **Ajustes > Tela > Barra de navegação**, a escolha vale na próxima abertura.
+
+- **Por aplicativo** segue `app.json`. Com `"topbar": true` a barra fica fixa.
+  Sem esse campo ou com o valor `false`, ela é automática.
+- **Fixa** reserva espaço abaixo do conteúdo. Desenho, toque, multitoque e
+  teclado acoplado compartilham a área útil. Continue usando 240×320, sem
+  descontar a barra manualmente.
+- **Automática** usa a tela inteira. Deslize para cima a partir do centro
+  da borda inferior para exibir os botões. A barra se oculta após três
+  segundos sem interação. O canvas nativo usa sempre esse modo.
+
+`System.getInfo().navigationBarHeight` informa a altura física da barra nos
+aparelhos compatíveis. `appHeight` informa a altura útil em pixels, inclusive
+na presença de controles personalizados. `screenH` continua sendo a altura
+do vidro. Para manter controles no topo, configure `System.topbarText` ou
+`System.topbarButtons` antes do primeiro desenho. A barra inferior continua
+sendo a navegação do sistema.
+
+### Barra superior nos perfis sem Recentes e em firmwares anteriores
+
+Nesses perfis, o app JS usa a **topbar do sistema** — uma faixa desenhada pelo core
 com o nome do app e o botão **X** de sair à direita. O modo vem do pacote,
 não do código:
 
@@ -1411,7 +1438,7 @@ Apps podem colocar texto próprio e **chips** tocáveis na faixa:
 Substitui o nome do app exibido na faixa (`""` restaura o nome). Redesenha sozinho.
 
 #### `System.topbarButtons(labels)` → Number
-Coloca até 3 chips tocáveis na faixa, da direita para a esquerda antes do X (`labels` = array de strings curtas, ex.: `["+", "Limpar"]`). Retorna quantos couberam. `[]` limpa.
+Coloca até 3 chips tocáveis na faixa, da direita para a esquerda (`labels` = array de strings curtas, ex.: `["+", "Limpar"]`). Retorna quantos couberam. `[]` limpa.
 
 #### `System.topbarPop()` → String|null
 Consome o toque de chip mais antigo desde a última chamada (FIFO). O chip destaca enquanto pressionado e dispara no release (mesmo contrato com debounce do X).

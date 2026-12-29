@@ -47,6 +47,7 @@ public:
 
     /// Cria o buffer (PSRAM, 16 bits) e liga o rastreio. nullptr = sem memoria.
     void* createFrame(int32_t w, int32_t h) {
+        if (w <= 0 || h <= 0 || w > UINT16_MAX || h > UINT16_MAX) return nullptr;
         _panel = &_panel_sprite;
         setPsram(true);
         setColorDepth(16);
@@ -87,9 +88,12 @@ public:
         return true;
     }
 
+    /// Ha algo para recortar? Permite pular a area temporaria do push.
+    bool hasDirty() const { return _dirty.rects.any(); }
+
     /// Caixas sujas desde a ultima chamada (e zera): ate kMaxDirty em out,
     /// ja recortadas ao quadro. 0 = nada mudou.
-    int takeDirty(celer::DirtyRect* out) { return _dirty.take(out); }
+    int takeDirty(celer::ClippedRect* out) { return _dirty.take(out); }
 
     /// Mistura so a intersecao com o clipe do LGFX (ja limitado ao quadro).
     /// O buffer guarda RGB565 com bytes trocados. O present consome uma
@@ -151,8 +155,8 @@ private:
             rects.add(x0, y0, x1, y1);
         }
         void markAll() { rects.markAll((int32_t)_panel_width, (int32_t)_panel_height); }
-        int take(celer::DirtyRect* out) {
-            return rects.take(out, (int32_t)_panel_width, (int32_t)_panel_height);
+        int take(celer::ClippedRect* out) {
+            return rects.take(out, (uint16_t)_panel_width, (uint16_t)_panel_height);
         }
         /// Largura ALOCADA de linha do buffer (pode ter padding alem do
         /// _panel_width); o buffer do sprite e indexado por ela.

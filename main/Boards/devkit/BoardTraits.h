@@ -5,6 +5,7 @@
 // Constantes constexpr: o codigo comum escolhe por elas com ramos que o
 // compilador descarta — as fontes da tela grande nem entram no binario.
 namespace BoardTraits {
+constexpr int diagonalInches100 = 0;
 constexpr bool largeUi = false;
 }
 

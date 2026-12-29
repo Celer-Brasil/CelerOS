@@ -3,6 +3,7 @@
 // Estado e helpers compartilhados entre os modulos do runtime JS
 // (JSBindings.cpp = nucleo: topbar/quadro/init; Js*.cpp = um dominio cada).
 #include "sdkconfig.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -20,6 +21,11 @@
 
 extern CelerDisplay* s_jsTft;
 extern bool s_topbarFixed;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+#include "AppNavigation.h"
+extern AppNavigation s_nav;
+extern int s_canvasHeight;
+#endif
 // Canvas nativo (API 28): o app abriu mao do canvas virtual 240x320 e desenha
 // em pixels FISICOS do vidro (480x480 na 4848). Todos os conversores abaixo
 // viram identidade; o touch e screenWidth/Height passam a fisicos. Exigido
@@ -184,13 +190,38 @@ inline const lgfx::IFont* jsFont(int f) {
     return CelerFont(UI::font(f));
 }
 inline int jsx(int v) { return s_nativeCanvas ? v : UI::sx(v); }
+inline int appTop() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    return UI::H - s_canvasHeight - (s_nav.fixed ? s_nav.bar : 0);
+#else
+    return s_topbarFixed ? UI::topbarH() : 0;
+#endif
+}
+inline int appBottom() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    return s_nav.fixed && !s_nativeCanvas ? s_nav.bar : 0;
+#else
+    return 0;
+#endif
+}
+// Evita recalcular a area reservada a cada primitiva grafica.
+inline int appHeight() {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    return s_nativeCanvas ? UI::H : s_canvasHeight;
+#else
+    return UI::H - appTop();
+#endif
+}
+inline int appTouchY(int y) {
+    return std::clamp((y - appTop()) * 320 / appHeight(), 0, 319);
+}
 inline int appSh(int v) {
     if (s_nativeCanvas) return v;
-    return s_topbarFixed ? (v * (UI::H - UI::topbarH()) / 320) : v * UI::H / 320;
+    return v * appHeight() / 320;
 }
 inline float appScaleY() {
     if (s_nativeCanvas) return 1.0f;
-    return (float)(s_topbarFixed ? (UI::H - UI::topbarH()) : UI::H) / 320.0f;
+    return (float)appHeight() / 320.0f;
 }
 // Raio "uniforme": MINIMO das duas escalas. O circulo desenhado no vidro tem
 // um unico raio fisico, mas o app raciocina num bbox virtual (cx±r, cy±r) —

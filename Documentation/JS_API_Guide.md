@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 69
+### API Level: 70
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance
@@ -962,7 +962,7 @@ use.
 - `order` — position among system apps.
 - `icon` — icon name in `/local/icons`. **Preferred:** ship `icon.png` (64x64 with alpha; decoded on load — CelerOS 1.2+) inside the app folder — it overrides the name and travels with the package when installed via SD/celerctl. Legacy `icon.bin` (v2 RGB565+A4) is still accepted.
 - `packageName` — identity used by the launcher dedup, installer and App Store.
-- `topbar: true` — fixed system topbar (see section 14). Without the field the app runs full screen with the retractable topbar.
+- `topbar: true` — request fixed system controls (section 14). Omitting the field requests full screen with automatic controls.
 - Install paths: `/local/apps/<Name>/` (LittleFS) or `/sd/apps/<Name>/` (SD card). Reinstall/update with `celerctl apps install <folder> [--sd]`.
 
 ---
@@ -1043,9 +1043,35 @@ was a no-op — apps had to use `System.color()`). `System.color()` and
 
 ---
 
-## 14. System Topbar
+## 14. App navigation
 
-Every JS app runs under the **system topbar** — a strip drawn by the core with
+On API 70 devices with Home and Recents (Guition S31 and SmartDisplay),
+the bottom bar provides **Back, Home and Recents**. Back dismisses a dialog
+or docked keypad. On screens with `UI.header(title, {back:true})`, Back
+triggers the same return value as the header arrow. With no back handler,
+it exits the app. Home and Recents exit the current app normally. Selecting
+a recent app launches it again. Persist any state you need across launches.
+
+Choose **Settings > Display > Navigation bar**. Changes apply on the next launch.
+
+- **Per app** follows `app.json`. Set `"topbar": true` for fixed navigation.
+  Omitting the field or setting it to `false` selects automatic mode.
+- **Fixed** reserves space below the content. Drawing, single and multi-touch
+  and the docked keypad share the usable area. Keep using 240×320 coordinates
+  without subtracting the bar height.
+- **Automatic** uses the full screen. Swipe up from the center of the bottom
+  edge to show the controls. They hide after three seconds of inactivity.
+  Native canvas mode always uses automatic navigation.
+
+On supported devices `System.getInfo().navigationBarHeight` is the physical
+bar height. `appHeight` is the usable height in pixels, accounting for custom
+controls. `screenH` remains the panel height. To keep custom actions at the
+top, set `System.topbarText` or `System.topbarButtons` before the first draw.
+The bottom navigation bar remains available.
+
+### Topbar on profiles without Recents and on earlier firmware
+
+On these profiles JS apps use the **system topbar** — a strip drawn by the core with
 the app's name and the **X** exit button on the right. The mode comes from the
 package, not from code:
 
@@ -1084,7 +1110,7 @@ Apps can put their own text and touchable **chips** in the strip:
 Replaces the app name shown in the strip (`""` restores the name). Redraws automatically.
 
 #### `System.topbarButtons(labels)` → Number
-Replaces the strip content with up to 3 touchable chips, laid out right-to-left before the X (`labels` = array of short strings, e.g. `["+", "Limpar"]`). Returns how many fit. `[]` clears them.
+Replaces the strip content with up to 3 touchable chips, laid out right-to-left (`labels` = array of short strings, e.g. `["+", "Limpar"]`). Returns how many fit. `[]` clears them.
 
 #### `System.topbarPop()` → String|null
 Pops the oldest chip tap since the last call (FIFO). The chip highlights while pressed and fires on release (same debounced contract as the X).

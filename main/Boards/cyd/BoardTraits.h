@@ -5,6 +5,7 @@
 // escolhe por elas com ramos que o compilador descarta — as fontes da tela
 // grande nem entram no binario (slot OTA de 0x190000 = 1.638.400 B).
 namespace BoardTraits {
+constexpr int diagonalInches100 = 280;
 constexpr bool largeUi = false;
 }
 

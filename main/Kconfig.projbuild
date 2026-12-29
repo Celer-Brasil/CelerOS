@@ -329,6 +329,15 @@ config CELEROS_JS_HEAP_PSRAM
       S31 a RAM interna e ate 6x mais lenta que a PSRAM com cache para o
       interpretador. Ligado, a RAM interna fica para WiFi, BLE e DMA.
 
+config CELEROS_LAUNCHER_HOME
+    bool "Inicio com favoritos, recentes e busca"
+    depends on CELEROS_UI && SPIRAM
+    default n
+    help
+      Para grades com tela de pelo menos 480x480. Preserva a grade
+      paginada como gaveta de apps. Desligado, o launcher classico
+      nao reserva memoria nem codigo para os atalhos.
+
 config CELEROS_UI_EXTRAS
     bool "Extras de UI para apps (UI.custom com callback JS + pilha de clip)"
     depends on CELEROS_UI

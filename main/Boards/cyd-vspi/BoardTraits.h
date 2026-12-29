@@ -5,6 +5,7 @@
 // CYD classica: 240x320, telhado de fonte pequeno). Constantes constexpr:
 // ramos mortos somem no link.
 namespace BoardTraits {
+constexpr int diagonalInches100 = 280;
 constexpr bool largeUi = false;
 }
 

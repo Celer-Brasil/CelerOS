@@ -332,7 +332,11 @@ SD — `celerctl apps store --sd celeros.meujogo` (o launcher varre
 `/local/apps` **e** `/sd/apps`; deixe o app em um só deles). O cartão
 precisa ser **FAT32**: exFAT não é legível pelo FatFs, e o shell do
 aparelho tem `sd format` (agenda o formato para o boot e **APAGA o
-cartão**). Pinos/limites de hardware em `boards/AGENTS.md`.
+cartão**). Faça um backup antes. Para testar o cartão montado sem formatá-lo,
+use `celerctl sd-check`. Ele grava, relê e remove dois arquivos temporários.
+O comando opcional de shell `sd format probe` **apaga o cartão** e testa
+uma amostra de setores antes de formatar. Confira o resultado com `sd`
+após o reinício. Consulte os limites no [guia da S31](../boards/guition-s31/README.md#microsd).
 
 Documentação completa: **[Guia da Game Engine](Game_Engine_Guide.pt-BR.md)**.
 

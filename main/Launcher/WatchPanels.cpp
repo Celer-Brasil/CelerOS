@@ -1,5 +1,6 @@
 #include "WatchPanels.h"
 #include "AlarmScreen.h"
+#include "PanelLayout.h"
 #include "LauncherUI.h"
 #include "../Boards/Board.h"
 #include "../Display/Backlight.h"
@@ -18,12 +19,32 @@
 #include "../Bluetooth/PhoneLink.h"
 #endif
 #include <Arduino.h>
+#if CONFIG_CELEROS_LAUNCHER_HOME
+#include <atomic>
+namespace launcher {
+static std::atomic<Destination> pending{Destination::None};
+static std::atomic_bool gestures{true};
+void navigate(Destination to) { pending.store(to); }
+Destination takeDestination() { return pending.exchange(Destination::None); }
+bool gesturesEnabled() { return gestures.load(); }
+void enableGestures(bool enabled) { gestures.store(enabled); }
+}  // namespace launcher
+#endif
 #include <stdio.h>
 #include <time.h>
 #include <string>
 #include <vector>
 
 namespace {
+
+#if CONFIG_CELEROS_LAUNCHER_HOME
+panels::Layout<kui::Rect> layout() { return {UI::metrics}; }
+
+bool tapped(const kui::TouchEvent& ev, kui::Rect r) {
+    return ev.isTap() && !kui::touchState().moved &&
+           r.contains(ev.startX, ev.startY) && r.contains(ev.x, ev.y);
+}
+#endif
 
 // Borda de inicio do gesto (px fisicos derivados do design 240x320)
 int edgeTop() { return UI::sy(18); }
@@ -42,7 +63,9 @@ void closePanel() {
 }
 
 // Moldura comum: margem lateral que respeita os cantos do vidro
+#if !CONFIG_CELEROS_LAUNCHER_HOME
 int sideMargin() { return UI::sx(10) + UI::inset / 2; }
+#endif
 
 // ---------------------------------------------------------------- Lanterna --
 class FlashlightScreen : public kui::Screen {
@@ -100,6 +123,186 @@ public:
         m_clockAccum = 0;
     }
 
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    // A central e a unica tela na pilha. A faixa compacta e os controles
+    // expandidos compartilham estes mesmos widgets e callbacks.
+    bool expanded = false;
+
+    void draw(kui::Canvas& c) override {
+        const auto g = layout();
+        if (c.visible({0, 0, UI::W, g.tileTop()})) drawHeader(c);
+        for (int i = 0; i < 4; ++i) {
+            const auto r = g.tile(i, expanded);
+            if (c.visible(r)) drawControl(c, r, tileAt(i));
+        }
+        if (!expanded) return;
+        for (int i = 0; i < 2; ++i) {
+            const auto r = g.meter(i);
+            if (c.visible(r)) drawMeter(c, i, r);
+        }
+        const int y = g.meter(1).y + g.meter(1).h;
+        if (c.visible({0, y, UI::W, UI::H - y}))
+            c.fillRoundRect({UI::cx() - g.sy(24), (UI::H + y)/2, g.sy(48), g.sy(3)}, g.sy(1), THEME_TEXT_DIM);
+    }
+
+    // Apenas um gesto iniciado na trilha pode mudar o valor. Um movimento
+    // vertical ainda pode recolher o painel antes de engatar o arrasto.
+    bool meterTouch(const kui::TouchEvent& ev, kui::Rect& changed) {
+        if (ev.type == kui::TouchEvent::Press) {
+            m_tracking = false;
+            m_cancelled = false;
+        }
+        if (!expanded) return false;
+        for (int i = 0; i < 2; ++i) {
+            auto& slider = i ? m_vol : m_bright;
+            if (!slider.rect.contains(ev.startX, ev.startY)) continue;
+            if (!m_tracking && abs(ev.dy()) > UI::sy(8) && abs(ev.dy()) > abs(ev.dx())) m_cancelled = true;
+            if (ev.type == kui::TouchEvent::Press) {
+                changed = layout().meter(i);
+                return true;
+            }
+            if (m_cancelled) return false;
+            if (!m_tracking && ev.type == kui::TouchEvent::Drag && abs(ev.dx()) < UI::sy(3)) return false;
+            if (!m_tracking && ev.type == kui::TouchEvent::Release && !ev.isTap()) return false;
+            m_tracking = true;
+            if (ev.type == kui::TouchEvent::Release) {
+                auto last = ev;
+                last.type = kui::TouchEvent::Drag;
+                slider.onTouch(last, slider.rect);
+            }
+            slider.onTouch(ev, slider.rect);
+            if (!i && slider.value < 5) slider.value = 5;
+            changed = layout().meter(i);
+            return true;
+        }
+        return false;
+    }
+
+    bool onTouch(const kui::TouchEvent& ev) override {
+#if CONFIG_CELEROS_A2DP
+        if (expanded && tapped(ev, m_mute)) {
+            m_vol.value = AudioControls::toggleMute(m_vol.value);
+            BoardIO::setVolumePct(m_vol.value);
+            return true;
+        }
+#endif
+        for (int i = 0; i < 4; ++i) {
+            if (!tapped(ev, layout().tile(i, expanded))) continue;
+            tap(tileAt(i));
+            return true;
+        }
+        return false;
+    }
+
+private:
+    bool m_tracking = false, m_cancelled = false;
+
+    void drawHeader(kui::Canvas& c) {
+        const auto g = layout();
+        const auto x = g.close(), button = g.toggle();
+        const int cy = x.y + x.h/2;
+        const std::string time = TimeManager::getFormattedTime();
+        const auto clockFont = g.wide() ? kui::type::title() : kui::type::body();
+        c.text(time, g.margin(), cy, clockFont, THEME_TEXT, ML_DATUM);
+        const int pct = BoardIO::batteryPct();
+        if (pct >= 0) {
+            char b[16];
+            const int charge = BoardIO::chargeState();
+            snprintf(b, sizeof(b), charge > 0 && (charge & 1) ? "+%d%%" : "%d%%", pct);
+            const int bx = g.margin() + c.textWidth(time.c_str(), clockFont) + g.sy(12);
+            if (bx + c.textWidth(b, kui::type::caption()) < button.x)
+                c.text(b, bx, cy, kui::type::caption(), pct <= 15 ? THEME_ERR : THEME_TEXT_DIM, ML_DATUM);
+        }
+        c.fillRoundRect(button, button.h/2, kui::isPressed(button) ? THEME_ACCENT_D : THEME_CARD);
+        c.text(expanded ? "Recolher" : "Expandir", button.x + button.w/2 - g.sy(9), cy,
+               g.wide() ? kui::type::body() : kui::type::caption(), THEME_ACCENT, MC_DATUM);
+        const int cx = button.x + button.w - g.sy(15);
+        const int d = g.sy(5), dir = expanded ? -1 : 1;
+        c.fillCircle(x.x + x.w/2, cy, x.h/2, kui::isPressed(x) ? THEME_ACCENT_D : THEME_CARD);
+        for (int i = -1; i <= 1; ++i) {
+            for (int sign : {-1, 1}) {
+                c.drawLine(cx + sign*d, cy - dir*d/2 + i, cx, cy + dir*d/2 + i, THEME_ACCENT);
+                c.drawLine(x.x + x.w/2 - d, cy + sign*d + i, x.x + x.w/2 + d, cy - sign*d + i, THEME_TEXT);
+            }
+        }
+    }
+
+    static void glyph(kui::Canvas& c, int id, int x, int y, int r, uint32_t color, uint32_t bg) {
+        const int t = r/5;
+        if (id == 0) {
+            for (int k : {2, 4, 6}) c.fillArc(x, y + 3*t, (k-1)*t, k*t, 225, 315, color);
+            c.fillCircle(x, y + 3*t, t, color);
+        } else if (id == 1) {
+            c.fillCircle(x, y, r, color);
+            c.fillRect({x - 3*t, y - t/2, 6*t, t}, bg);
+        } else if (id == 4) {
+            c.fillRoundRect({x - 3*t, y - 5*t, 6*t, 2*t}, t/2, color);
+            c.fillTriangle(x - 3*t, y - 2*t, x + 3*t, y - 2*t, x, y + 2*t, color);
+            c.fillRoundRect({x - 3*t/2, y - t, 3*t, 6*t}, t, color);
+            c.fillCircle(x, y + t, t/2, bg);
+        } else {
+            for (int k : {-1, 0, 1}) {
+                c.fillRect({x - 4*t, y + 3*k*t - t/2, 8*t, t}, color);
+                c.fillCircle(x + (k ? -2*t : 2*t), y + 3*k*t, 3*t/2, color);
+            }
+        }
+    }
+
+    void drawControl(kui::Canvas& c, kui::Rect r, int id) {
+        const auto g = layout();
+        const bool active = tileState(id) == 1;
+        const uint32_t bg = kui::isPressed(r) ? THEME_ACCENT_D : active ? THEME_ACCENT : THEME_CARD;
+        const uint32_t fg = bg == THEME_ACCENT ? THEME_ON_ACCENT : THEME_TEXT;
+        const char* name = id == 0 ? "Wi-Fi" : id == 1 ? "Não perturbe" : id == 4 ? "Lanterna" : "Ajustes";
+        const int cy = r.y + r.h/2;
+        const bool stack = !expanded && !g.wide();
+        c.fillRoundRect(r, expanded ? g.sy(16) : r.h/2, bg);
+        const int x = stack ? r.x + r.w/2 : r.x + g.sy(expanded ? 20 : 15);
+        glyph(c, id, x, stack ? r.y + g.sy(14) : cy, g.sy(expanded ? 12 : 9), fg, bg);
+        const int tx = stack ? x : x + g.sy(expanded ? 20 : 14);
+        const auto f = g.wide() ? kui::type::body() : kui::type::caption();
+        c.text(c.ellipsize(name, f, stack ? r.w - 6 : r.x + r.w - tx - g.sy(6)), tx,
+               stack ? r.y + g.sy(33) : cy - (expanded ? g.sy(9) : 0), f, fg, stack ? MC_DATUM : ML_DATUM);
+        if (!expanded) return;
+        const char* state = id == 0 ? (!active ? "Desligado" : WebManager::isWifiConnected() ? "Conectado" : "Conectando...")
+                            : id == 1 ? (active ? "Ativado" : "Desativado")
+                            : id == 4 ? "Iluminar tela" : "Abrir ajustes";
+        c.text(state, tx, cy + g.sy(10), kui::type::caption(), bg == THEME_CARD ? THEME_TEXT_DIM : fg, ML_DATUM);
+    }
+
+    void drawMeter(kui::Canvas& c, int i, kui::Rect r) {
+        const auto g = layout();
+        auto& slider = i ? m_vol : m_bright;
+        c.fillRoundRect(r, g.sy(15), THEME_RAISED);
+        const int y = (r.y + g.track(i, false).y)/2;
+        const int pad = g.sy(14);
+        const auto f = g.wide() ? kui::type::body() : kui::type::caption();
+        std::string label = i ? "Volume" : "Brilho";
+        bool mute = false;
+#if CONFIG_CELEROS_A2DP
+        if (i) {
+            mute = true;
+            label += " · ";
+            if (m_audio.route == BtAudio::Route::Headphones) label += "A2DP · ";
+            label += m_audio.label();
+        }
+#endif
+        c.text(c.ellipsize(label, f, r.w - 2*pad - g.sy(42)), r.x + pad, y, f, THEME_TEXT, ML_DATUM);
+        char b[12];
+        snprintf(b, sizeof(b), "%d%%", slider.value);
+        c.text(b, r.x + r.w - pad, y, f, THEME_ACCENT, MR_DATUM);
+        slider.rect = g.track(i, mute);
+#if CONFIG_CELEROS_A2DP
+        if (mute) {
+            m_mute = {r.x + g.sy(4), slider.rect.y, UI::metrics.target, slider.rect.h};
+            AudioControls::speaker(c, m_mute.x + m_mute.w/2, m_mute.y + m_mute.h/2, g.sy(9), slider.value);
+        }
+#endif
+        slider.draw(c);
+    }
+
+public:
+#else
     void draw(kui::Canvas& c) override {
         if (c.mode() == kui::Canvas::Direct) c.fill(THEME_BG);
         const int m = sideMargin();
@@ -169,6 +372,7 @@ public:
         return true;
     }
 
+#endif
     void onTick(uint32_t dtMs) override {
         m_clockAccum += dtMs;
         if (m_clockAccum < 1000) return;
@@ -222,6 +426,7 @@ private:
     bool m_lastWifi = false;
     int m_lastBatt = -999;
 
+#if !CONFIG_CELEROS_LAUNCHER_HOME
     kui::Rect tileRect(int i) const {
         const int m = sideMargin();
         const int gap = UI::sx(8);
@@ -232,6 +437,7 @@ private:
         return {m + col * (w + gap), top + row * (h + UI::sy(6)), w, h};
     }
 
+#endif
     // estado de cada tile: -1 = acao (sem on/off)
     int tileState(int i) const {
         switch (i) {
@@ -246,6 +452,7 @@ private:
         }
     }
 
+#if !CONFIG_CELEROS_LAUNCHER_HOME
     void drawTile(kui::Canvas& c, int slot) {
         // Geometria = slot na grade. Identidade = tileAt: sem a maquina de
         // tela, os slots 2 e 3 SAO lanterna e ajustes (o toque ja usava
@@ -279,6 +486,7 @@ private:
                kui::type::body(), fg, MC_DATUM);
     }
 
+#endif
     void tap(int i) {
         switch (i) {
             case 0:
@@ -318,7 +526,133 @@ QuickSettingsScreen s_quick;
 // -------------------------------------------------- Central de notificacoes --
 class NotificationCenterScreen : public kui::Screen {
 public:
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    void show(bool expanded) {
+        s_quick.expanded = expanded;
+        m_full = true;
+        if (!expanded && (!m_loaded || Notifications::unread())) loadRows();
+        markDirty();
+    }
+
     void onEnter() override {
+        s_quick.onEnter();
+        s_quick.consumeDirty();
+        m_full = true;
+        if (!s_quick.expanded && (!m_loaded || Notifications::unread())) loadRows();
+    }
+
+    void onExit() override {
+        m_rows.clear();
+        m_loaded = false;
+    }
+
+    void onResume() override { m_full = true; }
+
+    void onTick(uint32_t dt) override {
+        s_quick.onTick(dt);
+        m_check += dt;
+        if (m_check >= 1000 && !kui::touchState().down) {
+            m_check = 0;
+            if (!s_quick.expanded && Notifications::unread()) {
+                loadRows();
+                m_full = true;
+                markDirty();
+            }
+        }
+        if (s_quick.consumeDirty()) {
+            m_full = true;
+            markDirty();
+        }
+    }
+
+    bool partialFrame(kui::Rect& r) override {
+        if (m_full || !m_region.w || !kui::canvasBuffered()) return false;
+        r = m_region;
+        return true;
+    }
+
+    void draw(kui::Canvas& c) override {
+        if (c.mode() == kui::Canvas::Direct) c.fill(THEME_BG);
+        m_full = false;
+        m_region = {};
+        s_quick.draw(c);
+        if (s_quick.expanded) return;
+        const auto g = layout();
+        const auto clr = g.clear();
+        const int cy = clr.y + clr.h/2;
+        const int m = g.margin();
+        if (c.visible({0, clr.y, UI::W, clr.h})) {
+            char title[40];
+            snprintf(title, sizeof(title), "Notificações (%d)", (int)m_rows.size());
+            c.text(title, m + g.sy(3), cy, kui::type::body(), THEME_TEXT, ML_DATUM);
+            if (!m_rows.empty()) {
+                c.fillRoundRect(clr, clr.h/2, kui::isPressed(clr) ? THEME_ACCENT_D : THEME_CARD);
+                c.text("Limpar tudo", clr.x + clr.w/2, cy, kui::type::caption(), THEME_TEXT, MC_DATUM);
+            }
+        }
+        if (m_rows.empty()) {
+            c.text("Sem notificações", UI::cx(), (headerH() + listBottom())/2,
+                   kui::type::body(), THEME_TEXT_DIM, MC_DATUM);
+            return;
+        }
+        if (c.partial()) c.fillRect(listRect(), THEME_BG);
+        drawList(c, m);
+    }
+
+    bool onTouch(const kui::TouchEvent& ev) override {
+        const auto g = layout();
+        if (ev.type == kui::TouchEvent::Press) m_atTop = m_scroll == 0;
+        if (s_quick.meterTouch(ev, m_region)) return true;
+        const bool list = !s_quick.expanded && listRect().contains(ev.startX, ev.startY);
+        if (ev.type == kui::TouchEvent::Drag) {
+            if (!list || abs(ev.dy()) <= abs(ev.dx()) || !kui::touchState().moved) return false;
+            const int old = m_scroll;
+            m_scroll -= ev.y - ev.prevY;
+            clampScroll();
+            if (m_scroll == old) return false;
+            m_region = listRect();
+            return true;
+        }
+        if (ev.type != kui::TouchEvent::Release) return true;
+        const auto sw = ev.swipe();
+        if (tapped(ev, g.close()) || (sw == kui::TouchEvent::SwipeRight && ev.startX < edgeLeft())) {
+            closePanel();
+            return true;
+        }
+        if (sw == kui::TouchEvent::SwipeUp || sw == kui::TouchEvent::SwipeDown) {
+            const auto act = panels::vertical(s_quick.expanded, sw == kui::TouchEvent::SwipeDown,
+                                              list, m_atTop, totalH() > listRect().h);
+            if (act == panels::Action::Close) closePanel();
+            else if (act != panels::Action::None) show(act == panels::Action::Expand);
+            return true;
+        }
+        if (tapped(ev, g.toggle())) {
+            show(!s_quick.expanded);
+            return true;
+        }
+        if (s_quick.onTouch(ev) || s_quick.expanded) return true;
+        if (!m_rows.empty() && tapped(ev, g.clear())) {
+            Notifications::clear();
+            loadRows();
+            return true;
+        }
+        if (!list || (ev.isTap() && kui::touchState().moved)) return true;
+        return touchRow(ev);
+    }
+
+private:
+    bool m_loaded = false, m_atTop = true, m_full = true;
+    uint32_t m_check = 0;
+    kui::Rect m_region{};
+    int headerH() const { return layout().listTop(); }
+    int listBottom() const { return layout().bottom(); }
+    kui::Rect listRect() const { return {0, headerH(), UI::W, listBottom() - headerH()}; }
+
+    void loadRows() {
+        m_loaded = true;
+#else
+    void onEnter() override {
+#endif
         m_rows.clear();
         m_rows.reserve(20);
         for (const Notifications::Note& n : Notifications::list()) {
@@ -334,6 +668,21 @@ public:
         m_expanded = -1;
     }
 
+    void drawList(kui::Canvas& c, int m) {
+        const int top = headerH();
+        c.setClip({0, top, UI::W, listBottom() - top});
+        int y = top - m_scroll;
+        for (int i = 0; i < (int)m_rows.size() && y < listBottom(); i++) {
+            const int h = rowH(i);
+            const kui::Rect row{m, y, UI::W - 2 * m, h - UI::sy(6)};
+            if (y + h > top && c.visible(row)) drawRow(c, i, row);
+            y += h;
+        }
+        c.clearClip();
+        drawScrollbar(c);
+    }
+
+#if !CONFIG_CELEROS_LAUNCHER_HOME
     void draw(kui::Canvas& c) override {
         if (c.mode() == kui::Canvas::Direct) c.fill(THEME_BG);
         const int m = sideMargin();
@@ -354,16 +703,7 @@ public:
                    kui::type::caption(), THEME_STROKE, MC_DATUM);
             return;
         }
-        c.setClip({0, top, UI::W, listBottom() - top});
-        int y = top - m_scroll;
-        for (int i = 0; i < (int)m_rows.size() && y < listBottom(); i++) {
-            const int h = rowH(i);
-            const kui::Rect row{m, y, UI::W - 2 * m, h - UI::sy(6)};
-            if (y + h > top && c.visible(row)) drawRow(c, i, row);
-            y += h;
-        }
-        c.clearClip();
-        drawScrollbar(c);
+        drawList(c, m);
         kui::Rect clr = clearRect();
         c.fillRoundRect(clr, clr.h / 2, kui::isPressed(clr) ? THEME_RAISED : THEME_CARD);
         c.text("Limpar tudo", clr.x + clr.w / 2, clr.y + clr.h / 2, kui::type::body(), THEME_TEXT,
@@ -398,6 +738,12 @@ public:
             closePanel();
             return true;
         }
+        return touchRow(ev);
+    }
+#endif
+
+    bool touchRow(const kui::TouchEvent& ev) {
+        const auto sw = ev.swipe();
         int idx = rowAt(ev.startY);
         if (idx < 0) return true;
         if (sw == kui::TouchEvent::SwipeLeft || sw == kui::TouchEvent::SwipeRight) {
@@ -421,6 +767,11 @@ public:
             clampScroll();
         } else if (ev.isTap()) {
             m_expanded = (m_expanded == idx) ? -1 : idx;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+            if (m_expanded >= 0) {
+                m_scroll = panels::reveal(m_scroll, idx * layout().rowHeight(false), rowH(idx), listRect().h);
+            }
+#endif
             clampScroll();
         }
         return true;
@@ -444,6 +795,7 @@ private:
     int m_scroll = 0;
     int m_expanded = -1;
 
+#if !CONFIG_CELEROS_LAUNCHER_HOME
     int headerH() const { return UI::sy(40) + UI::inset / 3; }
     int listBottom() const { return UI::H - UI::sy(54) - UI::inset / 3; }
     kui::Rect clearRect() const {
@@ -454,7 +806,14 @@ private:
         const int h = UI::sy(32);
         return {UI::W - sideMargin() - UI::sx(44), (headerH() - h) / 2, UI::sx(44), h};
     }
-    int rowH(int i) const { return i == m_expanded ? UI::sy(120) : UI::sy(56); }
+#endif
+    int rowH(int i) const {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        return layout().rowHeight(i == m_expanded);
+#else
+        return i == m_expanded ? UI::sy(120) : UI::sy(56);
+#endif
+    }
 
     int totalH() const {
         int total = 0;
@@ -514,12 +873,28 @@ private:
 
     void drawRow(kui::Canvas& c, int i, kui::Rect r) {
         Row& row = m_rows[i];
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        const int pad = layout().sy(12);
+        c.fillRoundRect(r, pad, i == m_expanded ? THEME_RAISED : THEME_CARD);
+        if (!row.n.read) c.fillCircle(r.x + pad/2, r.y + UI::sy(14), UI::sy(2), THEME_ACCENT);
+#else
         c.fillRoundRect(r, UI::sx(10), THEME_CARD);
         const int pad = UI::sx(10);
+#endif
         const lgfx::IFont* fb = kui::type::body();
         const lgfx::IFont* fc = kui::type::caption();
         const int ww = c.textWidth(row.whenBuf, fc);
-        int ty = r.y + UI::sy(14);
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        const int ty = r.y + layout().sy(14);
+        const int bodyY = ty + layout().sy(18);
+        const int collapsedY = bodyY + UI::sy(2);
+        const int step = (r.y + r.h - bodyY - 12) / 4;
+#else
+        const int ty = r.y + UI::sy(14);
+        const int bodyY = r.y + UI::sy(34);
+        const int collapsedY = r.y + UI::sy(36);
+        const int step = UI::sy(16);
+#endif
         if (!row.titleReady) {
             row.titleShown = c.ellipsize(row.n.title, fb, r.w - 3 * pad - ww);
             row.titleReady = true;
@@ -531,13 +906,13 @@ private:
                 row.lineShown = c.ellipsize(row.line, fc, r.w - 2 * pad);
                 row.lineReady = true;
             }
-            c.text(row.lineShown, r.x + pad, r.y + UI::sy(36), fc, THEME_TEXT_DIM, ML_DATUM);
+            c.text(row.lineShown, r.x + pad, collapsedY, fc, THEME_TEXT_DIM, ML_DATUM);
             return;
         }
-        int ly = r.y + UI::sy(34);
+        int ly = bodyY;
         for (const std::string& line : c.wrapText(row.line, fc, r.w - 2 * pad, 5)) {
             c.text(line, r.x + pad, ly, fc, THEME_TEXT_DIM, ML_DATUM);
-            ly += UI::sy(16);
+            ly += step;
         }
     }
 };
@@ -545,9 +920,33 @@ NotificationCenterScreen s_notif;
 
 // Sobe o painel estatico (ver o comentario dos Ajustes rapidos): topo no-op,
 // coberto traz a frente, ausente empilha — nunca duplica a instancia.
-void pushPanel(kui::Screen* s) { kui::Navigator::bringToFront(s); }
+void pushPanel(WatchPanels::Panel panel, bool home) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    kui::Screen* target = &s_notif;
+    s_notif.show(panel == WatchPanels::Panel::Quick);
+#else
+    kui::Screen* target = panel == WatchPanels::Panel::Quick ? (kui::Screen*)&s_quick : (kui::Screen*)&s_notif;
+#endif
+    if (kui::Navigator::top() == target) return;
+    s_returnHome = home;
+    kui::Navigator::bringToFront(target);
+}
 
 bool edgeGestureHook(const kui::TouchEvent& ev) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+    static launcher::BottomGesture gesture;
+    if (ev.type == kui::TouchEvent::Press) gesture = {};
+    if (WatchPanels::edgeAt(ev.startX, ev.startY) == 4) {
+        if (ev.type == kui::TouchEvent::Drag) gesture.move(ev.dx(), ev.dy(), UI::sy(60), ev.holdMs);
+        if (ev.type != kui::TouchEvent::Release) return false;
+        const auto to = gesture.release(ev.holdMs);
+        if (to == launcher::Destination::None) return false;
+        s_returnHome = false;
+        launcher::navigate(to);
+        kui::Navigator::home();
+        return true;
+    }
+#endif
     if (ev.type != kui::TouchEvent::Release) return false;
     const kui::TouchEvent::Swipe sw = ev.swipe();
     kui::Screen* top = kui::Navigator::top();
@@ -556,13 +955,11 @@ bool edgeGestureHook(const kui::TouchEvent& ev) {
     if (edge == 1 && sw == kui::TouchEvent::SwipeDown) {
         const int third = WatchPanels::topThirdAt(ev.startX);
         if (third == 2) return false;  // terco direito: so o app (topbar retratil)
-        s_returnHome = false;
-        pushPanel(third == 0 ? (kui::Screen*)&s_quick : (kui::Screen*)&s_notif);
+        pushPanel(third == 0 ? WatchPanels::Panel::Quick : WatchPanels::Panel::Notifications, false);
         return true;
     }
     if (edge == 2 && sw == kui::TouchEvent::SwipeUp) {
-        s_returnHome = false;
-        pushPanel(&s_notif);
+        pushPanel(WatchPanels::Panel::Notifications, false);
         return true;
     }
     return false;
@@ -581,7 +978,12 @@ void init() {
 
 int edgeAt(int x, int y) {
     if (y < edgeTop()) return 1;
-    if (y >= UI::H - edgeTop()) return 2;
+    if (y >= UI::H - edgeTop()) {
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        if (topThirdAt(x) == 1 && launcher::gesturesEnabled()) return 4;
+#endif
+        return 2;
+    }
     if (x < edgeLeft()) return 3;
     return 0;
 }
@@ -611,10 +1013,7 @@ void service() {
     bool home = s_reqHome;
     s_req = Panel::None;
     portEXIT_CRITICAL(&s_reqMux);
-    kui::Screen* target = p == Panel::Quick ? (kui::Screen*)&s_quick : (kui::Screen*)&s_notif;
-    if (kui::Navigator::top() == target) return;
-    s_returnHome = home;
-    pushPanel(target);
+    pushPanel(p, home);
 }
 
 }  // namespace WatchPanels

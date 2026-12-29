@@ -96,7 +96,10 @@ public:
     /** @brief Contagem de livres do SD em curso (segura o volume FAT; quem
      *  nao pode esperar ate CONFIG_FATFS_TIMEOUT_MS deve adiar o acesso). */
     static bool sdScanBusy();
-    static bool formatSD();
+    /** Agenda uma unica formatacao no boot. A amostra antes do mkfs e destrutiva. */
+    static bool formatSD(bool probe = false, uint32_t limitSectors = 0);
+    /** Resultado do pedido consumido neste boot ou string vazia. */
+    static const char* sdFormatResult();
 
     // Modo pen drive (MSC, watch): desmonta SO o VFS do /sd, mantendo o card
     // inicializado para o USB host virar o dono dos setores. unmountSD() NAO

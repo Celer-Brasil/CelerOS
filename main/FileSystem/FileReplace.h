@@ -5,12 +5,14 @@
  * @brief Escrita ao lado do destino e troca no VFS, testaveis no host.
  */
 
+#include "../Utils/Crc32.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
+#include <new>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -53,6 +55,26 @@ inline FILE* openTemp(const char* dest, Path& tmp) {
         return f;
     }
     return nullptr;
+}
+
+/** O FAT pode aceitar todos os bytes e devolver outro conteudo. Reabrir
+ *  o temporario fechado antes de tocar na versao anterior. */
+inline bool matches(const char* path, uint64_t length, uint32_t expected) {
+    constexpr size_t block = 4096;
+    const size_t cap = length < block ? size_t(length) : block;
+    std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[cap ? cap : 1]);
+    if (!buf) return false;
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    uint32_t crc = 0;
+    while (length) {
+        const size_t n = length < cap ? size_t(length) : cap;
+        if (fread(buf.get(), 1, n, f) != n) break;
+        crc = checksum::crc32(buf.get(), n, crc);
+        length -= n;
+    }
+    const bool ok = !length && crc == expected && fgetc(f) == EOF && !ferror(f);
+    return fclose(f) == 0 && ok;
 }
 
 /** Apenas no FAT e apenas para EEXIST: guarda o destino antes de trocar.

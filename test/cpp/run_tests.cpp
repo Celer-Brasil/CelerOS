@@ -43,6 +43,7 @@
 #include "../../main/Utils/JsonMap.h"
 #include "../../main/Utils/ModuleRefs.h"
 #include "../../main/FileSystem/FileReplace.h"
+#include "../../main/FileSystem/SdFormat.h"
 #include "../../main/Bluetooth/LinkState.h"
 #include "../../main/Bluetooth/LinkWrite.h"
 #include "../../main/Bluetooth/CelerLink.h"
@@ -3956,6 +3957,90 @@ static void testModuleRefs() {
     fs::remove_all(root);
 }
 
+static void testSdFormat() {
+    using namespace celer::sd_format;
+    constexpr uint32_t sectors = 30 * 1024 * 1024;
+    Request request;
+    CHECK(!request.matches(0, 0));
+    request = {Mode::Initialize, 27, sectors};
+    CHECK(!request.matches(27, sectors));
+    request.mode = Mode::Erase;
+    CHECK(request.matches(27, sectors));
+    CHECK(!request.matches(28, sectors));
+    CHECK(!request.matches(27, sectors / 2));
+    request.mode = Mode::ProbeAndErase;
+    CHECK(request.matches(27, sectors));
+    // Apenas os setores da amostra existem neste cartao simulado.
+    uint32_t buffer[128];
+    std::map<uint32_t, std::array<uint32_t,128>> disk;
+    uint32_t capacity = sectors;
+    auto store = [&](uint32_t n, const uint32_t* data) {
+        CHECK(n >= 16384 && n < sectors);
+        memcpy(disk[n % capacity].data(), data, sizeof(buffer));
+        return true;
+    };
+    auto load = [&](uint32_t n, uint32_t* data) {
+        memcpy(data, disk.at(n % capacity).data(), sizeof(buffer));
+        return true;
+    };
+    CHECK(probe(100, 42, buffer, store, load).checked == 0 && disk.empty());
+    auto ok = probe(sectors, 42, buffer, store, load);
+    CHECK(ok.checked == disk.size() && ok.checked > 20 && !ok.errors && !ok.aliases);
+    CHECK(disk.count(sectors - 1) == 1);
+    capacity = 2 * 1024 * 1024;
+    disk.clear();
+    auto wrapped = probe(sectors, 98, buffer, store, load);
+    CHECK(wrapped.errors && wrapped.aliases == wrapped.errors && wrapped.firstBad == 16384);
+    capacity = sectors;
+    auto corrupt = [&](uint32_t n, uint32_t* data) {
+        load(n, data);
+        if (n == sectors - 1) data[36] ^= 1;
+        return true;
+    };
+    auto bad = probe(sectors, 123, buffer, store, corrupt);
+    CHECK(bad.errors == 1 && bad.firstBad == sectors - 1 && bad.aliases == 0);
+    auto fail = [](uint32_t, uint32_t*) { return false; };
+    CHECK(probe(sectors, 1, buffer, fail, load).errors == 1);
+    CHECK(probe(sectors, 1, buffer, store, fail).errors == 1);
+
+    CHECK(parseLimit("256MB") == 500000 && parseLimit("64MB") == 125000);
+    for (const auto* arg : {"", "0", "-1MB", "255mb", "63MB", "257MB", "256MBx", "999999999MB"})
+        CHECK(!parseLimit(arg));
+    request = {Mode::Limited, 27, sectors, maxSectors};
+    CHECK(request.matches(27, sectors) && !request.matches(28, sectors));
+    request.limit++;
+    CHECK(!request.matches(27, sectors));
+    disk.clear();
+    auto confined = [&](uint32_t n, const uint32_t* data) {
+        CHECK(n >= 127 && n < maxSectors);
+        memcpy(disk[n].data(), data, sizeof(buffer));
+        return true;
+    };
+    auto small = probePrefix(maxSectors, 24, buffer, confined, load);
+    CHECK(small.checked == 3907 && !small.errors && disk.count(499999));
+    auto defective = [&](uint32_t n, uint32_t* data) {
+        load(n, data);
+        if (n >= 262144) data[127] ^= 7;
+        return true;
+    };
+    auto edge = probePrefix(maxSectors, 45, buffer, confined, defective);
+    CHECK(edge.errors && edge.firstBad == 262271);
+    const uint32_t reduced = smallerPrefix(maxSectors, edge.firstBad);
+    CHECK(reduced == 120 * 2048);
+    CHECK(!probePrefix(reduced, 56, buffer, confined, defective).errors);
+    CHECK(!smallerPrefix(minSectors, 0) && smallerPrefix(maxSectors, 127) == 250000);
+    uint8_t mbr[512] = {};
+    mbr[510] = 0x55; mbr[511] = 0xaa; mbr[450] = 12; mbr[454] = 63;
+    for (unsigned i = 0; i < 4; ++i) mbr[458+i] = (maxSectors-63) >> (8*i);
+    CHECK(partitionEnd(mbr, maxSectors) == maxSectors);
+    CHECK(!partitionEnd(mbr, maxSectors - 1));
+    mbr[466] = 12;
+    CHECK(!partitionEnd(mbr, maxSectors));
+    mbr[466] = 0;
+    mbr[461] = 255;
+    CHECK(!partitionEnd(mbr, maxSectors));
+}
+
 static void testFileReplace() {
     using namespace celer::file_replace;
     namespace fs = std::filesystem;
@@ -3967,6 +4052,22 @@ static void testFileReplace() {
     writeTextSt(from, "novo");
     writeTextSt(to, "anterior");
     writeTextSt(to + ".tmp", "original");
+
+    // O temporario pode ter o tamanho correto e setores corrompidos.
+    const std::string staged = root + "/sd.tmp";
+    CHECK(!matches(staged.c_str(), 0, 0));
+    writeTextSt(staged, "");
+    CHECK(matches(staged.c_str(), 0, 0));
+    std::string data(8192+17, 'a');
+    data[4096] = 'b';
+    const auto crc = hostframe::crc32(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    writeTextSt(staged, data.c_str());
+    CHECK(matches(staged.c_str(), data.size(), crc));
+    CHECK(!matches(staged.c_str(), data.size()+1, crc));
+    CHECK(!matches(staged.c_str(), 0, 0));
+    data[4096] = 'a';
+    writeTextSt(staged, data.c_str());
+    CHECK(!matches(staged.c_str(), data.size(), crc));
 
     // Duas gravacoes simultaneas e uma sobra (ou origem) com nome .tmp.
     Path a, b;
@@ -5304,6 +5405,7 @@ int main() {
     testAppZip();
     testAppZipAdversarial();
     testModuleRefs();
+    testSdFormat();
     testFileReplace();
     testAppPackage();
     testAppPackageRecover();

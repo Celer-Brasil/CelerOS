@@ -9,6 +9,7 @@ int cmdKeyring(int, char**, CelerShell::PrintFn, void*);
 #include "../Pack/Reflex.h"
 #endif
 #include "FileSystem/FileSystem.h"
+#include "FileSystem/SdFormat.h"
 #include "JsDebugger.h"
 #include "Launcher/LauncherUI.h"
 #include "Display/Backlight.h"
@@ -266,6 +267,11 @@ static const char* shellVarLookup(void* ctx, const char* name) {
 int cmdHelp(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     (void) argc; (void) argv;
     if (Board::profile().rs485) print(ctx, "rs485 <baud> [hex]   UART 8N1, recebe por 250 ms\r\n");
+#if CONFIG_CELEROS_SD_DIAGNOSTICS
+    print(ctx, "sd [mount|apps|format [probe|64MB..256MB]]  format APAGA o SD\r\n");
+#else
+    print(ctx, "sd [mount|apps|format]  format APAGA o SD\r\n");
+#endif
     print(ctx,
         "CelerOS shell " CELEROS_VERSION "\r\n"
         "arquivos:\r\n"
@@ -286,7 +292,6 @@ int cmdHelp(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         "  xxd <arq> [n]           dump hexadecimal (default 1024 bytes)\r\n"
         "  md5sum <arq...>         md5 do arquivo lido agora no device\r\n"
         "  df                      espaco em /local e /sd\r\n"
-        "  sd [mount|apps|format]  cartao SD; format = formata em FAT32 (APAGA)\r\n"
         "sistema:\r\n"
         "  free / ps / top [ms] / uptime / date / uname / info / reboot\r\n"
 #if CONFIG_CELEROS_BLUETOOTH
@@ -529,7 +534,22 @@ int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         LauncherUI::requestRescan();
     }
     if (argc >= 2 && strcmp(argv[1], "format") == 0) {
-        if (!FileSystem::formatSD()) {
+#if CONFIG_CELEROS_SD_DIAGNOSTICS
+        const bool probe = argc == 3 && strcmp(argv[2], "probe") == 0;
+        const uint32_t limit = argc == 3 ? celer::sd_format::parseLimit(argv[2]) : 0;
+        if (argc != 2 && !probe && !limit) {
+            print(ctx, "uso: sd format [probe|64MB..256MB] (APAGA TUDO)\r\n");
+            return 1;
+        }
+#else
+        constexpr bool probe = false;
+        constexpr uint32_t limit = 0;
+        if (argc != 2) {
+            print(ctx, "uso: sd format (APAGA TUDO)\r\n");
+            return 1;
+        }
+#endif
+        if (!FileSystem::formatSD(probe, limit)) {
             print(ctx, "SD: nao gravou o pedido de formato\r\n");
             return 1;
         }
@@ -537,6 +557,7 @@ int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
                    "formatar o cartao em FAT32 no boot (APAGA TUDO)...\r\n");
         vTaskDelay(pdMS_TO_TICKS(600));   // descarrega a resposta antes de cair
         CelerShell::requestRestart();
+        return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "apps") == 0) {
         // cria /sd/apps no cartao ja formatado (o store do celular escaneia)
@@ -551,6 +572,8 @@ int cmdSd(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         print(ctx, "SD: falhou ao criar /sd/apps (cartao montado?)\r\n");
         return 1;
     }
+    const char* result = FileSystem::sdFormatResult();
+    if (*result) print(ctx, "SD: %s\r\n", result);
     if (!FileSystem::sdMounted()) {
         print(ctx, "SD: nao montado. Insira o cartao e use `sd mount`.\r\n");
         return 1;

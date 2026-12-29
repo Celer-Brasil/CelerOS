@@ -26,6 +26,9 @@ struct SdConfig {
     int spiHost = -1;
     // Slot nativo: a placa escolhe host e pinos. O FS mantem a politica de formato.
     esp_err_t (*mountNative)(int khz, const esp_vfs_fat_mount_config_t*, sdmmc_card_t**) = nullptr;
+    // Sessao curta sem FAT, exclusiva para identificar e recuperar volumes desmontados.
+    using RawOperation = esp_err_t (*)(sdmmc_card_t*, void*);
+    esp_err_t (*rawNative)(int khz, RawOperation, void*) = nullptr;
 };
 
 // LED RGB de status (PWM). r < 0 = placa sem LED.

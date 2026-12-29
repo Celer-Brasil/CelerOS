@@ -252,12 +252,10 @@ BoardDisplay::BoardDisplay() {
 namespace Board {
 static BoardDisplay screen;
 
-static esp_err_t mountSd(int khz, const esp_vfs_fat_mount_config_t* cfg, sdmmc_card_t** card) {
+static void setupSd(int khz, sdmmc_host_t& host, sdmmc_slot_config_t& slot) {
     // IOMUX slot 0: CLK 24, CMD 25 e DAT0..3 em 20..23.
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = khz;
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     // Escritas longas em 4 bits/20 MHz travaram o cartao em DAT0
     // ocupado ate cortar a alimentacao. Usar SDR e um setor por bloco
     // temporario para nao disputar DMA com o RGB e o radio.
@@ -265,14 +263,40 @@ static esp_err_t mountSd(int khz, const esp_vfs_fat_mount_config_t* cfg, sdmmc_c
     host.unaligned_multi_block_rw_max_chunk_size = 1;
     slot.width = 1;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+}
+
+static esp_err_t mountSd(int khz, const esp_vfs_fat_mount_config_t* cfg, sdmmc_card_t** card) {
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    setupSd(khz, host, slot);
     return esp_vfs_fat_sdmmc_mount("/sd", &host, &slot, cfg, card);
+}
+
+static esp_err_t rawSd(int khz, SdConfig::RawOperation run, void* ctx) {
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    setupSd(khz, host, slot);
+    esp_err_t err = host.init();
+    if (err != ESP_OK) return err;
+    err = sdmmc_host_init_slot(host.slot, &slot);
+    if (err == ESP_OK) {
+        sdmmc_card_t card = {};
+        err = sdmmc_card_init(&host, &card);
+        if (err == ESP_OK) {
+            err = run(&card, ctx);
+            sdmmc_card_deinit(&card);
+        }
+    }
+    sdmmc_host_deinit();
+    return err;
 }
 
 static const BoardProfile board = {
     .id = "guition-s31",
     .otaChannel = "guition-s31",
     .name = "Guition JC1060F570C (ESP32-S31)",
-    .sd = {.cs = -1, .sck = -1, .miso = -1, .mosi = -1, .freqKhz = 10000, .mountNative = mountSd},
+    .sd = {.cs = -1, .sck = -1, .miso = -1, .mosi = -1, .freqKhz = 10000,
+           .mountNative = mountSd, .rawNative = rawSd},
     .hasPsram = true,
     .backlightPwm = true,
     .capacitiveTouch = true,

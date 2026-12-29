@@ -17,8 +17,14 @@
 
 #include "sdkconfig.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_random.h"
+#include "esp_heap_caps.h"
+#include "SdFormat.h"
 #include "esp_littlefs.h"
 #include "esp_vfs_fat.h"
+#include "diskio_sdmmc.h"
+#include "diskio_impl.h"
 #include "sdmmc_cmd.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
@@ -49,27 +55,186 @@ static bool s_spi_bus_ready = false;
 static volatile bool s_sdFreeReady = false;  // contagem em cache no FatFs
 static volatile bool s_sdFreeBusy = false;   // varredura em curso (segura o volume)
 
-// Pedido de formato (NVS) — "sd format" grava e reinicia: o cartao responde
-// de forma confiavel SO NO BOOT (um init depois de um mount falho nao o
-// traz de volta: send_if_cond devolve 0x108), entao o formato acontece no
-// mount de boot com format_if_mount_failed.
-static bool sdFormatFlagGet() {
-    nvs_handle_t h;
-    if (nvs_open("fs", NVS_READONLY, &h) != ESP_OK) return false;
-    uint8_t v = 0;
-    nvs_get_u8(h, "sd_fmt", &v);
-    nvs_close(h);
-    return v != 0;
+// Em cartao montado, so o mesmo CID e capacidade podem receber o mkfs.
+// O pedido antigo (sd_fmt) nunca autorizava apagar um FAT legivel.
+namespace sf = celer::sd_format;
+#if CONFIG_CELEROS_SD_DIAGNOSTICS
+static constexpr bool sdDiagnostics = true;
+#else
+static constexpr bool sdDiagnostics = false;
+#endif
+static const char* const sdKey = "sd_format_v2";
+static char sdResult[200] = {};
+static uint32_t sdIdentity(const sdmmc_card_t* card) {
+    return celer::checksum::crc32(reinterpret_cast<const uint8_t*>(&card->cid), sizeof(card->cid));
 }
-static void sdFormatFlagSet(bool on) {
+
+static sf::Request takeFormatRequest() {
     nvs_handle_t h;
-    if (nvs_open("fs", NVS_READWRITE, &h) != ESP_OK) return;
-    if (on) nvs_set_u8(h, "sd_fmt", 1);
-    else nvs_erase_key(h, "sd_fmt");
-    nvs_commit(h);
+    if (nvs_open("fs", NVS_READWRITE, &h) != ESP_OK) return {};
+    sf::Request req;
+    size_t len = sizeof(req);
+    const esp_err_t status = nvs_get_blob(h, sdKey, &req, &len);
+    // Consumir ANTES do mount, mesmo sem cartao. Queda de energia, troca
+    // de cartao ou erro de montagem nao devem repetir um pedido destrutivo.
+    const bool consumed = status != ESP_ERR_NVS_NOT_FOUND &&
+        nvs_erase_key(h, sdKey) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    if (!consumed || status != ESP_OK || len != sizeof(req) || esp_reset_reason() != ESP_RST_SW)
+        return {};
+    return req;
 }
-static bool s_sdFormatNext = false;          // mount corrente formata (pedido do NVS)
+
+// O FAT pode ja ter sido perdido. O caminho limitado usa o slot nativo
+// antes do VFS e nao depende de conseguir montar ou do tamanho do FAT antigo.
+struct LimitedFormat {
+    sf::Request request;
+    uint32_t limit = 0;
+    unsigned failed = 0;
+    bool retrySlow = false;
+};
+
+static esp_err_t formatLimited(sdmmc_card_t* card, void* context) {
+    auto& job = *static_cast<LimitedFormat*>(context);
+    const auto& req = job.request;
+    if (!req.matches(sdIdentity(card), card->csd.capacity) || card->csd.sector_size != 512) {
+        snprintf(sdResult, sizeof(sdResult), "cancelado: cartao diferente");
+        return ESP_ERR_INVALID_STATE;
+    }
+    std::unique_ptr<uint32_t[], decltype(&free)> storage(static_cast<uint32_t*>(
+        heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)), free);
+    uint32_t* buf = storage.get();
+    if (!buf) return ESP_ERR_NO_MEM;
+    unsigned transfers = 0;
+    auto write = [&](uint32_t n, const void* data) {
+        if (!(++transfers % 128)) vTaskDelay(1);
+        return n < req.limit && sdmmc_write_sectors(card, data, n, 1) == ESP_OK;
+    };
+    auto read = [&](uint32_t n, void* data) {
+        if (!(++transfers % 128)) vTaskDelay(1);
+        return n < req.limit && sdmmc_read_sectors(card, data, n, 1) == ESP_OK;
+    };
+    // Conferir tambem a releitura imediata em setores alinhados e vizinhos.
+    auto test = [&]() {
+        unsigned failures = 0;
+        for (uint32_t n : {127u, 128u, 129u, 2048u, 8192u, 16384u, 32768u, 65536u}) {
+            const uint32_t seed = esp_random();
+            for (unsigned w = 0; w < 128; ++w) buf[w] = seed + w;
+            const bool wrote = write(n, buf);
+            memset(buf, 0, 512);
+            if (!wrote || !read(n, buf)) { ++failures; continue; }
+            for (unsigned w = 0; w < 128; ++w) {
+                if (buf[w] != seed + w) { ++failures; break; }
+            }
+        }
+        return failures;
+    };
+    const unsigned failed = test();
+    if (!job.retrySlow && failed) {
+        job.failed = failed;
+        job.retrySlow = true;
+        snprintf(sdResult, sizeof(sdResult), "releitura direta falhou: %u/8", failed);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    if (failed) {
+        // Somente no pedido destrutivo, so dentro do teto autorizado.
+        const esp_err_t erase = sdmmc_erase_sectors(card, 0, req.limit, SDMMC_ERASE_ARG);
+        const unsigned after = test();
+        if (after) {
+            snprintf(sdResult, sizeof(sdResult), "formato cancelado: erros diretos normal=%u/8 "
+                     "400kHz=%u/8 CMD38=%s apos=%u/8", job.failed, failed, esp_err_to_name(erase), after);
+            return ESP_FAIL;
+        }
+    }
+
+    uint32_t limit = req.limit, firstRejected = 0;
+    sf::Sample sample;
+    for (;;) {
+        sample = sf::probePrefix(limit, esp_random(), buf, write, read);
+        if (!sample.errors && sample.checked) break;
+        if (!firstRejected) firstRejected = sample.firstBad;
+        const uint32_t next = sf::smallerPrefix(limit, sample.firstBad);
+        if (!next) {
+            snprintf(sdResult, sizeof(sdResult), "formato cancelado: setores=%lu amostras=%u erros=%u "
+                     "primeiro_rejeitado=%lu", (unsigned long)limit, sample.checked, sample.errors,
+                     (unsigned long)firstRejected);
+            return ESP_FAIL;
+        }
+        limit = next;
+    }
+    // GET_SECTOR_COUNT consulta a capacidade em setores do handle temporario.
+    // O FatFs desconta o inicio da particao ao gravar o MBR e o BPB.
+    BYTE drive = FF_DRV_NOT_USED;
+    if (ff_diskio_get_drive(&drive) != ESP_OK || drive >= FF_VOLUMES) return ESP_ERR_INVALID_STATE;
+    card->csd.capacity = limit;
+    ff_diskio_register_sdmmc(drive, card);
+    const char path[] = {char('0' + drive), ':', 0};
+    const MKFS_PARM opts = {FM_FAT32, 2, 0, 0, limit >= 150000 ? 1024u : 512u};
+    const FRESULT rc = f_mkfs(path, &opts, buf, 4096);
+    ff_diskio_unregister(drive);
+    card->csd.capacity = req.sectors;
+    if (rc != FR_OK || !read(0, buf) || sf::partitionEnd(reinterpret_cast<uint8_t*>(buf), limit) != limit) {
+        snprintf(sdResult, sizeof(sdResult), "formato falhou: mkfs=%d ou MBR fora do limite", int(rc));
+        return ESP_FAIL;
+    }
+    job.limit = limit;
+    snprintf(sdResult, sizeof(sdResult), "MBR OK limite_setores=%lu amostras=%u erros=0 primeiro_rejeitado=%lu",
+             (unsigned long)limit, sample.checked, (unsigned long)firstRejected);
+    return ESP_OK;
+}
+
+static bool formatMounted(const sf::Request& req) {
+    auto* card = s_sd_card;
+    if (!req.matches(sdIdentity(card), card->csd.capacity)) {
+        snprintf(sdResult, sizeof(sdResult), "cancelado: cartao diferente");
+        return true;  // deixa o volume intacto e disponivel
+    }
+    if (!sdDiagnostics && req.mode != sf::Mode::Erase) return false;
+    sf::Sample sample;
+    if (req.mode == sf::Mode::ProbeAndErase) {
+        // O boot ainda nao iniciou servicos, varredura do FAT nem apps.
+        std::unique_ptr<uint32_t[], decltype(&free)> storage(static_cast<uint32_t*>(
+            heap_caps_malloc(512, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)), free);
+        const BYTE drive = ff_diskio_get_pdrv_card(card);
+        const char path[] = {char('0' + drive), ':', 0};
+        if (!storage || drive >= FF_VOLUMES || card->csd.sector_size != 512 ||
+            card->csd.capacity <= 32768 || f_mount(nullptr, path, 0) != FR_OK) {
+            snprintf(sdResult, sizeof(sdResult), "cancelado: falha ao preparar amostra");
+            FileSystem::unmountSD();
+            return false;
+        }
+        sample = sf::probe(card->csd.capacity, esp_random(), storage.get(),
+            [card](uint32_t n, const void* data) { return sdmmc_write_sectors(card, data, n, 1) == ESP_OK; },
+            [card](uint32_t n, void* data) { return sdmmc_read_sectors(card, data, n, 1) == ESP_OK; });
+    }
+    // format_if_mount_failed ignora FAT valido. Formatar explicitamente e
+    // conferir a remontagem: no IDF 6.2 o retorno pode refletir so o mkfs.
+    const esp_err_t err = esp_vfs_fat_sdcard_format("/sd", card);
+    DIR* root = err == ESP_OK ? opendir("/sd") : nullptr;
+    bool clean = false;
+    if (root) {
+        errno = 0;
+        clean = readdir(root) == nullptr && errno == 0;
+        if (closedir(root) != 0) clean = false;
+    }
+    snprintf(sdResult, sizeof(sdResult), "formato=%s", clean ? "OK" : "FALHOU");
+    if (req.mode == sf::Mode::ProbeAndErase) {
+        const size_t at = strlen(sdResult);
+        snprintf(sdResult + at, sizeof(sdResult) - at,
+                 " amostras=%u erros=%u sobreposicoes=%u primeiro_setor_ruim=%lu",
+                 sample.checked, sample.errors, sample.aliases, (unsigned long)sample.firstBad);
+    }
+    if (!clean || sample.errors) {
+        // Uma amostra ruim torna inseguro iniciar apps mesmo com mkfs OK.
+        // Quando a remontagem falha o IDF ja pode ter liberado o card.
+        if (err != ESP_OK || root) FileSystem::unmountSD();
+        else s_sd_card = nullptr;
+        ESP_LOGE(FS_TAG, "%s", sdResult);
+        return false;
+    }
+    ESP_LOGI(FS_TAG, "%s", sdResult);
+    return true;
+}
 
 static void sdFreeScanTask(void*) {
     FATFS* fs = nullptr;
@@ -249,14 +414,23 @@ bool FileSystem::mountSD(bool boot) {
 #if CONFIG_CELEROS_SD_CARD
     if (s_sd_card != nullptr) return true;
 
+    const sf::Request request = boot ? takeFormatRequest() : sf::Request{};
+    if (request.mode != sf::Mode::None) snprintf(sdResult, sizeof(sdResult), "montagem falhou");
     const SdConfig& sd = Board::profile().sd;
+    if (request.mode == sf::Mode::Limited) {
+        if (!sdDiagnostics || !sd.rawNative) return false;
+        LimitedFormat job{request};
+        esp_err_t outcome = sd.rawNative(sd.freqKhz, formatLimited, &job);
+        if (outcome == ESP_ERR_INVALID_RESPONSE && job.retrySlow)
+            outcome = sd.rawNative(400, formatLimited, &job);
+        if (outcome != ESP_OK || !job.limit) return false;
+    }
     sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     if (!sd.mountNative && !prepareSdSpi(sd, host, slot)) return false;
 
     esp_vfs_fat_mount_config_t mountcfg = {};
-    s_sdFormatNext = boot && sdFormatFlagGet();   // "sd format" pediu: formata no boot
-    mountcfg.format_if_mount_failed = s_sdFormatNext;
+    mountcfg.format_if_mount_failed = request.mode == sf::Mode::Initialize;
     mountcfg.max_files = 5;
     mountcfg.allocation_unit_size = 16 * 1024;
 
@@ -302,13 +476,12 @@ bool FileSystem::mountSD(bool boot) {
         else
             ESP_LOGW(FS_TAG, "SD: cartao sem resposta (%s) — veja contato/"
                              "cartao", esp_err_to_name(err1));
-        if (s_sdFormatNext)
-            ESP_LOGW(FS_TAG, "SD: pedido de formato segue para o proximo boot");
         return false;
     }
-    if (s_sdFormatNext) {
-        sdFormatFlagSet(false);
-        ESP_LOGI(FS_TAG, "SD formatado no boot (FAT32) e montado");
+    if (request.mode == sf::Mode::Initialize) {
+        snprintf(sdResult, sizeof(sdResult), "volume montado (inicializacao somente se necessario)");
+    } else if (request.mode != sf::Mode::None && request.mode != sf::Mode::Limited && !formatMounted(request)) {
+        return false;
     }
     ESP_LOGI(FS_TAG, "SD montado em /sd (%s)", s_sd_card->cid.name);
     // Contagem de livres fora do caminho de quem chamou (ver sdFreeScanTask).
@@ -391,17 +564,49 @@ bool FileSystem::usbMscFlagConsume() {
     return true;
 }
 
-bool FileSystem::formatSD() {
+const char* FileSystem::sdFormatResult() {
 #if CONFIG_CELEROS_SD_CARD
-    // DESTRUTIVO: so pelo comando explicito do shell ("sd format") ou da Web
-    // UI — o mount normal NUNCA formata (o cartao do usuario pode ter dados
-    // legiveis no PC, mesmo exFAT). O cartao responde de forma confiavel so
-    // no boot (o re-init apos um mount falho nao o traz de volta), entao o
-    // pedido vai em NVS e o aparelho reinicia: o mount de boot formata em
-    // FAT32 (format_if_mount_failed) e limpa o pedido.
-    sdFormatFlagSet(true);
-    return true;
+    return sdResult;
 #else
+    return "";
+#endif
+}
+
+bool FileSystem::formatSD(bool probe, uint32_t limitSectors) {
+#if CONFIG_CELEROS_SD_CARD
+    sf::Request req;
+    const auto& sd = Board::profile().sd;
+    if (!sdDiagnostics && (probe || limitSectors)) return false;
+    if (limitSectors && !sd.rawNative) return false;
+    if (!s_sd_card && limitSectors) {
+        // So identificar. A escrita ocorre no boot depois de comparar o CID.
+        req.mode = sf::Mode::Limited;
+        req.limit = limitSectors;
+        const auto identify = [](sdmmc_card_t* card, void* ctx) -> esp_err_t {
+            auto& id = *static_cast<sf::Request*>(ctx);
+            id.cid = sdIdentity(card);
+            id.sectors = card->csd.capacity;
+            return id.matches(id.cid, id.sectors) ? ESP_OK : ESP_ERR_INVALID_SIZE;
+        };
+        if (sd.rawNative(sd.freqKhz, identify, &req) != ESP_OK) return false;
+    } else if (s_sd_card) {
+        req.mode = limitSectors ? sf::Mode::Limited : probe ? sf::Mode::ProbeAndErase : sf::Mode::Erase;
+        req.cid = sdIdentity(s_sd_card);
+        req.sectors = s_sd_card->csd.capacity;
+        req.limit = limitSectors;
+        if (!req.matches(req.cid, req.sectors)) return false;
+    } else {
+        if (probe || limitSectors) return false;
+        req.mode = sf::Mode::Initialize;
+    }
+    nvs_handle_t h;
+    if (nvs_open("fs", NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool ok = nvs_set_blob(h, sdKey, &req, sizeof(req)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+#else
+    (void)probe;
+    (void)limitSectors;
     return false;
 #endif
 }
@@ -501,9 +706,15 @@ static bool replaceFile(const char* from, const char* to) {
     return celer::file_replace::replaceFat(from, to, rename);
 }
 
-static bool finishWrite(FILE* f, const char* tmp, const char* dest, bool ok) {
+static bool finishWrite(FILE* f, const char* tmp, const char* dest, bool ok,
+                        uint64_t length, uint32_t crc) {
     // Erro de disco cheio pode aparecer apenas no flush.
-    if (fclose(f) == 0 && ok && replaceFile(tmp, dest)) return true;
+    if (fclose(f) != 0) ok = false;
+    if (ok && strncmp(dest, "/sd/", 4) == 0 && !celer::file_replace::matches(tmp, length, crc)) {
+        ESP_LOGE(FS_TAG, "SD: releitura falhou, destino preservado: %s", dest);
+        ok = false;
+    }
+    if (ok && replaceFile(tmp, dest)) return true;
     unlink(tmp);
     return false;
 }
@@ -518,7 +729,9 @@ bool FileSystem::writeFileAtomic(const char* path, const void* data, size_t len)
     FILE* f = celer::file_replace::openTemp(path, tmp);
     if (!f) return false;
     const bool wrote = len == 0 || fwrite(data, 1, len, f) == len;
-    return finishWrite(f, tmp.get(), path, wrote);
+    const uint32_t crc = wrote && strncmp(path, "/sd/", 4) == 0
+        ? celer::checksum::crc32(static_cast<const uint8_t*>(data), len) : 0;
+    return finishWrite(f, tmp.get(), path, wrote, len, crc);
 }
 
 bool FileSystem::appendTextFile(const char* path, const char* content) {
@@ -651,14 +864,17 @@ bool FileSystem::copyFile(const char* srcPath, const char* dstPath) {
     bool ok = buf != nullptr;
     size_t n;
     uint64_t copied = 0;
+    uint32_t crc = 0;
+    const bool sd = strncmp(dstPath, "/sd/", 4) == 0;
     while (ok && (n = fread(buf, 1, BUF, src)) > 0) {
+        if (sd) crc = celer::checksum::crc32(buf, n, crc);
         copied += n;
         if (fwrite(buf, 1, n, dst) != n) ok = false;
     }
     if (ferror(src) || copied != (uint64_t)st.st_size) ok = false;
     free(buf);
     if (fclose(src) != 0) ok = false;
-    return finishWrite(dst, tmp.get(), dstPath, ok);
+    return finishWrite(dst, tmp.get(), dstPath, ok, copied, crc);
 }
 
 // Teto de profundidade dos caminhadores recursivos: o mesmo motivo do

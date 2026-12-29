@@ -123,6 +123,10 @@ class CelerError(Exception):
     pass
 
 
+class FileMismatch(CelerError):
+    """Leitura concluida, mas o arquivo esta ausente ou difere do local."""
+
+
 class OtaEndUnknown(CelerError):
     """OTA_END sem confirmacao: o boot pode ou nao estar marcado."""
 
@@ -1123,8 +1127,8 @@ class HostLink:
     def verify_file(self, local_path, remote_path):
         """Rele o arquivo no device e confere tamanho + CRC32 contra o local.
 
-        O CRC do WRITE_END (proto 2) prova o que o stdio do device escreveu,
-        nao o que o filesystem passa a SERVIR depois: na bancada (2026-10-09)
+        Firmware antigo confirma apenas o CRC recebido no WRITE_END. Mesmo
+        com a checagem do temporario, validar o caminho final. Em bancada
         um push reportou ok, o `ls` mostrava tamanho/mtime novos e o `cat`/run
         devolviam o conteudo antigo (inode velho no LittleFS). So a releitura
         pega esse fantasma — e funciona com firmware antigo (leitura pura).
@@ -1132,23 +1136,28 @@ class HostLink:
         with open(local_path, "rb") as f:
             local_data = f.read()
         st = self.stat(remote_path)
-        if st is None or st["dir"]:
-            raise CelerError(f"verificacao: {remote_path} sumiu apos a escrita")
+        if st is None:
+            raise FileMismatch(f"verificacao: {remote_path} ausente")
+        if st["dir"]:
+            raise CelerError(f"verificacao: {remote_path} e um diretorio")
         if st["size"] != len(local_data):
-            raise CelerError(
-                f"verificacao FALHOU: {remote_path} tem {st['size']} B no device, "
-                f"enviei {len(local_data)} B — tente `rm` + push de novo; se persistir, reboot")
+            raise FileMismatch(
+                f"verificacao FALHOU: {remote_path} tem {st['size']} B, esperados {len(local_data)} B")
         crc = 0
+        first = None
         want = self.max_chunk - 1 - (4 if self.proto == 2 else 0)
         for off in range(0, len(local_data), want):
             data = self.read_chunk(remote_path, off, min(want, len(local_data) - off))
-            if len(data) != min(want, len(local_data) - off):
+            expected = local_data[off:off+want]
+            if len(data) != len(expected):
                 raise CelerError(f"verificacao: leitura curta em {remote_path}+{off}")
+            if first is None and data != expected:
+                first = off + next(i for i, (a,b) in enumerate(zip(data, expected)) if a != b)
             crc = zlib.crc32(data, crc)
-        if crc != zlib.crc32(local_data):
-            raise CelerError(
-                f"verificacao FALHOU: conteudo de {remote_path} no device difere do enviado "
-                f"(push fantasma) — `shell rm {remote_path}` + push de novo; se persistir, reboot")
+        if first is not None:
+            raise FileMismatch(
+                f"verificacao FALHOU: {remote_path} difere no byte {first} "
+                f"(CRC32 lido {crc:08x}, esperado {zlib.crc32(local_data):08x})")
         return len(local_data), crc
 
     def simple(self, op, payload=b""):
@@ -2796,6 +2805,76 @@ def cmd_cat(args):
         link.close()
 
 
+def _sd_temp(link):
+    # Nao reutilizar uma sobra nem o .part de outra transferencia.
+    name = "/sd/ctl-" + secrets.token_hex(8) + ".tmp"
+    if link.stat(name) is not None or link.stat(name + ".part") is not None:
+        raise CelerError("SD: conflito de nome temporario")
+    return name
+
+
+def _clean_sd_temp(link, name):
+    try:
+        if link.stat(name) is not None:
+            link.delete(name)
+    except (CelerError, OSError) as e:
+        print(f"aviso: confira a sobra {name}: {e}", file=sys.stderr)
+
+
+def cmd_sd_check(args):
+    """Teste limitado a arquivos novos. Nao altera os apps nem formata."""
+    link = open_link(args)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "teste.bin"
+            for n in (16, 8192 + 17):
+                src.write_bytes(secrets.token_bytes(n))
+                tmp = _sd_temp(link)
+                try:
+                    link.write_file(str(src), tmp, progress=False)
+                    _, crc = link.verify_file(str(src), tmp)
+                except BaseException:
+                    _clean_sd_temp(link, tmp)
+                    raise
+                link.delete(tmp)
+                if link.stat(tmp) is not None:
+                    raise CelerError(f"SD: nao foi possivel remover {tmp}")
+                print(f"SD OK: {n} bytes relidos, CRC32 {crc:08x}")
+    finally:
+        link.close()
+
+
+def _install_sd_files(link, src, dest, files):
+    """Confere todos os arquivos antes de substituir o primeiro no SD.
+
+    A troca por rename e individual. Se a conexao cair nessa fase, repetir
+    o install retoma pela comparacao dos arquivos. O manifesto fica por ultimo.
+    """
+    pending = {}
+    try:
+        for f in files:
+            target = dest + "/" + f.relative_to(src).as_posix()
+            try:
+                link.verify_file(str(f), target)
+                continue
+            except FileMismatch:
+                pass
+            tmp = _sd_temp(link)
+            pending[tmp] = (f, target)
+            link.write_file(str(f), tmp)
+            link.verify_file(str(f), tmp)
+        print(f"SD: {len(files)-len(pending)} identicos, {len(pending)} para atualizar")
+        for tmp in list(pending):
+            f, target = pending[tmp]
+            # Um ACK perdido nao autoriza repetir um rename ja aplicado.
+            link.xfer(KL["RENAME"], tmp.encode() + b"\0" + target.encode() + b"\0", retries=0)
+            del pending[tmp]
+            link.verify_file(str(f), target)
+    finally:
+        for tmp in pending:
+            _clean_sd_temp(link, tmp)
+
+
 def cmd_push(args):
     local = Path(args.local)
     # Pasta de app p/ raiz de apps e um install: deps do hub, deps.json,
@@ -4085,28 +4164,36 @@ def _install_app_folder(link, src, args):
             d = dest + "/" + rel.as_posix()
             link.simple("MKDIR", d.encode() + b"\0")
     verificados = 0
-    for f in files:
-        dest_f = f"{dest}/{f.relative_to(src).as_posix()}"
+    if args.sd and not args.pula_verify:
         try:
-            link.write_file(str(f), dest_f)
-            if not args.pula_verify:
-                # rele cada arquivo: o push dizer ok nao prova que o
-                # filesystem vai servir o conteudo novo (push fantasma
-                # calado quebra o app so em runtime)
-                link.verify_file(str(f), dest_f)
-                verificados += 1
+            _install_sd_files(link, src, dest, files)
+            verificados = len(files)
         except CelerError as e:
-            # o app.json NAO foi (vai por ultimo): o device segue com a
-            # versao antiga e o install pode ser repetido. Deixar o erro
-            # subir cru fazia o celerctl sair com traceback e a pasta
-            # misturada sem ninguem saber o estado.
-            dica = ("" if f.name == "app.json" else
-                    "  app.json e gravado por ultimo: a versao no device "
-                    "continua a antiga ate reinstalar.\n")
-            die(f"install interrompido em {f.name}: {e}\n"
-                f"  {dica}"
-                f"  se o app estava aberto, `celerctl shell \"exit\"` libera "
-                f"o canal (o ACK do device falha com ele rodando) e repita.")
+            die(f"install interrompido no SD: {e}\n"
+                "  confira com celerctl sd-check antes de repetir o install.")
+    else:
+        for f in files:
+            dest_f = f"{dest}/{f.relative_to(src).as_posix()}"
+            try:
+                link.write_file(str(f), dest_f)
+                if not args.pula_verify:
+                    # rele cada arquivo: o push dizer ok nao prova que o
+                    # filesystem vai servir o conteudo novo (push fantasma
+                    # calado quebra o app so em runtime)
+                    link.verify_file(str(f), dest_f)
+                    verificados += 1
+            except CelerError as e:
+                # o app.json NAO foi (vai por ultimo): o device segue com a
+                # versao antiga e o install pode ser repetido. Deixar o erro
+                # subir cru fazia o celerctl sair com traceback e a pasta
+                # misturada sem ninguem saber o estado.
+                dica = ("" if f.name == "app.json" else
+                        "  app.json e gravado por ultimo: a versao no device "
+                        "continua a antiga ate reinstalar.\n")
+                die(f"install interrompido em {f.name}: {e}\n"
+                    f"  {dica}"
+                    f"  se o app estava aberto, `celerctl shell \"exit\"` libera "
+                    f"o canal (o ACK do device falha com ele rodando) e repita.")
     # poda o que ficou para tras: modulos que sairam do app entre
     # versoes seguem no device e o require ainda os acha — app misto
     # (main novo + fx velho) quebra em runtime (Supernova 2.0:
@@ -5558,6 +5645,9 @@ def build_parser():
     p = sub.add_parser("cat", help="mostra conteudo de arquivo")
     p.add_argument("path")
     p.set_defaults(func=cmd_cat)
+
+    p = sub.add_parser("sd-check", help="grava e rele dois temporarios no microSD, sem formatar")
+    p.set_defaults(func=cmd_sd_check)
 
     p = sub.add_parser("push", help="envia arquivo ao dispositivo (pasta de "
                                      "app com app.json p/ raiz de apps = install)")

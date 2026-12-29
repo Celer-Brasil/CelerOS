@@ -9,6 +9,7 @@
 #include "JsDebugger.h"
 #include "LogSink.h"
 #include "FileSystem/FileSystem.h"
+#include "FileSystem/FileReplace.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -161,7 +162,7 @@ const char* boardId() {
 
 // estado da escrita em curso (uma por vez, como o upload web).
 // Em sessoes proto 2 os chunks carregam seq e o CRC e acumulado na chegada
-// (verificacao end-to-end no WRITE_END sem reler o arquivo).
+// No SD conferimos o CRC dos dois protocolos tambem apos fechar o .part.
 FILE* s_wrFile = nullptr;
 EXT_RAM_BSS_ATTR char s_wrPath[256];   // destino final
 EXT_RAM_BSS_ATTR char s_wrTmp[264];    // "<destino>.part" (escrita atomica)
@@ -181,13 +182,18 @@ uint32_t s_wrDoneCrc = 0, s_wrDoneSize = 0;
 // (fclose + rename ok): o WRITE_END precisa saber — fclose e onde o disco
 // cheio aparece (flush), e responder OK com o arquivo DELETADO enganava o
 // host (push "concluido" que nao existe).
-bool closeWrite(bool keep) {
+bool closeWrite(bool keep, bool* readbackFailed = nullptr) {
     bool ok = true;
     if (s_wrFile != nullptr) {
         const bool closed = fclose(s_wrFile) == 0;  // flush: disco cheio aqui
         s_wrFile = nullptr;
         if (!keep || !closed) {
             if (s_wrTmp[0]) remove(s_wrTmp);  // nao deixa parcial
+            ok = false;
+        } else if (strncmp(s_wrPath, "/sd/", 4) == 0 &&
+                   !celer::file_replace::matches(s_wrTmp, s_wrTotal, s_wrCrc)) {
+            if (readbackFailed) *readbackFailed = true;
+            remove(s_wrTmp);
             ok = false;
         } else if (!FileSystem::renameFile(s_wrTmp, s_wrPath)) {
             remove(s_wrTmp);
@@ -564,9 +570,9 @@ void handleWriteChunk(const uint8_t* payload, uint16_t len) {
         }
         data = payload + 2;
         n = (uint16_t)(len - 2);
-        if (n > 0) s_wrCrc = hostframe::crc32(data, n, s_wrCrc);
         s_wrSeq++;
     }
+    if (n > 0) s_wrCrc = hostframe::crc32(data, n, s_wrCrc);
     if (n > 0 && fwrite(data, 1, n, s_wrFile) != n) {
         closeWrite(false);
         respondError(KL_WRITE_CHUNK, "disco cheio/erro");
@@ -578,6 +584,14 @@ void handleWriteChunk(const uint8_t* payload, uint16_t len) {
         return;
     }
     respond(KL_WRITE_CHUNK, 0);
+}
+
+bool commitWrite() {
+    bool failed = false;
+    if (closeWrite(true, &failed)) return true;
+    respondError(KL_WRITE_END, failed ? "SD: falha na releitura do temporario; destino preservado"
+                                      : "falha ao fechar (disco cheio?)");
+    return false;
 }
 
 void handleWriteEnd(const uint8_t* payload, uint16_t len) {
@@ -610,10 +624,7 @@ void handleWriteEnd(const uint8_t* payload, uint16_t len) {
             return;
         }
         uint32_t total = s_wrTotal, crc = s_wrCrc;
-        if (!closeWrite(true)) {
-            respondError(KL_WRITE_END, "falha ao fechar (disco cheio?)");
-            return;
-        }
+        if (!commitWrite()) return;
         s_wrDone = true;
         s_wrDoneCrc = crc;
         s_wrDoneSize = total;
@@ -624,10 +635,7 @@ void handleWriteEnd(const uint8_t* payload, uint16_t len) {
         return;
     }
     uint32_t total = s_wrTotal;
-    if (!closeWrite(true)) {
-        respondError(KL_WRITE_END, "falha ao fechar (disco cheio?)");
-        return;
-    }
+    if (!commitWrite()) return;
     s_wrDone = false;  // v1: sem crc para casar reenvio — nao mente OK
     uint8_t rec[4];
     le32(rec, total);

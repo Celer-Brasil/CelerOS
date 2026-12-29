@@ -115,6 +115,15 @@ config CELEROS_SD_CARD
       Monta o cartao em /sd e procura apps em /sd/apps. Desligado, FS.mountSD()
       retorna false e o FAT/SDSPI saem do binario.
 
+config CELEROS_SD_DIAGNOSTICS
+    bool "Diagnostico de setores ao formatar o SD"
+    depends on CELEROS_SD_CARD
+    default y
+    help
+      Habilita a amostragem destrutiva antes do formato e, em slots
+      nativos, o teste de capacidade limitada. Sem esta opcao o formato
+      normal continua disponivel e recusa argumentos adicionais.
+
 config CELEROS_AUDIO
     bool "Audio digital (I2S: playWav/QOA, playMusic/chiptune, sfx, TTS)"
     default y

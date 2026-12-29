@@ -41,6 +41,8 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 # de 1,56MB): em troca, apps/configs ganham giagas de cartao em vez dos
 # 768KB do /local.
 CONFIG_CELEROS_SD_CARD=y
+# Preserva a margem OTA com FAT, formato normal e releitura das escritas.
+# CONFIG_CELEROS_SD_DIAGNOSTICS is not set
 
 # Heap para apps JS (32KB padrao roubam 12KB da RAM interna que o runtime
 # Duktape precisa). Pico medido: ~8,5KB compilando o App Store (o compile

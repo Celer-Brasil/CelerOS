@@ -522,6 +522,14 @@ class FakeDevice:
                     self.dirs[pai].append(partes[i - 1])
         self.reply(KL["MKDIR"])
 
+    def op_0b(self, p):  # RENAME
+        src, dst = p.rstrip(b"\0").decode().split("\0")
+        if src not in self.files:
+            self.reply(KL["RENAME"], b"ausente", 1)
+            return
+        self.files[dst] = self.files.pop(src)
+        self.reply(KL["RENAME"])
+
     def op_0c(self, p):  # EXEC: cmdline -> u8 exit + u32 len + saida
         line = p.rstrip(b"\0").decode()
         self.execs.append(line)
@@ -2361,6 +2369,114 @@ class TestInstallAtomico(unittest.TestCase):
         (src / "main.js").write_text("var a = 1;\n", encoding="utf-8")
         (src / "lib.js").write_text("var b = 2;\n", encoding="utf-8")
         return src
+
+    def test_sd_check_rele_e_limpa(self):
+        for proto in (1, 2):
+            link, dev = make_link(proto=proto, chunk=512)
+            link.hello()
+            dev.files["/sd/campanha.json"] = b"salvo"
+            before = dict(dev.files)
+            out, err, code = run_cli(["sd-check"], link)
+            self.assertEqual(code, 0, err)
+            self.assertIn("8209 bytes", out)
+            self.assertEqual(dev.files, before)
+
+    def test_sd_check_falha_limpa_apenas_o_teste(self):
+        link, dev = make_link()
+        link.hello()
+        old = link.write_file
+        def corrupt(local, remote, progress=True):
+            old(local, remote, progress=False)
+            dev.files[remote] = b"!" * len(dev.files[remote])
+        link.write_file = corrupt
+        before = dict(dev.files)
+        _, err, code = run_cli(["sd-check"], link)
+        self.assertEqual(code, 1)
+        self.assertIn("CRC32", err)
+        self.assertEqual(dev.files, before)
+
+    def test_sd_check_nao_confirma_se_a_limpeza_falhar(self):
+        link, dev = make_link()
+        link.hello()
+        link.delete = Mock()
+        out, err, code = run_cli(["sd-check"], link)
+        self.assertEqual(code, 1)
+        self.assertNotIn("SD OK", out)
+        self.assertIn("/sd/ctl-", err)
+        link.delete.assert_called_once()
+
+    def test_sd_erros_na_preparacao_preservam_todo_o_app(self):
+        for mode in ("crc", "ack", "leitura"):
+            with self.subTest(mode=mode):
+                link, dev = make_link()
+                link.hello()
+                src = self._app()
+                for f in src.iterdir():
+                    dev.files["/sd/apps/App/" + f.name] = b"anterior"
+                before = dict(dev.files)
+                old = link.write_file
+                def fail(local, remote, progress=True):
+                    old(local, remote, progress=False)
+                    if Path(local).name == "main.js":
+                        if mode == "ack":
+                            raise C.CelerError("sem ACK")
+                        dev.files[remote] = b"!" * len(dev.files[remote])
+                link.write_file = fail
+                if mode == "leitura":
+                    link.verify_file = Mock(side_effect=C.CelerError("ponte caiu"))
+                    link.write_file = Mock(side_effect=AssertionError("gravou apos falha"))
+                _, err, code = run_cli(["apps","install",str(src),"--sd","--pula-lint","--run"], link)
+                self.assertEqual(code, 1)
+                self.assertIn("sd-check", err)
+                self.assertEqual(dev.files, before)
+                self.assertNotIn("rescan", dev.execs)
+
+    def test_sd_retoma_apos_erro_na_segunda_troca(self):
+        link, dev = make_link()
+        link.hello()
+        src = self._app()
+        base = "/sd/apps/App/"
+        for f in src.iterdir():
+            dev.files[base + f.name] = b"anterior"
+        rename = dev.op_0b
+        def fail(payload):
+            if payload.split(b"\0")[1] == b"/sd/apps/App/main.js":
+                dev.reply(KL["RENAME"], b"erro de disco", 1)
+            else:
+                rename(payload)
+        dev.op_0b = fail
+        args = ["apps", "install", str(src), "--sd", "--pula-lint"]
+        _, err, code = run_cli(args, link)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(dev.files[base + "lib.js"], (src / "lib.js").read_bytes())
+        self.assertEqual(dev.files[base + "main.js"], b"anterior")
+        self.assertEqual(dev.files[base + "app.json"], b"anterior")
+        self.assertFalse(any(k.startswith("/sd/ctl-") for k in dev.files))
+        dev.op_0b = rename
+        out, err, code = run_cli(args, link)
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 identicos, 2 para atualizar", out)
+        for f in src.iterdir():
+            self.assertEqual(dev.files[base + f.name], f.read_bytes())
+
+    def test_sd_retoma_sem_regravar_os_identicos(self):
+        link, dev = make_link()
+        link.hello()
+        src = self._app()
+        dev.files["/sd/apps/App/lib.js"] = (src/"lib.js").read_bytes()
+        dev.files["/sd/apps/App/main.js"] = b"anterior"
+        order = []
+        rename = dev.op_0b
+        def record(payload):
+            order.append(payload.split(b"\0")[1])
+            rename(payload)
+        dev.op_0b = record
+        out, err, code = run_cli(["apps","install",str(src),"--sd","--pula-lint"], link)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(order, [b"/sd/apps/App/main.js", b"/sd/apps/App/app.json"])
+        for f in src.iterdir():
+            self.assertEqual(dev.files["/sd/apps/App/" + f.name], f.read_bytes())
+        self.assertIn("3 verificados", out)
 
     def test_app_json_e_o_ultimo_arquivo(self):
         link, dev = make_link()

@@ -20,7 +20,7 @@ return Math.min(P,Math.max(0,Math.floor((V-n)/(n-1))));
 }
 
 A.layout={
-version:'1.1.0',
+version:'1.2.0',
 
 
 
@@ -45,7 +45,7 @@ var T=Math.ceil(l.inset*w/240);
 var E=Math.ceil(l.inset*l.w/240*h/l.h);
 var x=Math.min(Math.floor(w/2),Math.max(s,T));
 var y=Math.min(h,Math.max(E,a(o.top)+s));
-var O=Math.max(E,a(o.bottom)+s);
+var O=Math.max(E,a(o.bottom)+s+(A.gesture||0));
 return{x:x,y:y,w:w-2*x,h:Math.max(0,h-y-O)};
 },
 
@@ -57,19 +57,19 @@ var Y=Math.max(1,Math.ceil(a(Z)/$));
 return Math.max(1,Math.floor((_.w+G)/(Y+G)));
 },
 
-cell:function(d,b,f,j,R){
+cell:function(e,b,f,j,R){
 if(b!==a(b)||f!==a(f)||!b||!f||
 j!==a(j)||j>=b*f){
 throw new RangeError('layout.cell: grade ou indice invalido');
 }
 var v=j%b,F=Math.floor(j/b);
 var H=a(R);
-var p=B(d.w,b,H);
-var q=B(d.h,f,H);
-var x=m(d.w,b,p,v),y=m(d.h,f,q,F);
-return{x:d.x+x,y:d.y+y,
-w:m(d.w,b,p,v+1)-p-x,
-h:m(d.h,f,q,F+1)-q-y};
+var p=B(e.w,b,H);
+var q=B(e.h,f,H);
+var x=m(e.w,b,p,v),y=m(e.h,f,q,F);
+return{x:e.x+x,y:e.y+y,
+w:m(e.w,b,p,v+1)-p-x,
+h:m(e.h,f,q,F+1)-q-y};
 }
 };
 

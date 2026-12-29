@@ -53,11 +53,14 @@ Declare `"celeros.app.layout": "^1.0.0"` nas dependências do app. Calcule os re
 
 `bounds({ top, bottom, pad })` devolve a área útil em coordenadas do app. As faixas superior e inferior começam em zero e a margem padrão é 4. Use `pad: 0` para ocupar até a borda de um painel retangular. Painéis arredondados preservam a margem dos cantos. A barra fixa do sistema já fica fora do canvas do app.
 
+Chame `A.init({ navigation: true })` antes de calcular o layout. A partir do CelerKit 1.2, `A.L` e `A.layout.bounds()` deixam espaço para deslizar de baixo para cima quando a barra está oculta. A barra fixa já fica fora do canvas. Na consulta `A.caps.probe()`, `h` indica a altura útil em pixels e `screenH` a altura total do painel. O cabeçalho padrão de 40 unidades de `A.widgets.header` entrega o Voltar do sistema no campo `back`. Trate esse retorno na tela atual. Em firmware anterior, a seta do cabeçalho continua funcionando.
+
 `columns(rect, minWidthPx, gap)` calcula quantas colunas cabem, com mínimo de uma. Só a largura mínima da coluna usa **pixels físicos**. O espaçamento e os retângulos dos widgets usam as coordenadas do canvas. `cell(rect, cols, rows, index, gap)` numera as células por linha a partir de zero e distribui os pixels restantes até a última borda.
 
 ```js
 var A = require("celeros.app");
 require("celeros.app.layout");
+A.init({ navigation: true });
 var body = A.layout.bounds({ top: 40, bottom: 48 });
 var cols = Math.min(2, A.layout.columns(body, 200, 6));
 var timer = A.layout.cell(body, cols, 2 / cols, 0, 6);

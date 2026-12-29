@@ -55,7 +55,11 @@ declare namespace A {
      */
     function run(screens: { [nome: string]: Screen }, first: string, opts?: RunOpts): void;
     /** Cacheia tema+layout (e o inset do vidro redondo); re-chame apos mudar. */
-    function init(): void;
+    function init(opts?: { navigation?: boolean }): typeof A;
+    /** Altura física da barra, zero sem navegação do sistema. */
+    const navigation: number;
+    /** Margem inferior virtual para iniciar o gesto na barra automática. */
+    const gesture: number;
     /** Header com voltar; true = toque no voltar (a tela devolve A.BACK). */
     function header(title: string, o?: { back?: boolean; sub?: string }): boolean;
     /** UM frame de "ocupado" antes de uma chamada bloqueante. */

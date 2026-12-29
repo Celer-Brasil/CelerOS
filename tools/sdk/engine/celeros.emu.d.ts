@@ -34,6 +34,8 @@ interface EmuMenuExtra {
 
 interface EmuConfig {
     title: string;
+    /** Mantém os controles fora da origem do gesto do sistema. */
+    navigation?: boolean;
     /** Nome do blob .bin do S3. No S31 a casca usa o irmao _s31.bin. */
     coreFile: string;
     scratchKB?: (romBytes: number, s31: boolean) => number;

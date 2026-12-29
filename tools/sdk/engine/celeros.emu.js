@@ -167,7 +167,9 @@ function run(cfg)
     // SEL/STA (ou SEL/RESET): pilulas no meio de baixo
     var SS_W = Math.round(W * 0.130);
     var SS_H = Math.round(H * 0.052);
-    var SS_Y = H - Math.round(SS_H * 1.6);
+    // Canvas nativo: a barra e retratil mesmo se a preferencia for fixa.
+    var gesture = cfg.navigation ? Math.ceil((info.navigationBarHeight || 0) / 4) : 0;
+    var SS_Y = H - SS_H - Math.max(gesture + 4, Math.round(SS_H * 0.6));
     var SEL_X = Math.round(W * 0.275);
     var STA_X = Math.round(W * 0.415);
 
@@ -1012,7 +1014,8 @@ function run(cfg)
             var by = LIST_TOP + Math.round((vh - bh) * listOff / (total - vh));
             S.fillRect(W - 4, by, 3, bh, 0x4208);
         }
-        txtCenter("toque abre - arraste rola - gamepad: A abre", W / 2, H - 14, 0x3186);
+        txtCenter(gesture ? "Deslize do centro da base para navegar" :
+            "toque abre - arraste rola - gamepad: A abre", W / 2, H - 14, 0x3186);
     }
     function rowArrived(y)
     {
@@ -1500,7 +1503,7 @@ function run(cfg)
 }
 
 module.exports = {
-    version: "0.4.2",  // syncPcm: ritmo pelo PCM aceito na tela direta.
+    version: "0.5.0",
                        // 0.4.1: S31: blob RV32 e controles em paineis de 1024 px.
                        // 0.4.0: botoes X/Y/L/R opcionais (losango + ombros; bits
                        // 8-15 do controle no FRAME em arg >> 16), SRAM com bateria

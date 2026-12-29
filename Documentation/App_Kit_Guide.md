@@ -53,11 +53,14 @@ Declare `"celeros.app.layout": "^1.0.0"` in the app dependencies. Compute the re
 
 `bounds({ top, bottom, pad })` returns the usable rectangle in canvas coordinates. The two bands default to zero and padding defaults to 4. Use `pad: 0` to reach the edge of a rectangular panel. Rounded panels keep their corner inset. The fixed system topbar is already outside the app canvas.
 
+Call `A.init({ navigation: true })` before computing the layout. With CelerKit 1.2, `A.L` and `A.layout.bounds()` leave room for the upward gesture on a hidden navigation bar. A fixed bar already sits outside the canvas. The cached `A.caps.probe().h` is the available height in pixels and `screenH` is the full panel height. Standard 40-unit `A.widgets.header` headers forward system Back through their existing `back` result. Keep handling that result in the current screen. On older firmware the on-screen arrow still works.
+
 `columns(rect, minWidthPx, gap)` returns how many columns fit, with a minimum of one. Only the minimum column width uses **physical pixels**. The gap and the rectangles passed to widgets use canvas units. `cell(rect, cols, rows, index, gap)` numbers cells from zero in row order and distributes leftover pixels to reach the last edge.
 
 ```js
 var A = require("celeros.app");
 require("celeros.app.layout");
+A.init({ navigation: true });
 var body = A.layout.bounds({ top: 40, bottom: 48 });
 var cols = Math.min(2, A.layout.columns(body, 200, 6));
 var timer = A.layout.cell(body, cols, 2 / cols, 0, 6);

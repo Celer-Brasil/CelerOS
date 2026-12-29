@@ -18,7 +18,7 @@
 var A=require('celeros.app');
 
 A.caps={
-version:'1.0.0',
+version:'1.1.0',
 _c:null,
 
 probe:function(){
@@ -32,7 +32,8 @@ var c={
 api:d,
 board:a.board||'',
 w:a.screenW||240,
-h:a.screenH||320,
+h:a.appHeight||a.screenH||320,
+screenH:a.screenH||320,
 inset:a.inset||0,
 shape:a.shape||'rect',
 psram:g,

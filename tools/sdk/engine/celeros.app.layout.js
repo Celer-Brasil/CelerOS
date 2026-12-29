@@ -20,7 +20,7 @@ function fitGap(length, count, gap) {
 }
 
 A.layout = {
-    version: '1.1.0',
+    version: '1.2.0',
 
     // Largura virtual que ocupa a mesma distancia fisica que uma altura.
     // Usa os dois eixos do painel, inclusive quando o canvas ja e nativo.
@@ -45,7 +45,7 @@ A.layout = {
         var insetY = Math.ceil(caps.inset * caps.w / 240 * h / caps.h);
         var x = Math.min(Math.floor(w / 2), Math.max(pad, insetX));
         var y = Math.min(h, Math.max(insetY, pixels(o.top) + pad));
-        var bottom = Math.max(insetY, pixels(o.bottom) + pad);
+        var bottom = Math.max(insetY, pixels(o.bottom) + pad + (A.gesture || 0));
         return { x: x, y: y, w: w - 2 * x, h: Math.max(0, h - y - bottom) };
     },
 

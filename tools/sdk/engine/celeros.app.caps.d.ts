@@ -9,7 +9,10 @@ declare namespace A {
         board: string;
         /** vidro fisico (o espaco JS continua 240x320) */
         w: number;
+        /** Altura útil do canvas em pixels, exclui a barra fixa. */
         h: number;
+        /** Altura física do painel. */
+        screenH: number;
         inset: number;
         shape: string;
         /** PSRAM presente (totalPSRAM > 0) */

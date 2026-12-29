@@ -53,7 +53,7 @@ function pressIn(x, y, w, h) {
 }
 
 A.widgets = {
-    version: '1.1.0',
+    version: '1.2.0',
 
     // botao com icone (o A.style.button delega para ca quando ha icone).
     // Sem icone o caminho nativo do style (UI.button) e melhor: ele tem
@@ -126,7 +126,7 @@ A.widgets = {
     header: function (title, o) {
         o = o || {};
         var T = A.style.T;
-        var h = o.h === undefined ? 40 : o.h;
+        var h = o.h || 40;
         var bg = o.bg === undefined ? T.card : o.bg;
         var back = o.back !== false;
         var acts = o.actions || [];
@@ -134,22 +134,31 @@ A.widgets = {
         var asz = h - 12;
         var agap = 4;
         var right = 240 - headerPad;
+        // O cabecalho nativo registra Voltar no sistema em cada quadro.
+        // Reserve a direita para as acoes e mantenha o mesmo retorno do kit.
+        var sys = A.navigation && back && h === 40;
         var tx = headerPad + (back ? 22 : 0);
         var room = right - tx;
         var subW = o.sub && !n ? Math.min(UI.measure(o.sub, 'caption'), Math.floor(room / 2)) : 0;
         var titleW = room - n * (asz + agap) - (subW ? subW + agap : 0);
-        UI.card(0, 0, 240, h, { color: bg, radius: 0, stroke: false });
-        if (o.full) {
-            if (T.grad) S.fillGradient(0, 0, 240, h, S.mixColor(bg, 0xFFFF, 5), bg, 0);
-            S.fillRect(0, h - 1, 240, 1, T.stroke);
-        }
-        if (back) A.icons.draw('back', headerPad - 2, Math.round((h - 18) / 2), 18, { color: T.accent });
-        if (titleW > 0) UI.text(title, tx, Math.round((h - UI.lineHeight('title')) / 2),
-                { role: 'title', color: T.text, bg: bg, w: titleW, lines: 1 });
-        if (subW) {
-            UI.text(o.sub, right, Math.round((h - UI.lineHeight('caption')) / 2),
-                    { role: 'caption', align: 'right', color: T.textDim, bg: bg,
-                      w: subW, lines: 1 });
+        var hit;
+        if (sys) {
+            hit = A.header(title, { sub: n ? '' : o.sub });
+        } else {
+            UI.card(0, 0, 240, h, { color: bg, radius: 0, stroke: false });
+            if (o.full) {
+                if (T.grad) S.fillGradient(0, 0, 240, h, S.mixColor(bg, 0xFFFF, 5), bg, 0);
+                S.fillRect(0, h - 1, 240, 1, T.stroke);
+            }
+            if (back) A.icons.draw('back', headerPad - 2, Math.round((h - 18) / 2), 18, { color: T.accent });
+            if (titleW > 0) UI.text(title, tx, Math.round((h - UI.lineHeight('title')) / 2),
+                    { role: 'title', color: T.text, bg: bg, w: titleW, lines: 1 });
+            if (subW) {
+                UI.text(o.sub, right, Math.round((h - UI.lineHeight('caption')) / 2),
+                        { role: 'caption', align: 'right', color: T.textDim, bg: bg,
+                          w: subW, lines: 1 });
+            }
+            hit = back && tapIn(0, 0, headerPad + 36, h);
         }
         var action = null;
         for (var i = 0; i < n; i++) {
@@ -159,9 +168,8 @@ A.widgets = {
                 action = acts[i].id;
             }
         }
-        var isBack = back && tapIn(0, 0, headerPad + 36, h);
-        UI.cardEnd();
-        return { back: isBack, action: action };
+        if (!sys) UI.cardEnd();
+        return { back: hit, action: action };
     },
 
     // anel/medidor (frac 0..1); label opcional no centro

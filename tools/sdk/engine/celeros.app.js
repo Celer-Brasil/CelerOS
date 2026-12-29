@@ -36,10 +36,11 @@
 // 1.1.0: A.L respeita o inset/shape do vidro (relogio redondo): x/w/bottom
 // encolhem pela margem segura; em tela retangular (inset 0) os valores sao
 // os de sempre (x=8,w=224,top=48,bottom=312).
+// 1.2.0: A.init({navigation:true}) protege a borda do gesto do sistema.
 // 1.1.1: A.full espelha o frame corrente (UI.begin) para o A.style.custom
 // cair no caminho base (sem UI.custom nativo na CYD) sem mudar a API.
 
-var A = { version: '1.1.1' };
+var A = { version: '1.2.0' };
 
 // sentinelas de roteamento (strings/chars: nada de Symbol no ES5)
 A.BACK = '..';
@@ -51,25 +52,27 @@ A._marks = {};      // marcas do A.every, por chave
 A._cs = {};         // assinaturas do A.custom no caminho base (CYD)
 A._ctx = { full: false, now: 0, entered: false };   // ctx reciclado por frame
 
-// pilha com teto: apps reais navegam poco; estourar e bug de roteamento
-var MAX_STACK = 8;
-
 // ---- tema/layout -----------------------------------------------------------
 // A.init() cacheia o tema (A.T) e o layout virtual (A.L). Chame de novo
 // para re-ler o tema (ex.: o app de Ajustes mudou o esquema de cores).
 A.T = null;
 A.L = null;
 A.full = false;     // frame corrente e total (o A.style.custom usa no fallback)
-A.init = function () {
+A.init = function (opts) {
     A.T = System.theme();
     // margem segura do vidro redondo em coords virtuais (0 no retangular)
-    var ins = 0;
-    try { ins = (System.getInfo() || {}).inset || 0; } catch (e) { ins = 0; }
-    var m = Math.round(ins / 2);
+    var i = {};
+    try { i = System.getInfo() || i; } catch (e) {}
+    var m = Math.round((i.inset || 0) / 2);
+    // A barra fixa ja ficou fora do canvas. Na automatica proteger apenas
+    // a origem do gesto (1/4 da barra em pixels), em unidades 240x320.
+    A.navigation = (opts && opts.navigation && i.navigationBarHeight) || 0;
+    A.gesture = A.navigation && i.screenH && i.appHeight === i.screenH ?
+        Math.ceil(A.navigation * 80 / i.screenH) : 0;
     // espaco virtual fixo (header de 40px + folga); no redondo o conteudo
     // encolhe pela margem segura e nao encosta na borda
     A.L = { x: 8 + m, y: 48, w: 224 - 2 * m, top: 48,
-            bottom: 312 - m, cx: 120 };
+            bottom: 312 - m - A.gesture, cx: 120 };
     return A;
 };
 
@@ -102,9 +105,8 @@ A.custom = function (id, x, y, w, h, sig, draw, o) {
 A.run = function (screens, first, opts) {
     if (!A.T) A.init();
     opts = opts || {};
-    A._stack.length = 0;
-    var cur = first;
-    var prev = null;
+    var stack = A._stack, cur = first, prev, c = A._ctx;
+    stack.length = 0;
     for (;;) {
         var fn = screens[cur];
         if (!fn) {                       // tela ausente: guard p/ a primeira
@@ -112,29 +114,24 @@ A.run = function (screens, first, opts) {
             fn = screens[cur];
             if (!fn) return;
         }
-        var c = A._ctx;
-        if (cur !== prev) {
+        c.entered = cur !== prev;
+        if (c.entered) {
             prev = cur;
-            UI.invalidate();             // moldura nova para a tela que entra
-            c.entered = true;
-        } else {
-            c.entered = false;
+            UI.invalidate();
         }
         c.now = System.millis();
-        c.full = UI.begin(A.T.bg);
-        A.full = c.full;
+        A.full = c.full = UI.begin(A.T.bg);
         var r = fn(c);
         UI.end(typeof opts.fps === 'number' ? opts.fps : (fn.fps || 20));
-        if (r === A.EXIT) { System.exitApp(); return; }
+        if (r === A.EXIT || (r === A.BACK && !stack.length)) return A.exit();
         if (r === A.BACK) {
-            if (!A._stack.length) { System.exitApp(); return; }
-            cur = A._stack.pop();
+            cur = stack.pop();
             prev = null;                 // re-entrada da tela que volta
             continue;
         }
         if (typeof r === 'string' && r !== cur && screens[r]) {
-            if (A._stack.length >= MAX_STACK) A._stack.shift();
-            A._stack.push(cur);
+            if (stack.length >= 8) stack.shift();
+            stack.push(cur);
             cur = r;
         }
         // undefined / o proprio nome / nome desconhecido: fica
@@ -145,26 +142,21 @@ A.run = function (screens, first, opts) {
 // Header com botao voltar; o toque devolve true e a tela decide (o padrao
 // e devolver A.BACK: pop na pilha, encerra na raiz). o = { back:false, sub }.
 A.header = function (title, o) {
-    if (!o) o = {};
-    return UI.header(title, { sub: o.sub, back: o.back !== false });
+    return UI.header(title, { sub: o && o.sub, back: !o || o.back !== false });
 };
 
 // ---- overlays --------------------------------------------------------------
 // A.busy desenha UM frame de "ocupado" e VOLTA: chame antes da chamada
 // bloqueante (Net, FS, AI) — a tela congela nesse desenho enquanto trava.
 A.busy = function (msg) {
-    UI.invalidate();
-    UI.begin();
-    UI.header(msg || 'Aguarde...', { back: false });
-    UI.spinner(120, 170, 18);
-    UI.end(10);
+    A.progress(-1, msg || 'Aguarde...');
 };
 
 // Idem com barra de progresso (p 0..100). p < 0 = indeterminado (spinner).
 A.progress = function (p, msg) {
     UI.invalidate();
     UI.begin();
-    UI.header(msg || 'Baixando...', { back: false });
+    UI.header(msg || 'Baixando...');
     if (p >= 0) {
         UI.progress(40, 150, 160, 12, p);
         UI.text((p | 0) + '%', 120, 174, { align: 'center', role: 'caption', color: A.T.textDim });
@@ -174,23 +166,30 @@ A.progress = function (p, msg) {
     UI.end(10);
 };
 
+function dialog(title, h) {
+    UI.invalidate();
+    UI.begin(A.T.bg);
+    if (UI.header(title, { back: !!A.navigation })) {
+        UI.end(0);
+        return true;
+    }
+    UI.card(20, 90, 200, h);
+}
+
 // Telas de resultado: desenham o card e ESPERAM o toque em OK (laco proprio,
 // como os dialogos nativos). lines = texto ou array de linhas.
 A._result = function (title, lines, color) {
     if (typeof lines === 'string') lines = [lines];
-    var Sys = System;
+    var S = System;
     for (;;) {
-        UI.invalidate();
-        UI.begin(A.T.bg);
-        UI.header('', { back: false });
-        UI.card(20, 90, 200, 160);
-        Sys.fillCircle(120, 130, 18, color);
+        if (dialog('', 160)) return;
+        S.fillCircle(120, 130, 18, color);
         if (color === A.T.err) {
-            Sys.drawWideLine(112, 122, 128, 138, 3, 0xFFFF);
-            Sys.drawWideLine(128, 122, 112, 138, 3, 0xFFFF);
+            S.drawWideLine(112, 122, 128, 138, 3, 0xFFFF);
+            S.drawWideLine(128, 122, 112, 138, 3, 0xFFFF);
         } else {
-            Sys.drawWideLine(110, 130, 117, 140, 3, 0xFFFF);
-            Sys.drawWideLine(117, 140, 133, 119, 3, 0xFFFF);
+            S.drawWideLine(110, 130, 117, 140, 3, 0xFFFF);
+            S.drawWideLine(117, 140, 133, 119, 3, 0xFFFF);
         }
         UI.text(title, 120, 160, { align: 'center', w: 176, lines: 2 });
         if (lines && lines.length) {
@@ -210,13 +209,10 @@ A.ok = function (title, lines) { A._result(title, lines, A.T.ok); };
 // a tela do app volta no frame seguinte.
 A.wifiWait = function (msg) {
     for (;;) {
-        var on = false;
+        var on;
         try { on = Net.isConnected(); } catch (e) { return false; }
         if (on) return true;
-        UI.invalidate();
-        UI.begin(A.T.bg);
-        UI.header('Wi-Fi', { back: false });
-        UI.card(20, 90, 200, 120);
+        if (dialog('Wi-Fi', 120)) return false;
         UI.spinner(120, 128, 14);
         UI.text(msg || 'Esperando a rede voltar...', 120, 154, { align: 'center', w: 176,
                                                                  lines: 3, role: 'caption', color: A.T.textDim });
@@ -232,9 +228,7 @@ A.wifiWait = function (msg) {
 // dentro do frame e mais simples e nao gasta o pool de 8 timers).
 A.now = function () { return System.millis(); };
 A.every = function (ms, key) {
-    var now = System.millis();
-    var k = key || '_';
-    var last = A._marks[k];
+    var now = A.now(), k = key || '_', last = A._marks[k];
     if (last === undefined || now - last >= ms) { A._marks[k] = now; return true; }
     return false;
 };

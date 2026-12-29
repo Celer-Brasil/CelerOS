@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 68
+### Nível de API: 69
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -167,6 +167,8 @@ para o SO do ESP32.
     consome só o dedo primário — os secundários chegam limpos ao app.
 
 #### `System.getInfo()`
+- Com a permissão `system`, a API 69 inclui `debugPort` (zero quando indisponível), `debugEnabled` (preferência salva), `debugListening` (serviço de rede em escuta) e `hasJsDebugger` (depurador Duktape compilado). Firmwares com USB Host também retornam `usbDeviceCount`. Consulte `hasUsbHost` antes de interpretar a contagem.
+- `System.shellActive()` informa se há uma sessão de rede autenticada. Após confirmação, use `System.setting("bridge_wifi", "0")` para fechar sessões e descoberta pela rede ou `"1"` para reativar. Vem ligado por padrão. A mudança é persistente e a tarefa de rede a aplica de forma assíncrona. Confira o retorno da gravação e atualize o estado. Desligar pode interromper o único console remoto disponível.
 - **Retorna:** `Object` -> `{ totalRAM, freeRAM, minFreeRAM, maxAllocRAM, cpuFreqMHz, chipModel, chipCores, chipRevision, flashSize, uptimeMs, appRAM }` (Integers, exceto chipModel: String)
 - **Descrição:** devolve um objeto com o estado atual do hardware ESP32,
   incluindo uso de memória, velocidade de CPU e especificações. Útil para

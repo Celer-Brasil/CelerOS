@@ -33,6 +33,9 @@ function epIn(iface) {
 
 function closeKbd() {
   if (!kbd) return;
+  // Soltar so as teclas deste driver. Input.clear apagaria outros HIDs.
+  for (var i = 0; i < kbd.keys.length; i++) Input.key(kbd.keys[i], 0, false);
+  pushMods(kbd.mods, 0);
   USB.unlisten(kbd.addr, kbd.ep);
   USB.release(kbd.addr, kbd.iface);
   kbd = null;
@@ -40,6 +43,7 @@ function closeKbd() {
 
 function closeMouse() {
   if (!mouse) return;
+  if (mouse.buttons) Input.move(mouse.x, mouse.y, 0);
   USB.unlisten(mouse.addr, mouse.ep);
   USB.release(mouse.addr, mouse.iface);
   mouse = null;
@@ -51,7 +55,7 @@ function openDev(dev, proto) {
   var ep = epIn(f);
   if (ep < 0) return null;
   if (!USB.claim(dev.addr, f.n, f.alt)) return null;
-  return { addr: dev.addr, iface: f.n, ep: ep };
+  return { addr: dev.addr, vid: dev.vid, pid: dev.pid, iface: f.n, ep: ep };
 }
 
 // Modificadores do boot report -> usage IDs 0xE0..0xE7 (Ctrl/Shift/Alt/GUI).
@@ -72,10 +76,16 @@ function has(arr, v) {
 
 function pollKeyboard() {
   var r;
-  while ((r = USB.read(kbd.addr, kbd.ep)) !== null) {
+  for (var n = 0; n < 8 && (r = USB.read(kbd.addr, kbd.ep)) !== null; n++) {
+    if (r.length < 8) continue;
     var mods = r[0] || 0;
     var keys = [];
-    for (var i = 2; i < 8 && i < r.length; i++) if (r[i]) keys.push(r[i]);
+    // 1..3 sao codigos de erro (rollover, POST, indefinido).
+    for (var i = 2; i < 8; i++) {
+      if (r[i] && r[i] < 4) break;
+      if (r[i] && !has(keys, r[i])) keys.push(r[i]);
+    }
+    if (i < 8) continue;
     pushMods(kbd.mods, mods);
     // solta primeiro: uma tecla que saiu e voltou no mesmo report nao existe
     for (var a = 0; a < kbd.keys.length; a++) {
@@ -96,7 +106,8 @@ function s8(v) {
 
 function pollMouse() {
   var r;
-  while ((r = USB.read(mouse.addr, mouse.ep)) !== null) {
+  for (var n = 0; n < 8 && (r = USB.read(mouse.addr, mouse.ep)) !== null; n++) {
+    if (r.length < 3) continue;
     mouse.buttons = r[0] || 0;
     mouse.x += s8(r[1] || 0);
     mouse.y += s8(r[2] || 0);
@@ -117,7 +128,7 @@ function driverOn() {
 
 function scan(force) {
   var now = System.millis();
-  if (!force && now - lastScan < 2000) return;
+  if (!force && lastScan && now >= lastScan && now - lastScan < 2000) return;
   lastScan = now;
   if (!driverOn()) { closeKbd(); closeMouse(); return; }
   var devs = USB.devices();
@@ -126,8 +137,8 @@ function scan(force) {
 
   for (i = 0; i < devs.length; i++) {
     var d = devs[i];
-    if (kbd && d.addr === kbd.addr) seenK = true;
-    if (mouse && d.addr === mouse.addr) seenM = true;
+    if (kbd && d.addr === kbd.addr && d.vid === kbd.vid && d.pid === kbd.pid) seenK = true;
+    if (mouse && d.addr === mouse.addr && d.vid === mouse.vid && d.pid === mouse.pid) seenM = true;
   }
   if (kbd && !seenK) closeKbd();
   if (mouse && !seenM) closeMouse();
@@ -165,7 +176,14 @@ function tick() {
   if (typeof USB === "undefined" || typeof Input === "undefined") return;
   var dirty = false;
   var ev;
-  while ((ev = USB.poll()) !== null) dirty = true;
+  while ((ev = USB.poll()) !== null) {
+    // Remocao e volta no mesmo tick podem reutilizar ate o mesmo endereco.
+    if (ev.type === "remove") {
+      if (kbd && kbd.addr === ev.addr) closeKbd();
+      if (mouse && mouse.addr === ev.addr) closeMouse();
+    }
+    dirty = true;
+  }
   scan(dirty);
   if (kbd) pollKeyboard();
   if (mouse) pollMouse();

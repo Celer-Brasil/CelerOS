@@ -45,6 +45,9 @@ uint16_t port();
 
 // Estado para o comando "bridge" do shell.
 bool listening();
+/** Preferencia persistente do transporte de rede. A task fecha seus proprios sockets. */
+void reloadSettings();
+bool enabled();
 
 }  // namespace DebugBridge
 

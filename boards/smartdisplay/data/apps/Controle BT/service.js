@@ -40,6 +40,8 @@ var curKind = "";
 var ativo = false;        // algum decoder montado
 var cur = { x: 120, y: 160 };
 var mouseButtons = 0;
+var heldKeys = [];
+var paused = false;
 var autoDev = "";         // alvo adotado quando nao ha escolha no Ajustes
 
 function prefBool(k, def) {
@@ -56,12 +58,22 @@ function prefStr(k, def) {
 }
 
 function relerPrefs() {
+    var prev = cfg.dev, wasOn = cfg.on;
     cfg.on = prefBool("bt_on", true);
     cfg.ptr = prefBool("bt_ptr", true);
     cfg.mouse = prefBool("mouse_on", true);
     var sp = parseInt(prefStr("mouse_speed", "2"), 10);
     cfg.speed = (sp >= 1 && sp <= 3) ? sp : 2;
     cfg.dev = prefStr("bt_dev", "");
+    if (prev !== cfg.dev || wasOn !== cfg.on) {
+        autoDev = "";
+        ultPares = ultTent = -60000;
+        backoff = 15000;
+    }
+    if (mouseButtons && !(gp ? cfg.ptr : cfg.mouse)) {
+        Input.move(cur.x, cur.y, 0);
+        mouseButtons = 0;
+    }
 }
 relerPrefs();
 
@@ -109,28 +121,23 @@ function alvo() {
 }
 
 function resetDecoder() {
-    var was = ativo;
+    // Soltar apenas o estado produzido por este driver. Um teclado BLE
+    // nao deve apagar teclas USB, zerar o pad ou mover o ponteiro.
+    if (gp) Input.pad({ buttons: 0, dpad: 0, lx: 0, ly: 0, rx: 0, ry: 0 });
+    if (mouseButtons) Input.move(cur.x, cur.y, 0);
+    mouseButtons = 0;
+    for (var i = 0; i < heldKeys.length; ++i) Input.key(heldKeys[i], 0, false);
+    heldKeys = [];
     gp = null;
     hd = null;
     curAddr = "";
     curKind = "";
     ativo = false;
-    if (was) {
-        // device trocado: o canal do pad guardava o ultimo estado — um botao
-        // que estava apertado na troca continuaria "preso" no launcher
-        try { Input.pad({ buttons: 0, dpad: 0, lx: 0, ly: 0, rx: 0, ry: 0 }); } catch (e) {}
-        try { Input.move(cur.x, cur.y, 0); } catch (e2) {}
-    }
-    return was;
 }
 
 // devolve o barramento (driver desligado, sem device ou sem BT)
 function solta() {
-    if (resetDecoder()) {
-        try { Input.move(cur.x, cur.y, 0); } catch (e) {}
-        try { Input.clear(); } catch (e2) {}
-        mouseButtons = 0;
-    }
+    if (ativo) resetDecoder();
 }
 
 // monta o decoder do tipo do device conectado; true = pronto para drenar
@@ -151,7 +158,7 @@ function montaDecoder(st) {
         else gp = G.setup();
     }
     ativo = !!(gp || hd);
-    if (ativo) {
+    if (ativo && (gp ? cfg.ptr : cfg.mouse && curKind !== "kbd")) {
         // ponteiro no centro a cada device novo (mouse e pad)
         cur.x = 120;
         cur.y = 160;
@@ -170,15 +177,17 @@ function drena() {
         if (cfg.ptr) {
             cur = drv.toPointer(s, cur, TICK_MS);
             Input.move(cur.x, cur.y, cur.click);
+            mouseButtons = cur.click;
         }
         return;
     }
     if (!hd) return;
     var r;
-    while ((r = BT.read()) !== null) {
+    for (var n = 0; n < 8 && (r = BT.read()) !== null; ++n) {
         var out = hd.feed(r);
         if (!out) continue;
         if (out.kbd) {
+            heldKeys = out.kbd.keys;
             // solta antes de apertar: deixa o diff do campo na ordem certa
             for (i = 0; i < out.kbd.released.length; i++) {
                 Input.key(out.kbd.released[i], out.kbd.mods, false);
@@ -206,13 +215,23 @@ setInterval(function () {
         if (typeof Input === "undefined") return;   // superficie sem a perm
         if (typeof BT === "undefined") { solta(); return; }
         if (!cfg.on) { solta(); return; }
+        // Sem alvo, acordar a cada 2 s, sem consultar NVS a 40 Hz.
+        if (!paused && !ativo && !cfg.dev && !autoDev && !passou(ultPares, 2000)) return;
         if (busyFresh()) {
             // Ajustes/painel no radio: alem de pausar, SOLTA o canal — o
             // pareamento derruba o enlace e o pad podia deixar botao/dpad
             // "presos" no estado do bus (foco andando sozinho no launcher)
             // enquanto a janela de 60 s vale.
-            resetDecoder();
+            paused = true;
+            solta();
             return;
+        }
+        if (paused) {
+            paused = false;
+            autoDev = "";
+            ultPares = -60000;
+            relerPrefs();
+            if (!cfg.on) return;
         }
 
         var dev = alvo();
@@ -220,10 +239,14 @@ setInterval(function () {
 
         var st = BT.state();
         if (st.phase !== "ready" || st.addr !== dev) {
-            if (resetDecoder()) {
-                try { Input.move(cur.x, cur.y, 0); } catch (e) {}
-            }
+            solta();
             if (!passou(ultTent, backoff)) return;
+            // A escolha pode ter mudado entre duas leituras periodicas.
+            // Revalidar o bond adotado antes de reconectar um HID esquecido.
+            relerPrefs();
+            if (!cfg.on || busyFresh()) return;
+            if (!cfg.dev && autoDev && passou(ultPares, 2000)) autoDev = "";
+            if (alvo() !== dev) return;
             ultTent = System.millis();
             var r = BT.connect(dev);   // bloqueia (renova a janela do executor)
             if (r && r.ok) {

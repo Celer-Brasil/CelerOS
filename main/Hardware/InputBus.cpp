@@ -79,8 +79,7 @@ Pointer pointer() {
 
 void pushPad(const PadState& st) {
     portENTER_CRITICAL(&s_mux);
-    s_pad = st;
-    s_pad.seq = s_pad.seq + 1;
+    s_pad.publish(st);
     portEXIT_CRITICAL(&s_mux);
 }
 

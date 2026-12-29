@@ -8,7 +8,7 @@
 
 // O escopo local permite ao jsmin encurtar os nomes das telas sem
 // atingir globais do runtime. Mantem o pacote com deps abaixo de 64 KB.
-(function () {
+(function (System, UI) {
 var A = require("celeros.app");
 require("celeros.app.style");
 require("celeros.app.icons");
@@ -18,12 +18,15 @@ require("celeros.app.rows");
 require("celeros.app.layout");   // tambem carrega A.caps
 A.init();
 A.style.preset("soft");
-var T = A.style.T;
+// Referencias locais para manter o pacote e as deps dentro de 64 KiB.
+var form = A.form, style = A.style;
+var actionRow = form.action, field = form.info, section = form.secao;
+var T = style.T;
 var area = A.layout.bounds({ top: 40 });
 var LX = area.x, LW = area.w, TOP = area.y, BOT = area.y + area.h;
 // O menu usa o painel inteiro. Formularios de uma coluna mantem o valor
 // perto do rotulo, inclusive no painel de 7 polegadas.
-var cols = Math.min(4, A.layout.columns(area, 200, 4));
+var cols = Math.min(2, A.layout.columns(area, 330, 4));
 var formArea = A.layout.constrain(area, 736);
 A.L.x = formArea.x;
 A.L.w = formArea.w;
@@ -61,12 +64,12 @@ function fmtUptime(ms) {
 function info() {
     try { return System.getInfo() || {}; } catch (e) { return {}; }
 }
-// card do A.style com o frame corrente (sombra/gradiente so no frame cheio)
+// card do style com o frame corrente (sombra/gradiente so no frame cheio)
 function card(c, x, y, w, h, draw) {
-    A.style.card(x, y, w, h, { full: c.full, draw: draw });
+    style.card(x, y, w, h, { full: c.full, draw: draw });
 }
 
-// Linha "rotulo ........ valor" dentro de um card do A.style
+// Linha "rotulo ........ valor" dentro de um card do style
 function infoRow(q, label, value, y, col) {
     UI.text(label, q.x, y, { role: "caption", color: T.textDim, bg: q.bg,
                              w: q.w - 110, lines: 1 });
@@ -188,7 +191,7 @@ function parear(kind) {
             nomes.push((lista[i].name || lista[i].addr) + " · " +
                        kindName(lista[i].kind || kindApp(lista[i].appearance)));
         }
-        var sel = A.form.pick("Escolha o dispositivo", nomes);
+        var sel = form.pick("Escolha o dispositivo", nomes);
         if (sel < 0) { btFree(); return; }
         A.busy("Conectando...");
         var r = BT.connect(lista[sel].addr);
@@ -216,7 +219,7 @@ function testeMouse() {
         try { q = Input.pointer(); } catch (e) {}
         // card 146: a legenda x/y em +108 (fixa sob a dica de 2 linhas) termina
         // em +123 e estourava o piso interno (+112) pintando em cima da borda
-        A.style.card(LX, TOP, LW, 146, {
+        style.card(LX, TOP, LW, 146, {
             draw: function (c) {
                 UI.text("Mova o mouse e clique no botão abaixo.", c.x, c.y,
                         { role: "caption", color: T.textDim, bg: c.bg, w: c.w,
@@ -228,7 +231,7 @@ function testeMouse() {
                                           bg: c.bg, w: c.w, id: "mxy" });
             }
         });
-        if (A.style.button("Clique aqui (" + cliques + ")", LX, TOP + 158, LW, 44))
+        if (style.button("Clique aqui (" + cliques + ")", LX, TOP + 158, LW, 44))
             cliques++;
         UI.end(20);
     }
@@ -280,7 +283,7 @@ function validPin(p) {
     return /^[0-9]{4,6}$/.test(String(p));
 }
 function flowNewPin() {
-    var p1 = A.form.askText("Novo PIN (4-6 dígitos)", { hint: "num", mask: true });
+    var p1 = form.askText("Novo PIN (4-6 dígitos)", { hint: "num", mask: true });
     // CANCELAR (X) devolve null com nullOnCancel: sem este corte o cancelar
     // caia no alerta "PIN inválido" (validPin(null) e falso) e o cancelar do
     // Confirmar em "Os PINs não conferem". O "" (OK com o campo vazio)
@@ -290,7 +293,7 @@ function flowNewPin() {
         UI.alert("Segurança", "PIN inválido: use 4 a 6 dígitos");
         return false;
     }
-    var p2 = A.form.askText("Confirmar PIN", { hint: "num", mask: true });
+    var p2 = form.askText("Confirmar PIN", { hint: "num", mask: true });
     if (p2 === null || p2 === undefined) return false;
     if (p1 !== p2) {
         UI.alert("Segurança", "Os PINs não conferem");
@@ -304,7 +307,7 @@ function flowNewPin() {
     return true;
 }
 function askPin(title) {
-    var cur = A.form.askText(title, { hint: "num", mask: true });
+    var cur = form.askText(title, { hint: "num", mask: true });
     // CANCELAR (null/undefined, mesmo corte do flowNewPin) sai calado: sem
     // o undefined o X do teclado virava o alerta "PIN incorreto"
     if (cur === null || cur === undefined || cur === "") return false;
@@ -329,7 +332,7 @@ var hasKeyring = typeof System.keyringList === "function" && typeof Net !== "und
                  typeof Net.hasToken === "function";
 
 function panel(label, pkg, sub) {
-    return A.form.action(label, function () { System.launchApp(pkg); }, { sub: sub });
+    return actionRow(label, function () { System.launchApp(pkg); }, { sub: sub });
 }
 
 // ---- menu principal --------------------------------------------------------
@@ -345,21 +348,21 @@ function buildMenu() {
     var cv = conectado();
     var fone = HAS_FONES && System.btAudio("state").phase === "ready";
     a.push({ label: "Bluetooth", icon: "bluetooth", a: "bluetooth",
-             right: fone ? "Fones" : cv ? kindName(cv.kind) : HAS_FONES ? "HID e áudio" :
+             tags: "fone parear", right: fone ? "Fones" : cv ? kindName(cv.kind) : HAS_FONES ? "Áudio" :
                     HAS_HID ? "HID" : "Indisponível",
              rightColor: fone || cv ? T.ok : T.textDim });
     a.push({ label: "Aplicativos", icon: "apps", a: "apps" });
     a.push({ label: "Segurança", icon: "shield", right: hasKeyring ?
              (System.pinState() > 0 ? "PIN e chaveiro" : "Chaveiro") : (System.pinState() > 0 ? "PIN" : ""),
-             rightColor: T.ok, a: "security" });
+             rightColor: T.ok, tags: "chaveiro pin senha", a: "security" });
     a.push({ label: "Hora e fuso", icon: "clock", right: System.getTime(), a: "time" });
-    a.push({ label: "Tela", icon: "monitor", a: "display",
+    a.push({ label: "Tela", icon: "monitor", a: "display", tags: "brilho",
              right: System.backlightSupported()
                  ? Math.min(100, Math.max(5, System.getBrightness())) + "%" +
                    (autoBriSupported() && System.getAutoBrightness() ? " auto" : "")
                  : "" });
-    a.push({ label: "Entrada", icon: "gear", a: "input",
-             right: cv ? kindName(cv.kind) : "",
+    a.push({ label: "Dispositivos", icon: "gear", a: "devices", tags: "usb entrada teclado mouse hid controle gamepad",
+             right: cv ? kindName(cv.kind) : "USB e HID",
              rightColor: cv ? T.accent : T.textDim });
     if (typeof System.getVolume === "function")
         a.push({ label: "Som", icon: "speaker", right: System.getVolume() + "%", a: "som" });
@@ -367,57 +370,109 @@ function buildMenu() {
         a.push({ label: "Sensores", icon: "heart", a: "sensors" });
     if (watchSupported()) a.push({ label: "Relógio", icon: "clock", a: "watch" });
     a.push({ label: "Atualização", icon: "search", a: "update" });
-    a.push({ label: "Sistema", icon: "info", right: hasCorePanel || hasAgentPanel || hasWebPanel ? "Serviços e versão" : "v" + System.getOSVersion(), a: "about" });
+    a.push({ label: "Sistema", icon: "info", right: hasCorePanel || hasAgentPanel || hasWebPanel ? "Serviços e versão" : "v" + System.getOSVersion(), tags: "servicos versao", a: "about" });
     if (notifSupported())
         a.push({ label: "Notificações", icon: "alert", right: String(notifList().length), a: "notif" });
+    a.push({ label: "Desenvolvedor", icon: "info", a: "debug", tags: "depuracao debug celerctl" });
+    if (cols === 2) for (var j = 0; j < a.length; ++j) {
+        a[j].sub = a[j].right;
+        delete a[j].right;
+    }
     return a;
 }
 
-function menuTile(item, x, y, w, h) {
-    var wide = cols > 2;
-    // A lista reserva oito unidades em cada lado. Em paisagem apenas
-    // tres bastam, deixando o texto aproveitar o restante da celula.
-    if (wide) { x -= 5; w += 10; }
-    var size = wide ? 22 : 16;
-    var cap = UI.lineHeight("caption"), line = UI.lineHeight("body");
-    var textH = Math.max(line, 2 * cap + 2) + cap + 3;
-    var iconY = y + Math.max(3, Math.floor((h - size - 4 - textH) / 2));
-    A.icons.draw(item.icon, x + (w - size) / 2, iconY, size, { color: T.accent });
-    var labelY = iconY + size + 4;
-    var role = UI.measure(item.label, "body") <= w ? "body" : "caption";
-    UI.text(item.label, x + w / 2, labelY, { role: role, w: w, align: "center", lines: 2 });
-    if (item.right) UI.text(item.right, x + w / 2, labelY + textH - cap,
-                            { role: "caption", color: item.rightColor || T.textDim,
-                              align: "center", w: w, lines: 1 });
+// Busca por funcao ou nome de tela. O PIN ja foi validado em A.run.
+function normalized(t) {
+    return t.toLowerCase().replace(/[áàâã]/g,"a").replace(/[éê]/g,"e")
+        .replace(/í/g,"i").replace(/[óôõ]/g,"o").replace(/ú/g,"u").replace(/ç/g,"c").replace(/[- ]/g,"");
 }
-
 function scrMenu(c) {
     if (c.entered || A.every(1000, "menu")) MN = buildMenu();
     if (A.header("Ajustes")) return A.BACK;
-    var cap = UI.lineHeight("caption");
-    var row = cols > 1 ? (cols > 2 ? 36 : 30) +
-              Math.max(UI.lineHeight("body"), 2 * cap + 2) + cap : 36;
-    if (cols > 2) row = Math.max(row, Math.floor((area.h - 4) / Math.ceil(MN.length / cols)));
+    if (UI.button("Buscar", LX + LW - 68, 3, 68, 33, { style: "ghost" })) {
+        var q = normalized(form.askText("Buscar ajustes") || "");
+        if (!q) return;
+        var found = [], names = [];
+        for (var n = 0; n < MN.length; n++) {
+            var item = MN[n];
+            if (normalized(item.label + " " + (item.tags || "")).indexOf(q) >= 0) {
+                names.push(item.label);
+                found.push(item.a);
+            }
+        }
+        if (!found.length) UI.toast("Nenhum ajuste encontrado");
+        else return found[found.length === 1 ? 0 : form.pick("Resultados", names)];
+    }
     var i = A.list.view("menu", LX, TOP, LW, BOT - TOP, MN,
-                        { columns: cols, row: row, pad: cols > 2 ? 2 : 6,
-                          paintRow: cols > 1 ? menuTile : null });
-    if (i < 0) return;
-    var r = MN[i];
-    if (r && r.a) return r.a;
+                        { columns: cols, row: cols === 2 ? 45 : 36, pad: cols === 2 ? 2 : 6 });
+    if (i >= 0) return MN[i].a;
+}
+
+// Estado sob demanda. Sem consumir a fila de teclas ou eventos de hotplug.
+var deviceRows, debugRows, bridge;
+var hasUsbPanel = panelInstalled("USB HID") || panelInstalled("celeros.usbhid");
+function scrDevices(c) {
+    if (A.header("Dispositivos")) return A.BACK;
+    if (c.entered || A.every(1000, "devices")) {
+        var i = info(), s = HAS_HID ? BT.state() : {}, f = HAS_FONES && System.btAudio("state");
+        deviceRows = [
+            { label: "Entrada", icon: "gear", sub: "Teclado, mouse e controle", a: "input" },
+            { label: "Bluetooth HID", icon: "bluetooth", a: "bluetooth",
+              sub: s.phase === "ready" ? (s.name || kindName(s.kind)) + (s.battery >= 0 ? " · " + s.battery + "%" : "") :
+                   btStatus(s, false, btLigado()) }
+        ];
+        if (f) deviceRows.push({ label: "Fones de ouvido", icon: "speaker", sub: btStatus(f, true, true), a: "fones" });
+        deviceRows.push({ label: "USB Host", icon: "monitor", disabled: !i.hasUsbHost || !hasUsbPanel,
+            sub: !i.hasUsbHost ? "Indisponível neste firmware" : i.usbDeviceCount === undefined ?
+                 "Disponível" : "Conectados: " + i.usbDeviceCount, a: "usb" });
+        deviceRows.push({ label: "Depuração", icon: "info", sub: "Conexão com o computador", a: "debug" });
+    }
+    var j = A.list.view("devices", A.L.x, TOP, A.L.w, BOT - TOP, deviceRows, { row: 50 });
+    if (j >= 0 && !deviceRows[j].disabled) {
+        var dest = deviceRows[j].a;
+        if (dest === "usb") System.launchApp("celeros.usbhid");
+        else return dest;
+    }
+}
+
+function scrDebug(c) {
+    if (A.header("Desenvolvedor")) return A.BACK;
+    if (c.entered || !debugRows || A.every(1000, "debug")) {
+        bridge = info();
+        var b = bridge;
+        debugRows = [
+            { label: "Depuração pela rede", sub: b.debugPort === undefined ? "Requer API 69" :
+                !b.debugPort ? "Indisponível" : !b.debugEnabled ? "Toque para ativar" :
+                b.debugListening ? (System.getIPAddress() || "--") + ":" + b.debugPort : "Aguardando rede",
+                disabled: !b.debugPort, right: b.debugPort ? (b.debugEnabled ? "Ligada" : "Desligada") : "" },
+            { label: "Sessão celerctl", right: System.shellActive && System.shellActive() ? "Ativa" : "Inativa" },
+            { label: "Depurador JS", right: b.hasJsDebugger === undefined ? "--" : b.hasJsDebugger ? "Sim" : "Não" },
+            { label: "API", right: String(CAP.api) },
+            { label: "RAM livre", right: fmtBytes(b.freeRAM) }
+        ];
+    }
+    if (A.list.view("debug", A.L.x, TOP, A.L.w, BOT - TOP, debugRows, { row: 48 }) === 0 &&
+        bridge.debugPort && UI.confirm(bridge.debugEnabled ? "Desativar depuração?" : "Ativar depuração?",
+            bridge.debugEnabled ? "Encerra a conexão de rede do celerctl. Para reativar, use esta tela." :
+            "Permite conectar o celerctl pela rede com o código de pareamento.")) {
+        if (!System.setting("bridge_wifi", bridge.debugEnabled ? "0" : "1")) UI.toast("Falha ao salvar");
+        debugRows = null;
+        UI.invalidate();
+    }
 }
 
 // ---- Wi-Fi -----------------------------------------------------------------
 
 function scrWifi(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Wi-Fi", function () {
+    form.run("Wi-Fi", function () {
         var w = System.wifiStatus();
         return [
-            A.form.info("Estado", w.connected ? "Conectado" : "Desconectado",
+            field("Estado", w.connected ? "Conectado" : "Desconectado",
                         w.connected ? T.ok : T.warn),
-            A.form.info("IP", (w.connected && w.ip) ? w.ip : "--", T.accent),
-            A.form.info("Redes salvas", w.savedNetworks ? "sim" : "nenhuma"),
-            A.form.action("Configurar Wi-Fi", function () {
+            field("IP", (w.connected && w.ip) ? w.ip : "--", T.accent),
+            field("Redes salvas", w.savedNetworks ? "sim" : "nenhuma"),
+            actionRow("Configurar Wi-Fi", function () {
                 System.openWifiSetup();     // abre o app Wi-Fi e sai do Ajustes
             }, { sub: "escaneia e conecta redes" })
         ];
@@ -536,7 +591,7 @@ function scrApps(c) {
         UI.invalidate();                  // layout novo: apaga o aviso do scan
     }
     if (A.header("Aplicativos")) return A.BACK;
-    A.style.card(LX, TOP, LW, 52, {
+    style.card(LX, TOP, LW, 52, {
         full: c.full,
         draw: function (q) {
             UI.text("Interno: " + spaceStr("/local"), q.x, q.y,
@@ -563,7 +618,7 @@ function scrAppDetail(c) {
     var ap = AA[SA];
     if (!ap) return A.BACK;
     if (A.header(ap.name)) return A.BACK;
-    A.style.card(LX, TOP, LW, 126, {
+    style.card(LX, TOP, LW, 126, {
         full: c.full,
         draw: function (q) {
             infoRow(q, "Versão", ap.ver ? "v" + ap.ver : "--", q.y);
@@ -577,11 +632,11 @@ function scrAppDetail(c) {
     UI.text("Descrição", LX + 4, TOP + 136, { role: "caption", color: T.accent, id: "adesc" });
     UI.text(ap.desc || "Sem descrição.", LX + 4, TOP + 154,
             { role: "caption", color: T.textDim, w: LW - 8, lines: Math.max(1, Math.floor((actionsY - TOP - 160) / UI.lineHeight("caption"))), id: "adesct" });
-    if (A.style.button("Abrir", LX, actionsY, half, 40,
+    if (style.button("Abrir", LX, actionsY, half, 40,
                        { variant: "primary", disabled: !ap.pkg })) {
         if (ap.pkg) System.launchApp(ap.pkg);
     }
-    if (A.style.button("Desinstalar", LX + LW - half, actionsY, half, 40, { variant: "danger" }) &&
+    if (style.button("Desinstalar", LX + LW - half, actionsY, half, 40, { variant: "danger" }) &&
         askUninstall(ap)) return A.BACK;
 }
 function askUninstall(ap) {
@@ -598,7 +653,7 @@ function askUninstall(ap) {
     return true;
 }
 
-// ---- Hora e fuso (A.form bloqueante) ---------------------------------------
+// ---- Hora e fuso (form bloqueante) ---------------------------------------
 
 function nowHM() {
     var s = System.getTime();
@@ -618,7 +673,7 @@ function manualFlow() {
     for (var i = 0; i < 5; i++) {
         A.progress(Math.round(((i + 0.5) / 5) * 100),
                    "Ajuste manual: " + labels[i] + " (" + (i + 1) + "/5)");
-        var n = A.form.askNum(labels[i], { min: lo[i], max: hi[i], int: true,
+        var n = form.askNum(labels[i], { min: lo[i], max: hi[i], int: true,
                                            hint: "num", initial: vals[i] });
         if (n === null) return;
         vals[i] = n;
@@ -628,22 +683,22 @@ function manualFlow() {
 }
 function scrTime(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Hora e fuso", function () {
+    form.run("Hora e fuso", function () {
         var ntp = !!System.getNtpEnabled();
         var a = [];
-        a.push(A.form.info("Hora", System.getTime()));
-        a.push(A.form.info("Data", System.getDate()));
+        a.push(field("Hora", System.getTime()));
+        a.push(field("Data", System.getDate()));
         // acao (nao toggle): o rotulo inteiro cabe na linha e o estado vai
         // no sub; o toggle de 44px deixava "Hora pela intern.." na CYD
-        a.push(A.form.action("Hora pela internet", function () {
+        a.push(actionRow("Hora pela internet", function () {
             System.setNtpEnabled(!System.getNtpEnabled());
         }, { sub: System.getNtpEnabled() ? "ligada" : "desligada" }));
-        a.push(A.form.toggle("Formato 24 horas", function () {
+        a.push(form.toggle("Formato 24 horas", function () {
             return !!System.get24hFormat();
         }, function (v) {
             System.set24hFormat(v);
         }));
-        var fz = A.form.picker("Fuso", function () {
+        var fz = form.picker("Fuso", function () {
             return tzIndex();
         }, function (n) {
             System.setTimezone(TZS[n * 2 + 1]);
@@ -651,8 +706,8 @@ function scrTime(c) {
         }, tzItems());
         fz.sub = tzLabel(System.getTimezone());   // mostra mesmo fora da tabela
         a.push(fz);
-        if (ntp) a.push(A.form.info("Manual", "desligue o NTP"));
-        else a.push(A.form.action("Ajuste manual", function () {
+        if (ntp) a.push(field("Manual", "desligue o NTP"));
+        else a.push(actionRow("Ajuste manual", function () {
             manualFlow();
         }));
         return a;
@@ -660,7 +715,7 @@ function scrTime(c) {
     return A.BACK;      // o form e modal: voltar dele volta ao menu
 }
 
-// ---- Seguranca (A.form bloqueante) -----------------------------------------
+// ---- Seguranca (form bloqueante) -----------------------------------------
 
 function webAuth() {
     try {
@@ -678,8 +733,8 @@ function scrKeyring() {
         if (saved) UI.toast("Token salvo");
     }
     function item(entry) {
-        return A.form.action(entry.name, function () {
-            var choice = A.form.pick(entry.name, ["Trocar token", "Remover token"], 0);
+        return actionRow(entry.name, function () {
+            var choice = form.pick(entry.name, ["Trocar token", "Remover token"], 0);
             if (choice === 0) edit(entry.name, entry.url);
             if (choice === 1 && UI.confirm("Remover token?", "Todos os apps perderão acesso a " +
                     entry.name + ".", { yes: "Remover", danger: true })) {
@@ -688,17 +743,17 @@ function scrKeyring() {
         }, { sub: entry.url || "IA do sistema" });
     }
     UI.invalidate();
-    A.form.run("Chaveiro", function () {
+    form.run("Chaveiro", function () {
         var entries = System.keyringList();
         var rows = [], router = false, i;
         for (i = 0; i < entries.length; i++) {
             if (entries[i].name === "openrouter") router = true;
         }
-        if (!router) rows.push(A.form.action("Configurar OpenRouter", function () {
+        if (!router) rows.push(actionRow("Configurar OpenRouter", function () {
             edit("openrouter", "");
         }, { sub: "Chat, quiz e voz" }));
-        rows.push(A.form.action("Adicionar token", function () {
-            var name = A.form.askText("Nome curto do serviço");
+        rows.push(actionRow("Adicionar token", function () {
+            var name = form.askText("Nome curto do serviço");
             if (!name) return;
             name = name.toLowerCase();
             if (!/^[a-z0-9-][a-z0-9_-]{0,14}$/.test(name)) {
@@ -712,46 +767,46 @@ function scrKeyring() {
             }
             edit(name, url);
         }, { sub: "Bearer por URL HTTPS" }));
-        if (entries.length) rows.push(A.form.secao("Tokens salvos"));
+        if (entries.length) rows.push(section("Tokens salvos"));
         for (i = 0; i < entries.length; i++) rows.push(item(entries[i]));
         return rows;
     });
 }
 function scrSecurity(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Segurança", function () {
+    form.run("Segurança", function () {
         var st = System.pinState();   // 0 sem, 1 ativo, 2 corrompido
         var a = [];
         if (hasKeyring) {
-            a.push(A.form.action("Chaveiro", scrKeyring, { sub: "Tokens de serviços e IA" }));
+            a.push(actionRow("Chaveiro", scrKeyring, { sub: "Tokens de serviços e IA" }));
         }
-        a.push(A.form.secao("PIN do Ajustes"));
-        a.push(A.form.info("Estado", st === 1 ? "ativo" :
+        a.push(section("PIN do Ajustes"));
+        a.push(field("Estado", st === 1 ? "ativo" :
                            (st === 2 ? "corrompido" : "desativado"),
                            st === 1 ? T.ok : (st === 2 ? T.warn : T.textDim)));
         if (st === 1) {
-            a.push(A.form.action("Trocar PIN", function () {
+            a.push(actionRow("Trocar PIN", function () {
                 if (askPin("PIN atual")) flowNewPin();
             }));
-            a.push(A.form.action("Remover PIN", function () {
+            a.push(actionRow("Remover PIN", function () {
                 if (askPin("PIN atual")) {
                     System.pinClear();
                     UI.toast("PIN removido");
                 }
             }));
         } else {
-            a.push(A.form.action("Definir PIN", function () {
+            a.push(actionRow("Definir PIN", function () {
                 flowNewPin();
             }));
         }
         var auth = webAuth();
-        a.push(A.form.secao("Servidor web"));
+        a.push(section("Servidor web"));
         if (auth) {
-            a.push(A.form.action("Mostrar senha web", function () {
+            a.push(actionRow("Mostrar senha web", function () {
                 UI.alert("Senha web", auth.pass);
             }));
-            a.push(A.form.action("Trocar senha web", function () {
-                var np = A.form.askText("Nova senha web (6+ chars)", { mask: true });
+            a.push(actionRow("Trocar senha web", function () {
+                var np = form.askText("Nova senha web (6+ chars)", { mask: true });
                 if (np === null || np === "") return;
                 if (!System.webAuthSetPass(np)) {
                     A.error("Senha web", "Use de 6 a 31 caracteres");
@@ -760,7 +815,7 @@ function scrSecurity(c) {
                 UI.toast("Senha web alterada");
             }));
         } else {
-            a.push(A.form.info("Senha", "indisponível"));
+            a.push(field("Senha", "indisponível"));
         }
         return a;
     });
@@ -781,32 +836,32 @@ function scrDisplay(c) {
     if (c.entered && System.backlightSupported())
         blLvl = Math.min(100, Math.max(5, System.getBrightness()));
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Tela", function () {
+    form.run("Tela", function () {
         var a = [];
         if (System.backlightSupported()) {
-            a.push(A.form.stepper("Brilho", function () { return blLvl; },
+            a.push(form.stepper("Brilho", function () { return blLvl; },
                 function (n) { blLvl = n; System.setBrightness(n); },
                 { min: 5, max: 100, step: 5, fmt: function (v) { return v + "%"; } }));
             if (autoBriSupported())
-                a.push(A.form.toggle("Brilho automático", function () {
+                a.push(form.toggle("Brilho automático", function () {
                     return !!System.getAutoBrightness();
                 }, function (v) { System.setAutoBrightness(v); }));
         } else {
-            a.push(A.form.info("Brilho", "fixo nesta placa"));
+            a.push(field("Brilho", "fixo nesta placa"));
         }
         // acao cicla o tempo: "Tela apaga após" nao cabe no rotulo de um
         // choice (68px) e o texto do CI precisa sair inteiro
         if (timeoutSupported())
-            a.push(A.form.action("Tela apaga após", function () {
+            a.push(actionRow("Tela apaga após", function () {
                 var n = (tmoIndex() + 1) % TMO.length;
                 System.setScreenTimeout(TMO[n][0]);
             }, { sub: TMO[tmoIndex()][1] }));
         if (watchSupported())
-            a.push(A.form.toggle("AOD", aodGet, function (v) {
+            a.push(form.toggle("AOD", aodGet, function (v) {
                 System.setting("aod", v ? "1" : "0");
             }));
         else
-            a.push(A.form.info("AOD", "só no relógio"));
+            a.push(field("AOD", "só no relógio"));
         return a;
     });
     return A.BACK;
@@ -822,22 +877,22 @@ function testTone() {
 function scrSom(c) {
     if (typeof System.getVolume === "function") volLvl = System.getVolume();
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Som", function () {
+    form.run("Som", function () {
         if (!hasAudio()) {
-            var na = [A.form.info("Áudio", "indisponível")];
+            var na = [field("Áudio", "indisponível")];
             if (CAP.speaker) {
-                na.push(A.form.info("Falante", "sim"));
-                na.push(A.form.action("Testar bipe", testTone));
+                na.push(field("Falante", "sim"));
+                na.push(actionRow("Testar bipe", testTone));
             } else {
-                na.push(A.form.info("Falante", "não tem"));
+                na.push(field("Falante", "não tem"));
             }
             return na;
         }
         return [
-            A.form.stepper("Volume", function () { return volLvl; },
+            form.stepper("Volume", function () { return volLvl; },
                 function (n) { volLvl = n; System.setVolume(n); },
                 { min: 0, max: 100, step: 10, fmt: function (v) { return v + "%"; } }),
-            A.form.action("Testar som", testTone)
+            actionRow("Testar som", testTone)
         ];
     });
     return A.BACK;
@@ -892,7 +947,7 @@ var WOPT = [
 ];
 function scrWatch(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Relógio", function () {
+    form.run("Relógio", function () {
         var a = [];
         for (var i = 0; i < WOPT.length; i++) (function (i) {
             var p = WOPT[i].split("|");
@@ -905,7 +960,7 @@ function scrWatch(c) {
             var v = System.setting(p[0]) || p[1];
             for (j = vals.length - 1; j >= 0; j--) if (vals[j] === v) cur = j;
             // acao cicla (rotulo inteiro cabe; choice reservava 120px e cortava)
-            a.push(A.form.action(p[2], (function (vals, cur) {
+            a.push(actionRow(p[2], (function (vals, cur) {
                 return function () {
                     System.setting(p[0], vals[(cur + 1) % vals.length]);
                 };
@@ -916,7 +971,7 @@ function scrWatch(c) {
     return A.BACK;
 }
 
-// ---- Notificacoes (A.form) -------------------------------------------------
+// ---- Notificacoes (form) -------------------------------------------------
 
 function notifWhen(ep) {
     if (!ep) return "";
@@ -934,9 +989,9 @@ function scrNotif(c) {
     if (!l.length)
         a.push({ label: "Nenhuma notificação", sub: "o histórico está vazio",
                  enabled: false, icon: "info" });
-    // A.list.view (nao A.form): a linha crua do form nao e pintada pelo A.rows
+    // A.list.view (nao form): a linha crua do form nao e pintada pelo A.rows
     A.list.view("notif", LX, TOP, LW, BOT - TOP - 52, a, { row: 40 });
-    if (A.style.button("Limpar notificações", LX, BOT - 44, LW, 40,
+    if (style.button("Limpar notificações", LX, BOT - 44, LW, 40,
                        { variant: "danger", disabled: !l.length }) &&
         UI.confirm("Limpar notificações?", "O histórico será apagado.",
                    { yes: "Limpar", danger: true })) {
@@ -971,7 +1026,7 @@ function drawUpdate(full) {
     if (oSt === "avail") {
         // h 200: com o cabecalho empilhado, o bloco rolavel desce e nao cabe
         // mais nos 192 de antes
-        A.style.card(LX, TOP, LW, actionsY - TOP - 6, {
+        style.card(LX, TOP, LW, actionsY - TOP - 6, {
             full: full,
             draw: function (q) {
                 UI.badge(i.type || "Atualização", q.x, q.y);
@@ -996,12 +1051,12 @@ function drawUpdate(full) {
             }
         });
         if (i.hasFirmware) {
-            if (A.style.button("Instalar", LX, actionsY, half, 40)) installFlow();
+            if (style.button("Instalar", LX, actionsY, half, 40)) installFlow();
         } else {
             UI.text("Canal sem firmware: siga o guia.", LX + 4, actionsY + 4,
                     { role: "caption", color: T.textDim, w: half - 8, lines: 2, id: "otag" });
         }
-        if (A.style.button("Verificar", LX + LW - half, actionsY, half, 40, { variant: "ghost" }))
+        if (style.button("Verificar", LX + LW - half, actionsY, half, 40, { variant: "ghost" }))
             doCheck();
         return;
     }
@@ -1044,7 +1099,7 @@ function drawUpdate(full) {
     } else if (oSt === "failed") {
         title = oEt; msg = oEr; col = T.err;
     }
-    A.style.card(LX, TOP, LW, 96, {
+    style.card(LX, TOP, LW, 96, {
         full: full,
         draw: function (q) {
             UI.text(title, 120, q.y,
@@ -1055,7 +1110,7 @@ function drawUpdate(full) {
                       bg: q.bg, w: q.w, lines: 3, id: "otsm" });
         }
     });
-    if (A.style.button(act === "rst" ? "Reiniciar agora" :
+    if (style.button(act === "rst" ? "Reiniciar agora" :
                        (oSt === "idle" ? "Procurar atualização" : "Verificar de novo"),
                        LX, TOP + 108, LW, 44)) {
         if (act === "rst") System.restart();
@@ -1098,46 +1153,46 @@ function doCheck() {
 
 function scrAbout(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Sistema", function () {
+    form.run("Sistema", function () {
         var i = info();
         var sdTot = FS.getTotalSpace("/sd");
         var a = [];
         if (hasCorePanel || hasAgentPanel || hasWebPanel) {
-            a.push(A.form.secao("Serviços"));
+            a.push(section("Serviços"));
             if (hasCorePanel) a.push(panel("Núcleo", "celeros.nucleo", "Relógio e atualizações"));
             if (hasAgentPanel) a.push(panel("Celer Agent", "celeros.agent", "Gerenciamento de frota"));
             if (hasWebPanel) a.push(panel("Servidor web", "celeros.webserver", "Acesso a arquivos e firmware"));
         }
-        a.push(A.form.secao("Aparelho"));
-        a.push(A.form.info("Versão", "v" + System.getOSVersion()));
-        a.push(A.form.info("API", System.getAPILevel()));
-        a.push(A.form.info("Placa", i.board || "--"));
-        a.push(A.form.info("Chip", i.chipModel || "--"));
-        a.push(A.form.info("CPU", i.cpuFreqMHz + " MHz x" + i.chipCores));
-        a.push(A.form.secao("Memória e armazenamento"));
-        a.push(A.form.info("RAM", fmtBytes(i.freeRAM) + " de " + fmtBytes(i.totalRAM)));
-        a.push(A.form.info("PSRAM", i.totalPSRAM
+        a.push(section("Aparelho"));
+        a.push(field("Versão", "v" + System.getOSVersion()));
+        a.push(field("API", System.getAPILevel()));
+        a.push(field("Placa", i.board || "--"));
+        a.push(field("Chip", i.chipModel || "--"));
+        a.push(field("CPU", i.cpuFreqMHz + " MHz x" + i.chipCores));
+        a.push(section("Memória e armazenamento"));
+        a.push(field("RAM", fmtBytes(i.freeRAM) + " de " + fmtBytes(i.totalRAM)));
+        a.push(field("PSRAM", i.totalPSRAM
             ? fmtBytes(i.freePSRAM) + " de " + fmtBytes(i.totalPSRAM) : "não"));
-        a.push(A.form.info("Flash", fmtBytes(i.flashSize)));
-        a.push(A.form.info("Interno",
+        a.push(field("Flash", fmtBytes(i.flashSize)));
+        a.push(field("Interno",
             fmtBytes(FS.getFreeSpace("/local")) + " / " + fmtBytes(FS.getTotalSpace("/local"))));
-        a.push(A.form.info("SD", sdTot > 0
+        a.push(field("SD", sdTot > 0
             ? fmtBytes(FS.getFreeSpace("/sd")) + " / " + fmtBytes(sdTot) : "ausente"));
-        a.push(A.form.info("IP", System.getIPAddress() || "--", T.accent));
-        a.push(A.form.secao("Capacidades"));
-        a.push(A.form.info("BT", HAS_FONES ? "A2DP" + (HAS_HID ? " + HID" : "") : HAS_HID ? "HID BLE" : CAP.bt ? "BLE" : "indisponível"));
-        a.push(A.form.info("Mic", CAP.mic ? "sim" : "não (sem mic)"));
-        a.push(A.form.info("Áudio", hasAudio() ? "sim" : "não (só bipes)"));
-        a.push(A.form.info("Uptime", fmtUptime(i.uptimeMs)));
-        a.push(A.form.secao("Zona de perigo"));
-        a.push(A.form.action("Limpar configurações", function () {
+        a.push(field("IP", System.getIPAddress() || "--", T.accent));
+        a.push(section("Capacidades"));
+        a.push(field("BT", HAS_FONES ? "A2DP" + (HAS_HID ? " + HID" : "") : HAS_HID ? "HID BLE" : CAP.bt ? "BLE" : "indisponível"));
+        a.push(field("Mic", CAP.mic ? "sim" : "não (sem mic)"));
+        a.push(field("Áudio", hasAudio() ? "sim" : "não (só bipes)"));
+        a.push(field("Uptime", fmtUptime(i.uptimeMs)));
+        a.push(section("Zona de perigo"));
+        a.push(actionRow("Limpar configurações", function () {
             if (UI.confirm("Limpar configurações?",
                            "Wi-Fi, PIN, tokens e brilho serão apagados. Apps e ícones ficam.",
                            { yes: "Continuar" }) &&
                 UI.confirm("Confirmar limpeza", "Limpar todas as configurações agora?",
                            { yes: "Apagar", danger: true })) doReset("configs");
         }, { sub: "mantém apps e ícones" }));
-        a.push(A.form.action("Reset total", function () {
+        a.push(actionRow("Reset total", function () {
             if (UI.confirm("Reset total?", "APAGA TUDO: apps, ícones e configurações.",
                            { yes: "Continuar" }) &&
                 UI.confirm("Apagar tudo?", "O armazenamento interno será formatado. Os apps somem!",
@@ -1174,7 +1229,7 @@ function gatePin() {
                 { role: "caption", align: "center", color: T.accent,
                   w: LW, id: "gate3" });
         UI.end(20);
-        var pin = A.form.askText("PIN do Ajustes", { hint: "num", mask: true });
+        var pin = form.askText("PIN do Ajustes", { hint: "num", mask: true });
         if (pin === null || pin === "") return false;   // cancelou: fora
         if (System.verifyPin(pin)) return true;
         UI.alert("PIN", "PIN incorreto");
@@ -1203,47 +1258,47 @@ function gateCorrupt() {
 
 function scrInput(c) {
     UI.invalidate();   // o form abre em frame TOTAL (A.run ja consumiu o begin)
-    A.form.run("Entrada", function () {
+    form.run("Entrada", function () {
         var a = [];
-        a.push(A.form.secao("Teclado virtual"));
+        a.push(section("Teclado virtual"));
         var mostra = btOn("kbd_keys", true);
         // action cicla (o sub explica a regra; rotulo de toggle ficaria longo)
-        a.push(A.form.action("Teclado na tela", function () {
+        a.push(actionRow("Teclado na tela", function () {
             btSet("kbd_keys", !btOn("kbd_keys", true));
         }, { sub: mostra ? "sempre visível" : "esconde com teclado físico" }));
-        a.push(A.form.info("Layout", "QWERTY (US)"));
-        a.push(A.form.action("Testar teclado", function () {
-            var t = A.form.askText("Digite e confirme");
+        a.push(field("Layout", "QWERTY (US)"));
+        a.push(actionRow("Testar teclado", function () {
+            var t = form.askText("Digite e confirme");
             if (t !== null) UI.toast(t === "" ? "Confirmado vazio" : "Texto: " + t);
         }, { sub: "abre um campo de texto" }));
 
         if (hasControlPanel) {
-            a.push(A.form.secao("Controle"));
+            a.push(section("Controle"));
             a.push(panel("Controle Bluetooth", "celeros.controlebt", "Gamepad e ponteiro"));
         }
-        a.push(A.form.secao("Teclado físico"));
+        a.push(section("Teclado físico"));
         if (!HAS_HID) {
-            a.push(A.form.info("Rádio", "sem BT HID nesta placa", T.warn));
+            a.push(field("Rádio", "sem BT HID nesta placa", T.warn));
         } else {
             var s = conectado();
             var temKbd = s && (s.kind === "kbd" || s.kind === "combo");
-            a.push(A.form.info("Conectado", temKbd ? (s.name || s.addr) : "nenhum",
+            a.push(field("Conectado", temKbd ? (s.name || s.addr) : "nenhum",
                                temKbd ? T.ok : T.textDim));
             if (temKbd && s.battery >= 0)
-                a.push(A.form.info("Bateria", s.battery + "%"));
-            a.push(A.form.action("Parear teclado", function () {
+                a.push(field("Bateria", s.battery + "%"));
+            a.push(actionRow("Parear teclado", function () {
                 parear("kbd");
             }, { sub: "teclado BLE HID" }));
         }
 
-        a.push(A.form.secao("Mouse"));
+        a.push(section("Mouse"));
         if (!HAS_HID) {
-            a.push(A.form.info("Rádio", "sem BT HID nesta placa", T.warn));
+            a.push(field("Rádio", "sem BT HID nesta placa", T.warn));
         } else {
-            a.push(A.form.action("Usar mouse", function () {
+            a.push(actionRow("Usar mouse", function () {
                 btSet("mouse_on", !btOn("mouse_on", true));
             }, { sub: btOn("mouse_on", true) ? "ligado" : "desligado" }));
-            a.push(A.form.stepper("Velocidade", function () {
+            a.push(form.stepper("Velocidade", function () {
                 var v = parseInt(btPref("mouse_speed", "2"), 10);
                 return (v >= 1 && v <= 3) ? v : 2;
             }, function (n) {
@@ -1253,16 +1308,16 @@ function scrInput(c) {
             }}));
             var s2 = conectado();
             var temMs = s2 && (s2.kind === "mouse" || s2.kind === "combo");
-            a.push(A.form.info("Conectado", temMs ? (s2.name || s2.addr) : "nenhum",
+            a.push(field("Conectado", temMs ? (s2.name || s2.addr) : "nenhum",
                                temMs ? T.ok : T.textDim));
-            a.push(A.form.action("Parear mouse", function () {
+            a.push(actionRow("Parear mouse", function () {
                 parear("mouse");
             }, { sub: "mouse BLE HID" }));
-            a.push(A.form.action("Testar mouse", function () {
+            a.push(actionRow("Testar mouse", function () {
                 testeMouse();
             }, { sub: "mira + clique" }));
         }
-        a.push(A.form.info("Nota", "um HID por vez"));
+        a.push(field("Nota", "um HID por vez"));
         return a;
     });
     return A.BACK;
@@ -1291,23 +1346,7 @@ var btBody = UI.lineHeight("body"), btCap = UI.lineHeight("caption");
 var btRow = Math.max(42, btBody + btCap + 8);
 
 function btIcon(x, y, fone) {
-    var k = A.layout.widthForHeight(40) / 40;
-    function dx(n) { return Math.round(n * k); }
-    var cor = T.accent, fundo = System.mixColor(T.card, cor, 14);
-    System.fillSmoothCircle(x, y, 21, fundo);
-    if (fone) {
-        System.fillArc(x, y, 12, 10, 180, 360, cor);
-        System.fillSmoothRoundRect(x - dx(12), y - 1, dx(6), 11, 2, cor);
-        System.fillSmoothRoundRect(x + dx(12) - dx(6), y - 1, dx(6), 11, 2, cor);
-    } else {
-        System.fillSmoothRoundRect(x - dx(14), y - 9, 2 * dx(14), 18, 3, cor);
-        System.fillSmoothRoundRect(x - dx(12), y - 7, 2 * dx(12), 14, 2, fundo);
-        for (var i = -2; i <= 2; i++) {
-            System.fillRect(x + dx(4 * i) - 1, y - 5, 1, 2, cor);
-            System.fillRect(x + dx(4 * i) - 1, y - 1, 1, 2, cor);
-        }
-        System.fillRoundRect(x - dx(7), y + 3, 2 * dx(7), 2, 1, cor);
-    }
+    A.icons.draw(fone ? "speaker" : "bluetooth", x - 14, y - 14, 28, { color: T.accent, w: 2 });
 }
 
 function btStatus(s, fone, ligado) {
@@ -1318,7 +1357,7 @@ function btStatus(s, fone, ligado) {
     if (s.phase === "disconnecting") return "Desconectando...";
     if (s.phase === "scanning") return "Procurando...";
     if (s.phase === "error") return s.err || "Falha na conexão";
-    return fone ? "Nenhum fone conectado" : "Entrada ligada";
+    return fone ? "Nenhum fone conectado" : "Pronto para parear";
 }
 
 function btCard(c, box, fone, ligado, s) {
@@ -1360,7 +1399,7 @@ function btCard(c, box, fone, ligado, s) {
     }
     var bh = btWide ? 38 : 34;
     var label = fone ? (HAS_FONES ? "Gerenciar fones" : "Sobre o áudio") : "Adicionar HID";
-    if (A.style.button(label, x, y + box.h - bh - (btWide ? 11 : 6), w, bh,
+    if (style.button(label, x, y + box.h - bh - (btWide ? 11 : 6), w, bh,
                        { variant: "secondary", textColor: T.accent, disabled: !fone && !HAS_HID }))
         ret = fone ? "fones" : "add";
     UI.cardEnd();
@@ -1421,8 +1460,11 @@ function scrBt(c) {
         if (j >= 0) detailDev(BT_PARES[j]);
     }
     if (hid === "toggle") {
-        btSet("bt_on", !ligado);
-        if (ligado && st.phase === "ready") BT.disconnect();
+        btBusy();
+        try {
+            if (ligado && st.phase === "ready" && !BT.disconnect()) UI.toast("Falha ao desconectar");
+            else btSet("bt_on", !ligado);
+        } finally { btFree(); }
         UI.invalidate();
     } else if (hid === "add") {
         parear("");
@@ -1438,25 +1480,24 @@ function scrBt(c) {
 function detailDev(p) {
     if (!p) return;
     UI.invalidate();
-    A.form.run("Dispositivo", function () {
+    form.run("Dispositivo", function () {
         var at = conectado();
         var isAt = at && at.addr === p.addr;
         var a = [];
-        a.push(A.form.info("Nome", p.name || "--"));
-        a.push(A.form.info("Tipo", kindName(p.kind)));
-        a.push(A.form.info("Endereço", p.addr, T.textDim));
+        a.push(field("Nome", p.name || "--"));
+        a.push(field("Tipo", kindName(p.kind)));
+        a.push(field("Endereço", p.addr, T.textDim));
         if (isAt)
-            a.push(A.form.info("Bateria", at.battery >= 0 ? at.battery + "%" : "--"));
-        a.push(A.form.action(isAt ? "Desconectar" : "Usar este", function () {
-            if (isAt) {
-                if (!BT.disconnect()) { UI.toast("Falha ao desconectar"); return false; }
-                btSet("bt_on", false);
-                if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
-                UI.toast("Desconectado");
-                return;
-            }
+            a.push(field("Bateria", at.battery >= 0 ? at.battery + "%" : "--"));
+        a.push(actionRow(isAt ? "Desconectar" : "Usar este", function () {
             btBusy();
             try {
+                if (isAt) {
+                    if (!BT.disconnect()) { UI.toast("Falha ao desconectar"); return false; }
+                    btSet("bt_on", false);
+                    UI.toast("Desconectado");
+                    return;
+                }
                 A.busy("Conectando...");
                 var r = BT.connect(p.addr);
                 if (r && r.ok) {
@@ -1470,15 +1511,18 @@ function detailDev(p) {
                 btFree();
             }
         }));
-        a.push(A.form.action("Esquecer", function () {
+        a.push(actionRow("Esquecer", function () {
             if (!UI.confirm("Esquecer?",
                             "Remover o pareamento de " + (p.name || p.addr) + "?",
                             { yes: "Remover", danger: true })) return false;
-            if (!BT.forget(p.addr)) { UI.toast("Falha ao esquecer"); return false; }
-            if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
+            btBusy();
+            try {
+                if (!BT.forget(p.addr)) { UI.toast("Falha ao esquecer"); return false; }
+                if (btPref("bt_dev", "") === p.addr) btSetStr("bt_dev", "");
+            } finally { btFree(); }
             recarregaPares();
             UI.toast("Pareamento removido");
-        }, { sub: "apaga o bond" }));
+        }, { sub: "remove o pareamento" }));
         return a;
     });
     recarregaPares();
@@ -1531,13 +1575,13 @@ function scrFones(c) {
     y += h + (btWide ? 12 : 6);
     var bh = btWide ? 40 : 38, gap = 6, bw = Math.floor((w - gap) / 2);
     var role = btWide ? "body" : "caption";
-    if (A.style.button(ready ? "Testar som" : "Procurar fones", x, y, bw, bh,
+    if (style.button(ready ? "Testar som" : "Procurar fones", x, y, bw, bh,
                        { role: role, disabled: espera })) {
         if (ready) testTone();
         else audioCmd("scan");
         return;
     }
-    if (A.style.button(ready ? "Desconectar" : btWide ? "Fones pareados" : "Pareados", x + w - bw, y, bw, bh,
+    if (style.button(ready ? "Desconectar" : btWide ? "Fones pareados" : "Pareados", x + w - bw, y, bw, bh,
                        { variant: "secondary", role: role, disabled: espera })) {
         audioCmd(ready ? "disconnect" : "paired");
         return;
@@ -1577,9 +1621,9 @@ function scrFone(c) {
     UI.text(p.addr, 120, y + 124, { role: "caption", color: T.textDim, align: "center", w: tw });
     UI.cardEnd();
     var bw = Math.floor((tw - 6) / 2);
-    if (A.style.button("Conectar", x + pad, y + 157, bw, 40) && audioCmd("connect", p.addr))
+    if (style.button("Conectar", x + pad, y + 157, bw, 40) && audioCmd("connect", p.addr))
         return A.BACK;
-    if (A.style.button("Esquecer", x + w - pad - bw, y + 157, bw, 40,
+    if (style.button("Esquecer", x + w - pad - bw, y + 157, bw, 40,
                        { variant: "secondary", textColor: T.err }) &&
         UI.confirm("Esquecer fone?", "Remover o pareamento de " + p.addr + "?",
                    { yes: "Remover", danger: true }) && audioCmd("forget", p.addr))
@@ -1598,6 +1642,8 @@ if (liberado) A.run({
     time: scrTime,
     security: scrSecurity,
     display: scrDisplay,
+    devices: scrDevices,
+    debug: scrDebug,
     input: scrInput,
     bluetooth: scrBt,
     fones: scrFones,
@@ -1609,4 +1655,4 @@ if (liberado) A.run({
     about: scrAbout,
     notif: scrNotif
 }, "menu");
-}());
+}(System, UI));

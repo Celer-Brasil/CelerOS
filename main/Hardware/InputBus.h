@@ -55,6 +55,13 @@ struct PadState {
     int8_t rx = 0;
     int8_t ry = 0;
     uint32_t seq = 0;
+
+    // A sequencia pertence ao canal. Zero significa que nunca houve report.
+    void publish(const PadState& report) {
+        const uint32_t next = seq + 1;
+        *this = report;
+        seq = next ? next : 1;
+    }
 };
 void pushPad(const PadState& st);
 PadState pad();

@@ -2,6 +2,9 @@
 
 #if CONFIG_CELEROS_DEBUG_BRIDGE
 
+#include <atomic>
+#include "../Utils/CelerSettings.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -44,6 +47,7 @@ constexpr uint8_t K_AUTH_MAX_FAILS = 3;
 // TODOS os sockets pertencem a task dbg_bridge — nenhum fd e fechado sob o
 // select de outra task.
 volatile bool s_netUp = false;
+std::atomic_bool s_enabled{true}, s_listening{false};
 volatile bool s_clientOn = false;
 TaskHandle_t s_task = nullptr;
 HostLink* s_link = nullptr;  // instancia do canal (parser proprio, como UART/CDC)
@@ -183,6 +187,7 @@ void closeClient() {
 }
 
 void closeListener() {
+    s_listening = false;
     closeClient();
     if (s_listenFd >= 0) {
         close(s_listenFd);
@@ -235,6 +240,7 @@ bool startListener() {
         closeListener();
         return false;
     }
+    s_listening = true;
     char ip[16] = "";
     ipNow(ip, sizeof(ip));
     ESP_LOGI(TAG, "bridge no ar em %s:%u (TCP celerctl + UDP sonda)", ip[0] ? ip : "?",
@@ -391,13 +397,15 @@ void bridgeTask(void*) {
     TickType_t lastTry = 0;
 
     for (;;) {
-        if (s_netUp && s_listenFd < 0) {
+        const bool run = s_netUp && s_enabled;
+        if (run && s_listenFd < 0) {
             TickType_t now = xTaskGetTickCount();
             if (lastTry == 0 || now - lastTry >= pdMS_TO_TICKS(5000)) {
                 lastTry = now;
                 startListener();  // falha (porta ocupada?) = retry com folga
             }
-        } else if (!s_netUp && s_listenFd >= 0) {
+        } else if (!run && s_listenFd >= 0) {
+            lastTry = 0;
             closeListener();  // caiu o WiFi: mata sessao e sockets; renasce so
         }
         if (s_listenFd < 0) {
@@ -416,6 +424,7 @@ void bridgeTask(void*) {
         }
         struct timeval tv = {0, 200000};  // 200 ms
         if (select(maxFd + 1, &rfds, nullptr, nullptr, &tv) > 0) {
+            if (!s_enabled) continue;
             if (FD_ISSET(s_udpFd, &rfds)) handleProbe();
             if (s_listenFd >= 0 && FD_ISSET(s_listenFd, &rfds)) handleAccept();
             if (s_clientFd >= 0 && FD_ISSET(s_clientFd, &rfds)) {
@@ -451,6 +460,7 @@ void bridgeTask(void*) {
 // ------------------------------------------------------------------- API
 
 void DebugBridge::begin() {
+    reloadSettings();
     tokenLoad();  // boot, single-threaded: sem corrida na geracao
     s_writeMutex = xSemaphoreCreateMutex();
     static bool bound = false;
@@ -463,7 +473,7 @@ void DebugBridge::begin() {
 }
 
 void DebugBridge::tick(bool) {
-    if (!s_netUp || s_task != nullptr) return;
+    if (!s_netUp || s_task != nullptr || !s_enabled) return;
     // Nasce na 1a rede de verdade: placa sem WiFi nunca paga a stack da task.
     // Os DOIS pumps (loop e present) podem chamar tick juntos: a checagem
     // virou secao critica — sem ela, dois ticks passavam no "creating" e
@@ -547,7 +557,11 @@ void DebugBridge::tokenReset() {
 
 uint16_t DebugBridge::port() { return kPort; }
 
-bool DebugBridge::listening() { return s_listenFd >= 0; }
+bool DebugBridge::listening() { return s_listening; }
+bool DebugBridge::enabled() { return s_enabled; }
+void DebugBridge::reloadSettings() {
+    s_enabled = CelerSettings::get("bridge_wifi") != "0";
+}
 
 #else  // CONFIG_CELEROS_DEBUG_BRIDGE
 
@@ -559,5 +573,7 @@ bool DebugBridge::tokenSet(const char*) { return false; }
 void DebugBridge::tokenReset() {}
 uint16_t DebugBridge::port() { return 0; }
 bool DebugBridge::listening() { return false; }
+bool DebugBridge::enabled() { return false; }
+void DebugBridge::reloadSettings() {}
 
 #endif  // CONFIG_CELEROS_DEBUG_BRIDGE

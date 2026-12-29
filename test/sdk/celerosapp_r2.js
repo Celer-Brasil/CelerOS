@@ -150,7 +150,7 @@ module.exports = function (check) {
     check('icons: diagonais do X com a mesma projecao nos dois eixos do S31',
           diag && Math.abs(Math.abs(diag[2] - diag[0]) * 1024 / 240 -
                            Math.abs(diag[3] - diag[1]) * 600 / 320) < 0.01);
-    // Regressao da tela real de Ajustes: a quarta coluna deve ser tocavel
+    // Regressao da tela real de Ajustes: a segunda coluna deve ser tocavel
     // e levar ao mesmo formulario que o item de seguranca da lista compacta.
     var menu = {}, opened = false, frame = 0;
     var settings = harness.runApp('data/apps/Settings/main.js', function (env) {
@@ -173,10 +173,11 @@ module.exports = function (check) {
             return end.apply(this, arguments);
         };
     });
-    var first = menu['Wi-Fi'], fourth = menu['Segurança'];
-    check('layout: Ajustes agrupa quatro colunas no S31 e o toque abre Seguranca',
-          !settings.err && first && fourth && first[1] === fourth[1] &&
-          first[0] < 60 && fourth[0] > 180 && opened, String(settings.err || JSON.stringify(menu)));
+    var first = menu['Wi-Fi'], second = menu.Bluetooth, fourth = menu['Segurança'];
+    check('layout: Ajustes em duas colunas com estado no S31 e o toque abre Seguranca',
+          !settings.err && first && second && fourth && first[1] === second[1] &&
+          first[0] < 120 && second[0] > 120 && second[0] === fourth[0] && second[1] < fourth[1] &&
+          menu.Chaveiro && menu.Chaveiro[1] > fourth[1] && opened, String(settings.err || JSON.stringify(menu)));
 
     // O botao dentro da linha do Hardware Lab deve capturar o toque
     // sem tambem acionar o prompt numerico da linha.

@@ -2,6 +2,7 @@
 #include "JSBindings.h"
 #include "NativeSupport.h"
 #include "../USBDevice/LogSink.h"
+#include "../USBDevice/DebugBridge.h"
 #include "../Kernel/Core/CelerKernel.h"
 #include "../Display/Layout.h"
 #include "../Display/ScreenPower.h"
@@ -374,6 +375,20 @@ duk_ret_t JSBindings::js_getInfo(duk_context *ctx) {
     putBool(ctx, "hasPhysics", false);
 #endif
     // API 48: USB Host presente E instalado (objeto USB existe com a perm)
+    // API 69: diagnostico reservado ao sistema, sem token nem dados de entrada.
+    if (perm(celer::PERM_SYSTEM)) {
+        putInt(ctx, "debugPort", DebugBridge::port());
+        putBool(ctx, "debugEnabled", DebugBridge::enabled());
+        putBool(ctx, "debugListening", DebugBridge::listening());
+#if CONFIG_CELEROS_JS_DEBUGGER
+        putBool(ctx, "hasJsDebugger", true);
+#else
+        putBool(ctx, "hasJsDebugger", false);
+#endif
+#if CONFIG_CELEROS_USB_HOST
+        putInt(ctx, "usbDeviceCount", UsbHost::deviceCount());
+#endif
+    }
 #if CONFIG_CELEROS_USB_HOST
     putBool(ctx, "hasUsbHost", UsbHost::available());
 #else
@@ -580,6 +595,7 @@ duk_ret_t JSBindings::js_setting(duk_context *ctx) {
             duk_error(ctx, DUK_ERR_RANGE_ERROR, "System.setting: valor acima de 63 caracteres");
         }
         bool ok = CelerSettings::set(key, val);
+        if (ok && !strcmp(key, "bridge_wifi")) DebugBridge::reloadSettings();
         // ajustes de tela/energia valem na hora (sem reboot)
         ScreenPower::reloadSettings();
         PowerPolicy::reloadSettings();

@@ -15,7 +15,7 @@ module.exports.wire = function (env) {
         env.__harness.pushPrompt(['1234']);   // entra no menu; o voltar final sai
     }
     // menu fixo: Wi-Fi, Bluetooth, Aplicativos, Seguranca, Hora, Tela,
-    // Entrada, Atualizacao (9 linhas rolam: Sobre fica abaixo do corte e
+    // Dispositivos, Atualizacao (9 linhas rolam: Sobre fica abaixo do corte e
     // este wire nao rola)
     env.Sensors = {};
     env.System.getVolume = undefined;
@@ -53,10 +53,12 @@ module.exports.wire = function (env) {
     t(120, 140);
     t(120, 140);
     t(20, 20);
-    // Entrada (row 6): form de teclado/mouse; "Teclado na tela" (1a acao,
+    // Dispositivos (row 6) > Entrada: form de teclado/mouse; "Teclado na tela" (1a acao,
     // y=102) cicla kbd_keys; volta
     t(120, 282);
+    t(120, 66);
     t(120, 102);
+    t(20, 20);
     t(20, 20);
     // Bluetooth (row 1): lista (sem bond, sem scan); volta
     t(120, 102);

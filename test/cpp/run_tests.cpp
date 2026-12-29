@@ -28,6 +28,7 @@
 #include "../../main/Hardware/PowerPolicy.h"
 #include "../../main/Hardware/ServoAlloc.h"
 #include "../../main/Hardware/SpeechEnd.h"
+#include "../../main/Hardware/InputBus.h"
 #include "../../main/Hardware/I2cRecover.h"
 #include "../../main/Runtime/TimerDeadline.h"
 #include "../../main/Utils/Settings.h"
@@ -4880,7 +4881,22 @@ static void testSpeechEnd() {
     CHECK(feed(longo, 320, 0, 0, 0) == 313);
 }
 
+static void testPadSequence() {
+    InputBus::PadState channel, report;
+    report.buttons = 1;
+    channel.publish(report);
+    CHECK(channel.seq == 1 && channel.buttons == 1);
+    report.seq = 99;
+    report.buttons = 0;
+    channel.publish(report);
+    CHECK(channel.seq == 2 && channel.buttons == 0);
+    channel.seq = UINT32_MAX;
+    channel.publish(report);
+    CHECK(channel.seq == 1);
+}
+
 int main() {
+    testPadSequence();
     testSpeechEnd();
     testScrollPhysics();
     testManifestReader();

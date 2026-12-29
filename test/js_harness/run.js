@@ -45,6 +45,7 @@ function makeEnv() {
     var iters = 0;
     var LIMIT = 200000;
     var env = {};
+    var bridgeOn = true;
     var tokens = Object.create(null);
     function checkToken(o) {
         if (!o || o.token === undefined) return;
@@ -976,7 +977,7 @@ function makeEnv() {
     // celerctl usa o basename da pasta local). Script solto: '', como no firmware.
     appDir: function() { return env.__appDir || ''; },
     getInfo: function() {
-        return {
+        var snapshot = {
             totalRAM: 320000, freeRAM: 150000, minFreeRAM: 120000, maxAllocRAM: 110000, appRAM: 225000, hasLed: true, hasLightSensor: true, hasSpeaker: true, hasBattery: true, board: 'host', inset: 0, shape: 'rect', hasDisplay: true, screenW: 240, screenH: 320,
             // API 46: o host modela uma placa completa (audio, mic e
             // fisica no build) — os perfis lite (CYD) zeram os tres.
@@ -991,6 +992,14 @@ function makeEnv() {
             chipCores: 2, chipRevision: 1, flashSize: 4194304, uptimeMs: clock * 1000,
             macAddress: 'AA:BB:CC:DD:EE:FF', resetReason: 'power on', idfVersion: 'v6.1'
         };
+        if (fsHasPerm(PERM_SYSTEM)) {
+            snapshot.debugPort = 5555;
+            snapshot.debugEnabled = bridgeOn;
+            snapshot.debugListening = bridgeOn && env.Net.isConnected();
+            snapshot.hasJsDebugger = true;
+            snapshot.usbDeviceCount = usbDevices.length;
+        }
+        return snapshot;
     },
     // derivados do relogio de parede (wall): formatos identicos aos do
     // TimeManager (getTime "HH:MM", getDate "DD/MM/YYYY", month 1-12,
@@ -1249,7 +1258,13 @@ function makeEnv() {
     },
     pinState: function() { return 0; },
     md5: function() { return 'd41d8cd98f00b204e9800998ecf8427e'; },
-    setting: function() { return ''; },
+    setting: function(key, value) {
+        if (key !== 'bridge_wifi') return '';
+        if (value == null) return bridgeOn ? '1' : '0';
+        if (!fsHasPerm(PERM_SYSTEM)) throw new Error('system');
+        bridgeOn = String(value) !== '0';
+        return true;
+    },
     toast: function(s) { log.push('[toast] ' + String(s)); },
     openWifiSetup: function() { log.push('[wifi] setup'); return true; },
     factoryReset: function(m) { log.push('[factoryReset] ' + m); return true; },
@@ -2484,12 +2499,6 @@ function runApp(relPath, wire) {
     return { log: env.__harness.log, err: null, env: env };
 }
 
-// Exporta os stubs para outras ferramentas (ex.: tools/app_lint, modo check).
-// Os testes abaixo rodam apenas quando executado direto:
-//   node test/js_harness/run.js
-module.exports = { makeEnv: makeEnv, runApp: runApp, makeRequire: makeRequire };
-if (require.main !== module) return;
-
 // Porta de AppPerms.h parsePermissions: "permissions" fora de string e
 // seguida de ':'; array valido = so as capabilities listadas; ausente/mal
 // formado = PERM_LEGACY (tudo menos usb/input). A chave dentro de description
@@ -2513,6 +2522,12 @@ function parsePermissions(appJson) {
     for (var k in PERM_BITS) if (arr.indexOf('"' + k + '"') >= 0) m |= PERM_BITS[k];
     return m;
 }
+
+// Exporta os stubs para outras ferramentas (ex.: tools/app_lint, modo check).
+// Os testes abaixo rodam apenas quando executado direto:
+//   node test/js_harness/run.js
+module.exports = { makeEnv: makeEnv, runApp: runApp, makeRequire: makeRequire };
+if (require.main !== module) return;
 
 // ------------------------------------------------------------- testes -----
 var failures = 0;
@@ -4872,6 +4887,131 @@ function holdFrames(x, y, n) {
           j.indexOf('[link] tx {"type":"move","dir":"up"}') >= 0);
 })();
 
+// Drivers residentes: um tick real do servico com transporte simulado.
+(function() {
+    console.log('USB HID (hotplug e barramento compartilhado):');
+    var env = makeEnv(), h = env.__harness, input = env.Input, tick;
+    var src = fs.readFileSync(path.join(ROOT, 'boards/devkit-s3/data/apps/USB HID/service.js'), 'utf8');
+    new Function('USB', 'Input', 'Storage', 'System', 'setInterval', src)(
+        env.USB, input, env.Storage, env.System, function(f) { tick = f; });
+    var dev = { addr: 5, ifs: [
+        { n: 0, alt: 0, cls: 3, subcls: 1, proto: 1, eps: [{ addr: 129, type: 3 }] },
+        { n: 1, alt: 0, cls: 3, subcls: 1, proto: 2, eps: [{ addr: 130, type: 3 }] }
+    ] };
+    input.pad({ buttons: 7 });
+    h.addUsb(dev);
+    check('contagem nao consome o evento USB', env.System.getInfo().usbDeviceCount === 1);
+    h.usbPushIn(5, 129, [2,0,4,4,0,0,0,0]);
+    h.usbPushIn(5, 130, [1,3,4]);
+    tick();
+    var mod = input.poll(), key = input.poll();
+    check('Shift+A sem duplicar, mouse pressionado', mod && mod.key === 225 && mod.down &&
+          key && key.key === 4 && key.down && input.pointer().buttons === 1);
+    h.usbPushIn(5, 129, [0,0,1,1,1,1,1,1]);
+    h.usbPushIn(5, 129, [0,0,5]);
+    tick();
+    check('ignora rollover e teclado incompleto', input.poll() === null);
+    h.removeUsb(5);
+    h.addUsb(dev);
+    tick();
+    key = input.poll(); mod = input.poll();
+    check('reconexao no mesmo endereco solta tecla, modificador e clique', key && !key.down &&
+          key.key === 4 && mod && mod.key === 225 && !mod.down && !input.pointer().buttons);
+    h.usbPushIn(5, 129, [0,0,6,0,0,0,0,0]);
+    tick();
+    key = input.poll();
+    check('retoma leitura e preserva o pad', key && key.key === 6 && key.down && input.padState().buttons === 7);
+})();
+
+(function() {
+    console.log('Controle BT (preferencias e perda de enlace):');
+    function service(board) {
+        return fs.readFileSync(path.join(ROOT, 'boards', board, 'data/apps/Controle BT/service.js'), 'utf8');
+    }
+    var src = service('guition-s31');
+    check('mesmo driver nas tres placas', src === service('smartdisplay') && src === service('waveshare-watch'));
+    var env = makeEnv(), input = env.Input, tick, now = 10, prefs = {}, attempts = [];
+    var st = { phase: 'ready', addr: 'a', kind: 'combo' }, pairs = [st];
+    var reports = [{ kbd: { keys: [4], pressed: [4], released: [], mods: 0 },
+                     mouse: { buttons: 1, dx: 3, dy: 0 } }];
+    var bt = { paired: function() { return pairs; }, state: function() { return st; },
+        read: function() { return reports.shift() || null; },
+        connect: function(a) { attempts.push(a); return { ok: false }; } };
+    var sys = { millis: function() { return now; }, setting: function(k) { return prefs[k] || ''; } };
+    new Function('BT', 'Input', 'System', 'require', 'setInterval', src)(bt, input, sys, function(name) {
+        if (name === 'driver') return require(path.join(ROOT, 'boards/guition-s31/data/apps/Controle BT/driver.js'));
+        return { setup: function() { return { feed: function(r) { return r; } }; } };
+    }, function(f) { tick = f; });
+    input.pad({ buttons: 4 });
+    tick();
+    var key = input.poll();
+    check('combo injeta tecla e clique', key && key.key === 4 && key.down && input.pointer().buttons === 1);
+    st = { phase: 'idle' }; pairs = []; now = 3010;
+    tick();
+    key = input.poll();
+    check('perda do enlace libera somente o combo', key && key.key === 4 && !key.down &&
+          !input.pointer().buttons && input.padState().buttons === 4);
+    check('nao reconecta o bond esquecido', attempts.length === 0);
+    prefs.bt_busy = '5000'; prefs.bt_dev = 'b'; now = 5100;
+    tick();
+    check('nao disputa o radio com Ajustes', attempts.length === 0);
+    prefs.bt_busy = ''; tick();
+    check('retoma a escolha nova sem aguardar o backoff', attempts.join() === 'b');
+})();
+
+(function() {
+    console.log('Ajustes (busca, dispositivos e depuracao):');
+    function search(q, confirm, legacy, disabled) {
+        return runApp('data/apps/Settings/main.js', function(env) {
+            var h = env.__harness, info = env.System.getInfo;
+            if (disabled) env.System.setting('bridge_wifi', '0');
+            if (legacy) env.System.getInfo = function() {
+                var v = info(); delete v.debugPort; return v;
+            };
+            env.UI.confirm = function() { return confirm; };
+            h.pushPrompt([q]);
+            h.tap(198, 17);
+            if (confirm !== undefined) h.tap(120, 65);
+            h.tap(20, 20);
+            h.tap(20, 20);
+        });
+    }
+    function openUsb(host) {
+        return runApp('data/apps/Settings/main.js', function(env) {
+            var h = env.__harness, info = env.System.getInfo;
+            env.FS.exists = function(p) { return p === '/local/apps/celeros.usbhid/app.json'; };
+            env.System.getInfo = function() { var i = info(); i.hasUsbHost = host; return i; };
+            env.BT.state = function() { return { phase: 'connecting' }; };
+            h.pushPrompt(['usb']);
+            h.tap(198, 17);
+            h.tap(120, 215);
+            h.tap(20, 20);
+            h.tap(20, 20);
+        });
+    }
+    var r = openUsb(true);
+    check('Dispositivos mostra o enlace em curso e abre o painel USB instalado pela loja', !r.err &&
+          joinLog(r.log).indexOf('Conectando...') >= 0 && joinLog(r.log).indexOf('[launch] celeros.usbhid') >= 0, r.err);
+    r = openUsb(false);
+    check('sem host, USB informa a limitacao e nao abre o painel', !r.err &&
+          joinLog(r.log).indexOf('Indisponível neste firmware') >= 0 && joinLog(r.log).indexOf('[launch]') < 0, r.err);
+    r = search('DEPURAÇÃO', false);
+    check('busca sem acentos, cancelar mantem a rede', !r.err && joinLog(r.log).indexOf('Depurador JS') >= 0 &&
+          r.env.System.getInfo().debugEnabled, r.err);
+    r = search('debug', true);
+    check('confirmar desliga a ponte', !r.err && r.env.System.getInfo().debugEnabled === false, r.err);
+    r.env.__perm = 1;
+    var denied = false;
+    try { r.env.System.setting('bridge_wifi', '1'); } catch (e) { denied = true; }
+    check('sem system nao ve diagnosticos nem altera a ponte', denied &&
+          r.env.System.getInfo().debugPort === undefined && r.env.System.getInfo().usbDeviceCount === undefined);
+    r = search('debug', true, false, true);
+    check('confirmar reativa a ponte', !r.err && r.env.System.getInfo().debugEnabled, r.err);
+    r = search('celerctl', true, true);
+    check('firmware antigo fica somente leitura', !r.err && joinLog(r.log).indexOf('Requer API 69') >= 0 &&
+          r.env.System.getInfo().debugEnabled, r.err);
+})();
+
 // Settings: smoke do app de sistema (menu, navegacao, acoes com efeito)
 (function() {
     console.log('Settings (menu e navegacao):');
@@ -4936,9 +5076,10 @@ function holdFrames(x, y, n) {
             setv[k] = String(v);
             return true;
         };
-        // "Entrada" e a linha 6 do menu: a 2a linha do
+        // "Dispositivos" e a linha 6 do menu: a 2a linha do
         // form e a acao "Teclado na tela" (kbd_keys)
         env.__harness.tap(120, 282);
+        env.__harness.tap(120, 66);  // Dispositivos > Entrada
         env.__harness.tap(120, 102);
         env.__harness.tap(20, 20);
     });
@@ -5005,7 +5146,7 @@ function holdFrames(x, y, n) {
             if (key === 'bt_on' && value !== undefined) protectedTap = false;
             return setting.apply(env.System, arguments);
         };
-        H.tap(90, 86);             // Bluetooth na segunda coluna
+        H.tap(177, 67);             // Bluetooth na segunda coluna
         H.tap(125, 134);           // borda esquerda do painel de fones
         H.swipe(90, 298, 90, 170);
         H.tap(180, 175);           // o botao de fones continua no lugar
@@ -5063,7 +5204,7 @@ function holdFrames(x, y, n) {
             buttons[label] = { x: x, y: y, w: w, h: height };
             return btn.apply(env.UI, arguments);
         };
-        h.tap(90, 86); h.tap(180, 175); // Bluetooth e gerenciar fones
+        h.tap(177, 67); h.tap(180, 175); // Bluetooth e gerenciar fones
         h.tap(180, 156); h.tap(120, 254); // pareados e opcoes
         h.tap(86, 250);
     });

@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 68
+### API Level: 69
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance
@@ -118,6 +118,8 @@ The `System` object provides low-level hardware-accelerated bindings to the ESP3
   - The system chrome (top bar, hidden exit corner, watch edge gestures) consumes the primary finger only — secondary fingers always reach your app untouched.
 
 #### `System.getInfo()`
+- With the `system` permission, API 69 adds `debugPort` (zero if unavailable), `debugEnabled` (saved preference), `debugListening` (live network listener) and `hasJsDebugger` (Duktape debugger built in). USB Host builds also return `usbDeviceCount`. Check `hasUsbHost` before interpreting the count.
+- `System.shellActive()` reports an authenticated network session. After confirmation, use `System.setting("bridge_wifi", "0")` to close network sessions and discovery, or `"1"` to restore them. Enabled by default. The change persists and the network task applies it asynchronously. Check the write result and refresh the status. Turning it off can disconnect your only remote console.
 - **Returns:** `Object` -> `{ totalRAM: Integer, freeRAM: Integer, minFreeRAM: Integer, maxAllocRAM: Integer, cpuFreqMHz: Integer, chipModel: String, chipCores: Integer, chipRevision: Integer, flashSize: Integer, uptimeMs: Integer, appRAM: Integer }`
 - **Description:** Returns an object containing the current state of the ESP32 hardware, including memory usage, CPU speed, and hardware specifications. Useful for debugging memory leaks and checking uptime.
   - `minFreeRAM`: The lowest free RAM amount recorded since boot.

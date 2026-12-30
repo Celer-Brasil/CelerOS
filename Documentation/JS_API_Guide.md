@@ -3826,6 +3826,14 @@ Blob format (`tools/native/build_core.py` builds and validates it):
   `uint32_t fn(void* scratch, int32_t a0, int32_t a1)` — `scratch` is the
   region right after the code in the same block, owned by the loader.
 
+On the Guition S31, CLRN v2 uses a 128-byte header. The updated bench
+loader admits executable images up to 1 MiB per module. Older S31 builds
+and Xtensa retain the 512 KiB image limit. The contiguous PSRAM block
+for the image and BSS is still capped at 4 MiB per module and allocated
+on demand. Direct SD installs of S31-only RV32 apps requiring both
+`native` and `psram` allow a total of 1 MiB of native files, including
+headers and relocation tables. The Hub retains its 512 KiB limit.
+
 #### `System.nativeLoad(path[, scratchKB])` → Integer (API 57, SPIKE)
 Reads the blob file (same FS jail as `FS.readFile`), validates the header
 (chip, api, sizes, entry offsets) and copies it into a 64-byte-aligned

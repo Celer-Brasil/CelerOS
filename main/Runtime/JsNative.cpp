@@ -49,7 +49,6 @@ namespace {
 constexpr uint32_t kMagic = 0x4E524C43u;  // "CLRN" (le do builder)
 constexpr uint32_t kHeaderSize = 96;      // v1 (computacao pura)
 constexpr uint32_t kHeaderSizeV2 = 128;   // v2: data/bss/relocacao
-constexpr uint32_t kMaxBlob = 512 * 1024;  // alinhado com o teto do hub (era nativa)
 // Teto da IMAGEM+BSS mapeada (v2): bssOff/bssSize vem do cabecalho como u32
 // soltos — sem teto, bssOff+bssSize enrola em 32 bits e vira alocacao
 // pequena com memset/fread de GB (corrupcao de heap) ou um pedido absurdo.
@@ -71,6 +70,11 @@ constexpr uint32_t kChip = 1;  // esp32s3
 #else
 constexpr uint32_t kChip = 0;  // esp32 (nao deve existir: sem PSRAM nao ha rota)
 #endif
+
+// Limite por imagem executavel, sem cabecalho ou tabela. A S31 carrega
+// da PSRAM sob demanda. Preservar o limite do mapeamento Xtensa e o
+// teto de 4 MiB por bloco (imagem + BSS) em todos os alvos.
+constexpr uint32_t kMaxBlob = (kChip == 2 ? 1024u : 512u) * 1024u;
 
 // Assinatura unica de entrada do formato (builder e blob de teste casam):
 //   uint32_t fn(void* scratch, int32_t a0, int32_t a1);

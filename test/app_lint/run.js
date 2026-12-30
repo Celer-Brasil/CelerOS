@@ -195,6 +195,35 @@ for (const c of CASES) {
     fs.rmSync(tmp, {recursive: true, force: true});
   }
 
+  // Direct S31 packages allow 1 MiB on SD. Hub limits still apply to
+  // portable apps and distributed packages, including mixed architectures.
+  const nativeS31 = {api: 62, boards: ['guition-s31'], requires: ['psram', 'native']};
+  function moduleBytes(bytes, chip = 2, bss = 8) {
+    const blob = Buffer.alloc(bytes);
+    blob.write('CLRN');
+    [128, bytes - 128, chip, 62, 1].forEach((n, i) => blob.writeUInt32LE(n, 4 + i * 4));
+    blob.writeUInt32LE(bytes - 128, 56);
+    blob.writeUInt32LE(bss, 60);
+    blob.writeUInt32LE(bytes, 64);
+    return blob;
+  }
+  for (const [title, meta, files, errors, warnings] of [
+    ['two modules', {}, [moduleBytes(515544), moduleBytes(45108)], 0, 1],
+    ['1 MiB', {}, [moduleBytes(1048576)], 0, 1],
+    ['one over', {}, [moduleBytes(524288), moduleBytes(524289)], 1, 0],
+    ['portable', {boards: []}, [moduleBytes(300000), moduleBytes(300000)], 1, 0],
+    ['no PSRAM', {requires: ['native']}, [moduleBytes(300000), moduleBytes(300000)], 1, 0],
+    ['mixed', {}, [moduleBytes(300000), moduleBytes(300000, 1)], 1, 0],
+    ['BSS overflow', {}, [moduleBytes(132, 2, 4194304)], 1, 0],
+  ]) {
+    const extra = Object.fromEntries(files.map((blob, i) => ['part' + i + '.bin', blob]));
+    const tmp = tmpApp(os.tmpdir(), {...nativeS31, ...meta}, 20, undefined, extra);
+    const counts = countsOf(tmp);
+    check('CLRN S31 ' + title, (counts['erro:appjson'] || 0) === errors &&
+      (counts['aviso:appjson'] || 0) === warnings, fmt(counts));
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+
   let dir = tmpApp(os.tmpdir(), {}, 70 * 1024);
   let got = countsOf(dir);
   check('teto: 70KB sem requires = erro pedindo psram',

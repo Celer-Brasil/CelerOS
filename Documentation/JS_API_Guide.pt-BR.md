@@ -4161,6 +4161,15 @@ Formato do blob (`tools/native/build_core.py` constrói e valida):
   `uint32_t fn(void* scratch, int32_t a0, int32_t a1)` — o `scratch` é a
   região logo após o código no mesmo bloco, dona do loader.
 
+Na Guition S31, o CLRN v2 usa cabeçalho de 128 bytes. O carregador de
+bancada atualizado aceita imagens executáveis de até 1 MiB por módulo.
+Versões anteriores da S31 e o Xtensa mantêm o limite de 512 KiB por
+imagem. O bloco contíguo de PSRAM para imagem e BSS continua limitado
+a 4 MiB por módulo e é alocado sob demanda. Na instalação direta no SD,
+apps RV32 exclusivos da S31 que exigem `native` e `psram` admitem até
+1 MiB na soma dos arquivos nativos, incluindo cabeçalhos e tabelas de
+relocação. O hub mantém o limite de 512 KiB.
+
 #### `System.nativeLoad(path[, scratchKB])` → Integer (API 57, SPIKE)
 Lê o arquivo do blob (mesma jail do `FS.readFile`), valida o cabeçalho
 (chip, api, tamanhos, offsets) e copia para um bloco PSRAM alinhado a 64

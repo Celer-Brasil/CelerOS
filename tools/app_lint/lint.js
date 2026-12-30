@@ -60,6 +60,8 @@ const MAX_EXTRA_FILES = _hubLimit('MAX_EXTRA_FILES', 16);
 // proprio FORA do total de assets e requires ["native"] obrigatorio
 const MAX_NATIVE_FILE = _hubLimit('MAX_NATIVE_FILE', 512 * 1024);
 const MAX_NATIVE_TOTAL = _hubLimit('MAX_NATIVE_TOTAL', 512 * 1024);
+// Direct SD installation only. The Hub independently checks its own limits.
+const S31_NATIVE_TOTAL = 1024 * 1024;
 // install.sh (API 42): script de instalacao — roda 1x por versao no sh
 // restrito do device (ver data/AGENTS.md); publica no pacote como asset.
 const ASSET_EXTS = ['.js', '.png', '.wav', '.qoa', '.json', '.bin', '.sh'];
@@ -1100,6 +1102,9 @@ function lintAppJson(dir, manifest) {
   // (nao-.js) tem tetos proprios. test.js e dev-only/junk de editor ficam
   // fora do pacote (o publish do celerhub tbm exclui).
   let jsSum = 0, jsCount = 0, assetsTotal = 0, nativeTotal = 0, extras = 0;
+  let localS31 = psramDecl && app.requires.includes('native') &&
+      Array.isArray(app.boards) && app.boards.length === 1 && app.boards[0] === 'guition-s31';
+  let largestNative = 0, largestImage = 0;
   const jsApiLow = typeof app.api !== 'number' || app.api < 6;
   const entryPath = path.join(dir, entry);
   let entrySt = null;
@@ -1180,7 +1185,14 @@ function lintAppJson(dir, manifest) {
           }
           if (!(Array.isArray(app.requires) && app.requires.indexOf('native') >= 0))
             d('erro', 'appjson', name + ' e blob nativo (CLRN): declare requires: ["native"] no app.json');
-          if (st.size > MAX_NATIVE_FILE) dsize(name + ' tem ' + kbFmt(st.size) + ' (blob nativo max ' + (MAX_NATIVE_FILE / 1024) + 'KB)');
+          localS31 = localS31 && hdrOk && chip === 2;
+          largestNative = Math.max(largestNative, st.size);
+          largestImage = Math.max(largestImage, bsize);
+          if (chip === 2 && hdrOk) {
+            const bssSize = head.readUInt32LE(60);
+            if (bssSize && head.readUInt32LE(56) + bssSize > 4 * 1024 * 1024)
+              d('erro', 'appjson', name + ' excede 4 MiB de imagem + BSS');
+          }
           nativeTotal += st.size;
         }
       }
@@ -1192,7 +1204,20 @@ function lintAppJson(dir, manifest) {
   }
   if (extras > MAX_EXTRA_FILES) dsize(extras + ' arquivos extras (max ' + MAX_EXTRA_FILES + ')');
   if (assetsTotal > MAX_ASSETS_TOTAL) dsize('assets somam ' + kbFmt(assetsTotal) + ' (max ' + (MAX_ASSETS_TOTAL / 1024) + 'KB)');
-  if (nativeTotal > MAX_NATIVE_TOTAL) dsize('blobs nativos somam ' + kbFmt(nativeTotal) + ' (max ' + (MAX_NATIVE_TOTAL / 1024) + 'KB)');
+  // Decide after scanning all files so a mixed-architecture package never
+  // receives the S31 allowance, regardless of directory iteration order.
+  if (localS31) {
+    if (nativeTotal > S31_NATIVE_TOTAL)
+      d('erro', 'appjson', 'blobs nativos somam ' + nativeTotal + ' B (max 1 MiB na S31)');
+    else if (nativeTotal > MAX_NATIVE_TOTAL || largestNative > MAX_NATIVE_FILE)
+      d('aviso', 'appjson', 'CLRN acima do limite do hub. Use instalacao direta no SD da S31.' +
+        (largestImage > 512 * 1024 ? ' Requer firmware S31 com imagem CLRN de 1 MiB.' : ''));
+  } else {
+    if (largestNative > MAX_NATIVE_FILE)
+      dsize('maior blob nativo tem ' + kbFmt(largestNative) + ' (max ' + (MAX_NATIVE_FILE / 1024) + 'KB)');
+    if (nativeTotal > MAX_NATIVE_TOTAL)
+      dsize('blobs nativos somam ' + kbFmt(nativeTotal) + ' (max ' + (MAX_NATIVE_TOTAL / 1024) + 'KB)');
+  }
   // Teto em 2 niveis (o celerhub.py e o servidor reforcam no publish) pela
   // SOMA dos .js ENXUTOS: 64KB em qualquer placa; "psram" em requires sobe
   const ceiling = psramDecl ? MAX_MAIN_JS_PSRAM : MAX_MAIN_JS;

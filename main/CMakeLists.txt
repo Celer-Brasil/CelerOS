@@ -20,6 +20,7 @@ set(CELEROS_SRCS
     "WebManager/WebAuth.cpp"
     "WebManager/WifiSetupPortal.cpp"
     "OTA/OtaManager.cpp"
+    "OTA/OtaTarget.cpp"
     "Kernel/Core/CelerKernel.cpp"
     "Kernel/Core/CodeCache.cpp"
     "Kernel/Core/TlsReserve.cpp"

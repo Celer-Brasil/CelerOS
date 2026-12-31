@@ -12,6 +12,7 @@
 #include "sdkconfig.h"
 #include "esp_http_server.h"
 #include "esp_ota_ops.h"
+#include "../OTA/OtaTarget.h"
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "nvs_flash.h"
@@ -983,9 +984,9 @@ struct MultipartCtx {
             // primeiro esp_ota_begin (guard ja seguro: recusado acima nao
             // derruba o app a toa)
             OtaManager::evictRunningApp();
-            part = esp_ota_get_next_update_partition(nullptr);
+            part = OtaTarget::partition();
             if (part == nullptr) { fail("no ota partition"); OtaGuard::release(); return; }
-            esp_err_t err = esp_ota_begin(part, OTA_SIZE_UNKNOWN, &ota);
+            esp_err_t err = OtaTarget::begin(part, &ota);
             if (err != ESP_OK) { fail(esp_err_to_name(err)); OtaGuard::release(); return; }
             ESP_LOGI(WM_TAG, "OTA web: escrevendo em %s", part->label);
             return;
@@ -1030,7 +1031,7 @@ struct MultipartCtx {
     void writeData(const char* data, size_t len) {
         if (errored || len == 0) return;
         if (isFirmware) {
-            if (esp_ota_write(ota, data, len) != ESP_OK) fail("ota write");
+            if (OtaTarget::write(ota, data, len) != ESP_OK) fail("ota write");
         } else if (file != nullptr) {
             if (fwrite(data, 1, len, file) != len) fail("file write");
         }
@@ -1049,10 +1050,10 @@ struct MultipartCtx {
         }
         if (isFirmware && ota != 0) {
             if (errored || !finished) {
-                esp_ota_abort(ota);
-            } else if (esp_ota_end(ota) != ESP_OK) {
+                OtaTarget::abort(ota);
+            } else if (OtaTarget::end(ota) != ESP_OK) {
                 fail("esp_ota_end");
-            } else if (esp_ota_set_boot_partition(part) != ESP_OK) {
+            } else if (OtaTarget::activate(part) != ESP_OK) {
                 fail("set_boot_partition");
             } else {
                 ESP_LOGI(WM_TAG, "OTA web: flash OK, agendando reboot");

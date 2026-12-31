@@ -488,4 +488,16 @@ config CELEROS_JS_CODE_FLASH
       vao para a flash vazia depois da imagem no slot em execucao, e o
       Duktape as executa de la. Ver main/Kernel/Core/CodeLog.h.
 
+config CELEROS_OTA_INPLACE
+    bool "OTA por cima do proprio firmware (slot unico)"
+    default n
+    help
+        Um slot de app e uma particao de update de 512 KB no lugar do par A/B.
+        O bootloader aplica o delta setor a setor, com diario contra queda de
+        energia, e desfaz pelo delta de volta se o firmware novo nao confirmar.
+
+config CELEROS_OTA_INPLACE_SUBTYPE
+    hex
+    default 0x40
+
 endmenu

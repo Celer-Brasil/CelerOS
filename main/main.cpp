@@ -7,6 +7,7 @@
 #include "esp_task_wdt.h"
 #include "esp_sleep.h"
 #include "esp_ota_ops.h"
+#include "OTA/OtaTarget.h"
 #include "esp_core_dump.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -442,6 +443,7 @@ void confirmPendingOta() {
     static bool checked = false;
     if (checked || esp_timer_get_time() < 30LL * 1000000LL) return;
     checked = true;
+    OtaTarget::confirm();
     const esp_partition_t* running = esp_ota_get_running_partition();
     esp_ota_img_states_t st;
     if (esp_ota_get_state_partition(running, &st) == ESP_OK &&

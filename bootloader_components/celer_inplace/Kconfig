@@ -1,0 +1,9 @@
+# Espelho de main/Kconfig.projbuild: o subprojeto do bootloader so enxerga as
+# opcoes dos proprios componentes. O valor vem do sdkconfig da placa.
+config CELEROS_OTA_INPLACE
+    bool "OTA por cima do proprio firmware (slot unico)"
+    default n
+
+config CELEROS_OTA_INPLACE_SUBTYPE
+    hex
+    default 0x40

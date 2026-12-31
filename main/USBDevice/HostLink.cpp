@@ -24,6 +24,7 @@
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
+#include "../OTA/OtaTarget.h"
 #include "esp_idf_version.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
@@ -351,12 +352,21 @@ void handleInfo() {
         imgState == ESP_OTA_IMG_PENDING_VERIFY) {
         appState = "pending";
     }
+    char appSha[40] = "";
+    if (OtaTarget::inPlace()) {
+        // Slot unico: a particao nunca muda, quem prova a troca e a imagem
+        if (OtaTarget::pending()) appState = "pending";
+        uint8_t id[32];
+        if (esp_partition_get_sha256(runPart, id) == ESP_OK)
+            snprintf(appSha, sizeof(appSha), "\"app_sha\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",", id[0], id[1], id[2],
+                     id[3], id[4], id[5], id[6], id[7]);
+    }
     snprintf(json, sizeof(json),
              "{\"version\":\"%s\",\"board\":\"%s\",\"api\":%d,\"proto\":%d,"
              "\"uptime_s\":%llu,\"heap_free\":%u,\"heap_min\":%u,"
              "\"largest_block\":%u,\"psram_free\":%u,\"psram_total\":%u,"
              "\"ip\":\"%s\",\"sd\":%s,"
-             "\"app_part\":\"%s\",\"boot_part\":\"%s\",\"app_state\":\"%s\","
+             "\"app_part\":\"%s\",\"boot_part\":\"%s\",\"app_state\":\"%s\",%s"
              "\"web_user\":\"admin\",\"web_pass\":\"%s\","
              "\"fs\":{\"/local\":{\"total\":%llu,\"used\":%llu},\"/sd\":{\"total\":%llu,\"used\":%llu}},%s}",
              CELEROS_VERSION, boardId(), CELEROS_API_LEVEL,
@@ -367,7 +377,7 @@ void handleInfo() {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
              hasIp ? ip : "", hasSd ? "true" : "false",
-             runPart != nullptr ? runPart->label : "", bootPart != nullptr ? bootPart->label : "", appState,
+             runPart != nullptr ? runPart->label : "", bootPart != nullptr ? bootPart->label : "", appState, appSha,
              WebAuth::password(),
              lt, lu, st, su, bridge);
     respond(KL_INFO, 0, json, (uint16_t)strlen(json));
@@ -829,14 +839,14 @@ uint32_t s_otaDoneCrc = 0, s_otaDoneSize = 0;
 
 void handleOtaBegin() {
     if (s_ota != 0) {
-        esp_ota_abort(s_ota);  // OTA nossa pendente (sessao morreu no meio)
+        OtaTarget::abort(s_ota);  // OTA nossa pendente (sessao morreu no meio)
         s_ota = 0;
     } else if (!OtaGuard::acquire()) {
         // upload web / hub escrevendo o slot agora: recusa em vez de pisar
         respondError(KL_OTA_BEGIN, "outra gravacao OTA em curso (web/hub?)");
         return;
     }
-    s_otaPart = esp_ota_get_next_update_partition(nullptr);
+    s_otaPart = OtaTarget::partition();
     if (s_otaPart == nullptr) {
         OtaGuard::release();
         respondError(KL_OTA_BEGIN, "sem particao OTA disponivel");
@@ -852,7 +862,7 @@ void handleOtaBegin() {
     // esp_ota_begin recusar com "Running app has not confirmed state".
     // Confirma agora, antes de abrir a gravacao.
     confirmPendingOta();
-    esp_err_t err = esp_ota_begin(s_otaPart, OTA_SIZE_UNKNOWN, &s_ota);
+    esp_err_t err = OtaTarget::begin(s_otaPart, &s_ota);
     if (err != ESP_OK) {
         s_ota = 0;
         OtaGuard::release();
@@ -890,8 +900,8 @@ void handleOtaChunk(const uint8_t* payload, uint16_t len) {
         if (n > 0) s_otaCrc = hostframe::crc32(data, n, s_otaCrc);
         s_otaSeq++;
     }
-    if (n > 0 && esp_ota_write(s_ota, data, n) != ESP_OK) {
-        esp_ota_abort(s_ota);
+    if (n > 0 && OtaTarget::write(s_ota, data, n) != ESP_OK) {
+        OtaTarget::abort(s_ota);
         s_ota = 0;
         OtaGuard::release();
         respondError(KL_OTA_CHUNK, "falha ao gravar particao");
@@ -927,14 +937,14 @@ void handleOtaEnd(const uint8_t* payload, uint16_t len) {
             return;
         }
         if (sizeHost != s_otaWritten || crcHost != s_otaCrc) {
-            esp_ota_abort(s_ota);
+            OtaTarget::abort(s_ota);
             s_ota = 0;
             OtaGuard::release();
             respondError(KL_OTA_END, "crc/tamanho divergem no fim da OTA");
             return;
         }
     }
-    esp_err_t errEnd = esp_ota_end(s_ota);
+    esp_err_t errEnd = OtaTarget::end(s_ota);
     s_ota = 0;
     // Release SO depois de marcar a particao: entre o release e o
     // set_boot_partition outro escritor podia abrir a mesma particao e
@@ -944,7 +954,7 @@ void handleOtaEnd(const uint8_t* payload, uint16_t len) {
         respondError(KL_OTA_END, esp_err_to_name(errEnd));
         return;
     }
-    if (esp_ota_set_boot_partition(s_otaPart) != ESP_OK) {
+    if (OtaTarget::activate(s_otaPart) != ESP_OK) {
         OtaGuard::release();
         respondError(KL_OTA_END, "falha ao marcar boot partition");
         return;
@@ -960,7 +970,7 @@ void handleOtaEnd(const uint8_t* payload, uint16_t len) {
 
 void handleOtaAbort() {
     if (s_ota != 0) {
-        esp_ota_abort(s_ota);
+        OtaTarget::abort(s_ota);
         s_ota = 0;
         OtaGuard::release();
     }
@@ -1285,7 +1295,7 @@ bool HostLink::endSession() {
         // gravacao OTA em curso" ATE O REBOOT (o proximo OTA_BEGIN aborta,
         // mas quem nao e celerctl nao tem como abrir esse caminho).
         if (s_ota != 0) {
-            esp_ota_abort(s_ota);
+            OtaTarget::abort(s_ota);
             s_ota = 0;
             OtaGuard::release();
             celer_log_println("[HL] OTA interrompida: gravacao abortada e slot liberado");

@@ -188,3 +188,6 @@ CONFIG_MBEDTLS_CIPHER_MODE_XTS=n
 CONFIG_SPI_FLASH_ENABLE_ENCRYPTED_READ_WRITE=n
 CONFIG_VFS_INITIALIZE_DEV_NULL=n
 CONFIG_ESP_NETIF_REPORT_DATA_TRAFFIC=n
+# O mesmo binario serve aos dois esquemas: A/B (partitions_4MB.csv, o padrao)
+# e slot unico (partitions_4MB_single.csv), decidido pela tabela da placa.
+CONFIG_CELEROS_OTA_INPLACE=y

@@ -3384,8 +3384,11 @@ def cmd_ota(args):
     # Guarda de placa ANTES de abrir a sessao: um bin de outra placa grava,
     # reinicia e o bootloader recusa. O aparelho volta por rollback (ou fica
     # sem boot) e so sai por USB. Conferir o chip_id do header custa 1 s.
+    with open(args.file, "rb") as f:
+        head = f.read(72)
+    package = head[:4] == b"CUP1"  # tools/ota_inplace.py: placa de slot unico
     img = fw_image.read_image(args.file)
-    if not img.ok:
+    if not img.ok and not package:
         if getattr(args, "force", False):
             print(f"aviso: {img.error} (--force)", file=sys.stderr)
         else:
@@ -3422,7 +3425,10 @@ def cmd_ota(args):
         except PORT_GONE:
             pass
     if not args.no_reboot:
-        verify_ota_boot(args, part)
+        if package:
+            verify_inplace_boot(args, head[40:72].hex()[:16])
+        else:
+            verify_ota_boot(args, part)
 
 
 def stable_port(port):
@@ -3563,6 +3569,33 @@ def cmd_ota_check(args):
                 link.close()
             except (CelerError, OSError, serial.SerialException):
                 pass
+
+
+def verify_inplace_boot(args, target, wait_s=240):
+    """Slot unico: o bootloader grava por cima do firmware antes de subir (a
+    tela fica apagada), entao a particao nao muda e quem prova a troca e a
+    identidade da imagem (info.app_sha)."""
+    print("o bootloader esta aplicando o pacote; nao desligue (se cair, ele continua)...")
+    deadline = time.monotonic() + wait_s
+    time.sleep(5)
+    while time.monotonic() < deadline:
+        try:
+            link = open_link(args, quiet=True)
+            try:
+                info = link.info()
+            finally:
+                link.close()
+        except PORT_GONE + (CelerError,):
+            time.sleep(3)
+            continue
+        if info.get("app_sha") != target:
+            die(f"o device subiu com a imagem {info.get('app_sha')}, nao com a {target}: "
+                "o pacote nao foi aplicado ou foi desfeito")
+        if info.get("app_state") != "pending":
+            print(f"conferido: imagem {target} confirmada (uptime {info.get('uptime_s')} s)")
+            return
+        time.sleep(5)
+    die(f"device nao confirmou a imagem nova em {wait_s} s")
 
 
 def verify_ota_boot(args, part, wait_s=60):

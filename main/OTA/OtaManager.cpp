@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "OtaGuard.h"
+#include "OtaTarget.h"
 #include "esp_crt_bundle.h"
 #include <psa/crypto.h>
 #include "esp_log.h"
@@ -142,6 +143,23 @@ static bool hexToBytes(const std::string& hex, uint8_t* out, size_t outLen) {
     return true;
 }
 
+bool otaSignatureOk(const uint8_t digest[32], const uint8_t sig[64]) {
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_HASH);
+    psa_key_id_t key = 0;
+    if (psa_import_key(&attr, kOtaPublicKey, sizeof(kOtaPublicKey), &key) !=
+        PSA_SUCCESS) {
+        return false;
+    }
+    const bool ok = psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest,
+                                    32, sig, 64) ==
+                    PSA_SUCCESS;
+    psa_destroy_key(key);
+    return ok;
+}
+
 // Verifica ECDSA P-256 (SECP256R1) do manifesto contra a chave publica
 // embutida. A assinatura e raw r||s (64 bytes), nao DER — o publicador
 // converte. O texto assinado e o SHA-256 do formato canonico acima.
@@ -158,20 +176,7 @@ static bool verifyManifestSignature(const std::string& canonical,
         digestLen != sizeof(digest)) {
         return false;
     }
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
-    psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_HASH);
-    psa_key_id_t key = 0;
-    if (psa_import_key(&attr, kOtaPublicKey, sizeof(kOtaPublicKey), &key) !=
-        PSA_SUCCESS) {
-        return false;
-    }
-    const bool ok = psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest,
-                                    sizeof(digest), sig, sizeof(sig)) ==
-                    PSA_SUCCESS;
-    psa_destroy_key(key);
-    return ok;
+    return otaSignatureOk(digest, sig);
 }
 
 bool OtaManager::checkForUpdates(bool useCache) {
@@ -437,16 +442,17 @@ struct OtaSlot {
     psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
     size_t written = 0;
     esp_err_t err = ESP_OK;
+    bool signedOnly = false;  // so no pacote in-place
 
     explicit OtaSlot(const std::string& expected) : expectedSha(expected) {}
     ~OtaSlot() {
         psa_hash_abort(&sha);
-        if (ota != 0) esp_ota_abort(ota);
+        if (ota != 0) OtaTarget::abort(ota);
     }
 
     bool begin() {
-        part = esp_ota_get_next_update_partition(nullptr);
-        err = part == nullptr ? ESP_ERR_NOT_FOUND : esp_ota_begin(part, OTA_SIZE_UNKNOWN, &ota);
+        part = OtaTarget::partition();
+        err = part == nullptr ? ESP_ERR_NOT_FOUND : OtaTarget::begin(part, &ota);
         // IDF 6.1 usa mbedTLS 4/TF-PSA (nao ha mbedtls/sha256.h)
         if (err == ESP_OK && (psa_crypto_init() != PSA_SUCCESS ||
                               psa_hash_setup(&sha, PSA_ALG_SHA_256) != PSA_SUCCESS))
@@ -456,7 +462,7 @@ struct OtaSlot {
 
     bool write(const void* data, size_t n) {
         err = psa_hash_update(&sha, (const uint8_t*)data, n) == PSA_SUCCESS
-                  ? esp_ota_write(ota, data, n)
+                  ? OtaTarget::write(ota, data, n)
                   : ESP_FAIL;
         written += n;
         return err == ESP_OK;
@@ -472,9 +478,9 @@ struct OtaSlot {
             ESP_LOGE("celer.ota", "%s", OtaManager::lastError.c_str());
             return false;
         }
-        err = esp_ota_end(ota);  // valida a imagem inteira
+        err = OtaTarget::end(ota, signedOnly);  // valida a imagem inteira
         ota = 0;
-        if (err == ESP_OK) err = esp_ota_set_boot_partition(part);
+        if (err == ESP_OK) err = OtaTarget::activate(part);
         if (err == ESP_OK) return true;
         setOtaError("finish", err);
         return false;
@@ -755,6 +761,19 @@ bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(in
     // manifesto (assinado no hub), que decide se o resultado pode dar boot.
     // Qualquer problema cai na imagem completa, o caminho de sempre.
     bool ok = false;
+    if (OtaTarget::inPlace()) {
+        // Slot unico: nao ha onde por a imagem completa. O pacote traz os
+        // proprios hashes e, vindo do hub, a assinatura. Ele leva a proxima
+        // versao publicada para ESTA base, que pode ser um degrau.
+        const std::string none;
+        const std::string url = OtaTarget::url(firmwareUrl);
+        OtaSlot slot(none);
+        slot.signedOnly = kstr::startsWith(url, "https://");
+        if (!slot.begin()) setOtaError("begin", slot.err);
+        else ok = download(url, slot, nullptr, onProgress) && slot.finish();
+        OtaGuard::release();
+        return ok;
+    }
     if (!expectedSha.empty()) {
         OtaSlot slot(expectedSha);
         DeltaJob job(slot);

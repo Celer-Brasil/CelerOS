@@ -63,4 +63,8 @@ if(IDF_TARGET STREQUAL "esp32" AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
         idf_component_get_property(lib ${component} COMPONENT_LIB)
         target_compile_options(${lib} PRIVATE -Oz)
     endforeach()
+    # Sem isto cada arquivo ganha copias proprias das mesmas funcoes de
+    # std::string (21 so de _M_create): 4 KB. So no main; o desenho fica igual.
+    idf_component_get_property(lib main COMPONENT_LIB)
+    target_compile_options(${lib} PRIVATE -fno-ipa-sra)
 endif()

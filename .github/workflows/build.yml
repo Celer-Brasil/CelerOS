@@ -59,6 +59,14 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -DCELER_HOST_TEST -o celeros_tests test/cpp/run_tests.cpp main/Utils/AppZip.cpp main/Utils/AppPackage.cpp main/USBHost/UsbDesc.cpp
           ./celeros_tests
+      - name: Sintese LP e HP (PCM, fases, ruido e respostas atrasadas)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -o lp_mix_test test/cpp/lp_mix_test.cpp
+          ./lp_mix_test
+      - name: Storage dos apps com a NVS cheia (cai em /local, nao toma a folga do sistema)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -DCELER_HOST_TEST -o app_store_test test/cpp/app_store_test.cpp
+          ./app_store_test
       - name: Cofre de redes WiFi (senha nao some quando a cifra falha)
         run: |
           g++ -std=c++17 -Wall -Wextra -Itest/netstore/stubs -Icomponents/Network -Icomponents/ErrorCodes -o netstore_test test/netstore/netstore_test.cpp components/Network/NetworkCredentialStore.cpp components/ErrorCodes/ErrorCode.cpp
@@ -97,6 +105,8 @@ jobs:
         run: python3 test/duk/run.py
       - name: matilha tests (netframe da malha + no CelerNet + bond do link)
         run: python3 test/test_matilha.py
+      - name: OTA por delta (gerador x aplicador C++ com ASan e fuzz)
+        run: python3 test/test_ota_delta.py
       - name: dogtune tests (dog_music LZW/GIF)
         run: python3 test/test_dogtune.py
       - name: fw_image tests (cabecalho + app_desc do .bin, guarda de chip)

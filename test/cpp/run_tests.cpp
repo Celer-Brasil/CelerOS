@@ -7,6 +7,7 @@
 #include "../../main/Bluetooth/BtPcm.h"
 #include "../../main/Boards/guition-s31/Battery.h"
 #include "../../main/Compat/Millis.h"
+#include "../../main/Runtime/NativeAppArena.h"
 #include "../../main/Display/LcdStandby.h"
 #include "../../main/Launcher/HomeModel.h"
 #include <map>
@@ -659,6 +660,10 @@ static void testFsJail() {
     CHECK(fsPathCanonical("/local/x.txt"));
     CHECK(fsPathCanonical("/sd/"));
     CHECK(fsPathCanonical("/local"));
+    CHECK(!fsPathAllowed("/local/storage"));
+    CHECK(!fsPathAllowed("/local/storage/h_12345678/61"));
+    CHECK(!fsWriteAllowed("/local/storage/h_12345678"));
+    CHECK(fsPathAllowed("/local/storage2"));
     CHECK(!fsPathCanonical("/local/./wifi.txt"));
     CHECK(!fsPathCanonical("/local//wifi.txt"));
     CHECK(!fsPathCanonical("/local/data/../wifi.txt"));
@@ -1006,7 +1011,7 @@ static void testDisplayMetrics() {
         check(boxes);
         check({home.search()});
         boxes = {prefs.done()};
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < UI::AppearanceLayout<R>::rows; ++i)
             for (int j = 0; j < (i < 2 ? 3 : 2); ++j) boxes.push_back(prefs.choice(i,j));
         check(boxes);
     }
@@ -1060,6 +1065,11 @@ static void testControlCenter() {
     CHECK(vertical(false, false, false, false, true) == Action::Close);
     CHECK(vertical(true, true, false, true, true) == Action::None);
     CHECK(vertical(true, false, false, true, true) == Action::Collapse);
+    // Bandeira do Android: no fim de uma lista rolavel, arrastar para cima fecha.
+    CHECK(vertical(false, false, true, false, true, true) == Action::Close);
+    CHECK(vertical(false, false, true, false, true, false) == Action::None);
+    CHECK(vertical(true, false, true, false, true, true) == Action::Collapse);
+    CHECK(vertical(false, true, true, true, true, true) == Action::Expand);
 }
 
 static void testAppNavigation() {
@@ -1067,7 +1077,8 @@ static void testAppNavigation() {
     for (const auto& m : displayProfiles()) {
         Nav nav{};
         Nav::Button action;
-        nav.reset(m.w, m.h, m.target, true);
+        const int edge = 18 * m.h / 320;  // WatchPanels::edgeZone() = UI::sy(18)
+        nav.reset(m.w, m.h, m.target, true, edge);
         CHECK(nav.visible(false) && !nav.visible(true));
         CHECK(nav.bar >= m.target && nav.pitch >= nav.bar);
         const int mid = m.w / 2, y = m.h - nav.bar/2;
@@ -1087,7 +1098,10 @@ static void testAppNavigation() {
         CHECK(!nav.poll(true, mid, nav.top()-1, false, 120, action));
         CHECK(!nav.poll(true, mid, y, false, 125, action));
         CHECK(!nav.poll(false, 0, 0, false, 130, action));
-        nav.reset(m.w, m.h, m.target, false);
+        // Faixa visivel: o canto sem botao tambem e do sistema (nunca do app).
+        CHECK(nav.poll(true, 1, m.h - 1, false, 140, action) && nav.hot == Nav::None);
+        CHECK(nav.poll(false, 0, 0, false, 150, action) && action == Nav::None);
+        nav.reset(m.w, m.h, m.target, false, edge);
         CHECK(!nav.visible(false));
         CHECK(nav.poll(true, mid, m.h-1, false, 200, action));
         CHECK(nav.poll(true, mid, nav.top(), false, 220, action) && nav.visible(false));
@@ -1102,8 +1116,36 @@ static void testAppNavigation() {
         CHECK(!nav.visible(false));
         nav.backPending = true;
         CHECK(nav.takeBack() && !nav.takeBack());
-        nav.reset(m.w, m.h, m.target, false);
+        nav.reset(m.w, m.h, m.target, false, edge);
         CHECK(!nav.backPending && !nav.shown && !nav.backHandler);
+
+        // Borda inferior INTEIRA revela (tablet Android: baixo e navegacao).
+        nav.reset(m.w, m.h, m.target, false, edge);
+        CHECK(nav.edge == edge && nav.edge <= nav.bar);
+        for (int x : {1, m.w / 4, m.w / 2, 3 * m.w / 4, m.w - 1}) {
+            for (int sy : {m.h - 1, m.h - edge}) {
+                CHECK(nav.poll(true, x, sy, false, 4000, action) && action == Nav::None);
+                CHECK(!nav.visible(false));  // so o pouso nao revela
+                CHECK(nav.poll(true, x, sy - nav.bar/2, false, 4020, action) && nav.visible(false));
+                CHECK(nav.poll(false, 0, 0, false, 4030, action) && action == Nav::None);
+                nav.reset(m.w, m.h, m.target, false, edge);
+            }
+        }
+        // Acima da zona o toque e do app; parado na zona, nao revela.
+        CHECK(!nav.poll(true, m.w / 2, m.h - edge - 1, false, 4100, action));
+        CHECK(!nav.poll(false, 0, 0, false, 4105, action));
+        CHECK(nav.poll(true, 5, m.h - 1, false, 4110, action));
+        CHECK(nav.poll(false, 0, 0, false, 4140, action) && action == Nav::None && !nav.visible(false));
+        // Arrasto horizontal dentro da zona nao revela.
+        CHECK(nav.poll(true, 5, m.h - 1, false, 4200, action));
+        CHECK(nav.poll(true, 5 + nav.bar, m.h - 2, false, 4220, action) && !nav.visible(false));
+        CHECK(nav.poll(false, 0, 0, false, 4230, action) && action == Nav::None);
+        // Canvas nativo: a barra nunca e fixa, a zona e a mesma.
+        nav.reset(m.w, m.h, m.target, true, edge);
+        CHECK(!nav.visible(true));
+        CHECK(nav.poll(true, m.w - 1, m.h - 1, true, 4300, action));
+        CHECK(nav.poll(true, m.w - 1, m.h - 1 - nav.bar/2, true, 4320, action) && nav.visible(true));
+        CHECK(nav.poll(false, 0, 0, true, 4330, action) && action == Nav::None);
     }
 }
 
@@ -3861,6 +3903,23 @@ static void testAppPackage() {
     CHECK(installZip(zpath, dest, &res));
     CHECK(res.ok && slurpZip("/tmp/celeros_zt/pkg/main.js") == (const char*)JS2);
 
+#if CONFIG_IDF_TARGET_ESP32S31
+    // A extracao e por fluxo. O limite de expansao independe da taxa de compressao.
+    std::vector<uint8_t> native(kMaxNativeS31 + 1, 0);
+    ZipTEntry large[] = {es1[0], es1[1], {"core.bin", native.data(), kMaxNativeS31, true, false}};
+    CHECK(buildZip(zpath, large, 3));
+    CHECK(installZip(zpath, dest, &res));
+    CHECK(res.bytes == kMaxNativeS31 + strlen(meta) + sizeof(JS1) - 1);
+    large[2] = {"core.bin", native.data(), kMaxNativeS31 + 1, true, false};
+    CHECK(buildZip(zpath, large, 3));
+    CHECK(!installZip(zpath, dest, &res));
+    large[2] = {"icon.png", native.data(), kMaxFileUncompPsram + 1, true, false};
+    CHECK(buildZip(zpath, large, 3));
+    CHECK(!installZip(zpath, dest, &res));
+    CHECK(buildZip(zpath, es2, 3));
+    CHECK(installZip(zpath, dest, &res));
+#endif
+
     // falha no meio (CRC do app.json): app antigo INTACTO e sem lixo de staging
     CHECK(buildZip(zpath, es1, 3));
     {
@@ -5335,7 +5394,70 @@ static void testPadSequence() {
     CHECK(channel.seq == 1);
 }
 
+static void testNativeAppArena() {
+    constexpr uint32_t count = 1536u * 1024;
+    constexpr uint32_t begin = 3265408;
+    constexpr uint32_t tag = NativeAppArena::magic;
+    NativeAppArena arena;
+    CHECK(!arena.plan(0, count, 64, count));
+    CHECK(!arena.plan(tag, 0, 64, count));
+    CHECK(!arena.plan(tag, count + 64, 64, count));
+    CHECK(!arena.plan(tag, count - 1, 64, count));
+    CHECK(!arena.plan(tag, count, 65, count));
+    CHECK(!arena.plan(tag, count, 0xffffffc0u, count));
+    CHECK(!arena.bytes && !arena.bound);
+    CHECK(arena.plan(tag, count, 509472, 4328800));
+    CHECK(arena.start == begin && arena.bytes == count);
+    uint32_t words[] = {tag, count, begin};
+    auto *image = reinterpret_cast<uint8_t*>(words);
+    CHECK(!arena.bind(image, 8, false, begin));
+    CHECK(!arena.bind(image, 0, true, begin));
+    CHECK(!arena.bind(image, 8, true, begin + 4));
+    words[1] = count + 64;
+    CHECK(!arena.bind(image, 8, true, begin));
+    words[1] = count;
+    words[0] = 0;
+    CHECK(!arena.bind(image, 8, true, begin));
+    words[0] = tag;
+    CHECK(!arena.bound);
+    CHECK(arena.bind(image, 8, true, begin));
+    CHECK(arena.bound && !arena.bind(image, 8, true, begin));
+    NativeAppArena first, second;
+    constexpr uint32_t both = (7203u << 16) | (count / 256);
+    CHECK(!first.layout(second, NativeAppArena::pair, both, 64, count));
+    CHECK(!first.layout(second, NativeAppArena::pair, 7203u << 16, 64, 4328832));
+    CHECK(!second.bytes && !first.bytes);
+    CHECK(first.layout(second, NativeAppArena::pair, both, 518208, 4328832));
+    CHECK(first.bytes == count && second.bytes == 7203u * 256);
+    CHECK(!first.contains(first.start - 1) && first.contains(first.start));
+    CHECK(first.contains(second.start - 1) && !first.contains(second.start));
+    CHECK(second.contains(second.start) && !second.contains(second.start + second.bytes));
+    // A fragmented S31 can have 7 MiB free, but no block above 2.75 MiB.
+    for (int fail = 0; fail <= 3; ++fail) {
+        uint8_t pool[3] = {};
+        uint8_t *code = nullptr, *scratch = nullptr, *render = nullptr;
+        unsigned previous = 2883584;
+        int calls = 0, live = 0;
+        auto allocate = [&](unsigned size) -> uint8_t* {
+            CHECK(size && size <= previous);
+            previous = size;
+            if (calls == fail) return nullptr;
+            ++live;
+            return &pool[calls++];
+        };
+        auto release = [&](uint8_t* p) { CHECK(p == &pool[live - 1]); --live; };
+        bool ok = first.reserve(second, 4096, code, scratch, render, allocate, release);
+        CHECK(ok == (fail == 3));
+        if (ok) {
+            CHECK(live == 3 && code == pool + 2 && scratch == pool + 1 && render == pool);
+        } else {
+            CHECK(!live && !code && !scratch && !render);
+        }
+    }
+}
+
 int main() {
+    testNativeAppArena();
     testPadSequence();
     testSpeechEnd();
     testScrollPhysics();

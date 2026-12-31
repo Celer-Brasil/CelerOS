@@ -22,6 +22,7 @@
 #include "Hardware/BoardIO.h"
 #include "Hardware/ServoAlloc.h"
 #include "FileSystem/FileSystem.h"
+#include "Utils/AppStore.h"
 #include "Utils/Settings.h"
 #include "Launcher/LauncherUI.h"
 #if CONFIG_CELEROS_UI
@@ -204,6 +205,9 @@ static void celerSetup() {
         delay(1000);
 #endif
     }
+    // Dados de apps que lotaram a NVS saem para /local antes de o WiFi, as
+    // permissoes e os ajustes precisarem gravar.
+    AppStore::makeRoom();
     // Registro do crash anterior vira linha em /local/log/crash.txt (o agente
     // de frota reporta; em placas sem vidro e o UNICO registro visivel)
     CrashRecord::consumeAndLog();

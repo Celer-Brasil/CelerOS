@@ -6,22 +6,27 @@
 
 // Uma unica geometria em pixels para o desenho, a reserva e o toque.
 // Somente o dedo primario entra aqui. Nao sequestrar um drag iniciado no app.
+// A borda inferior e da navegacao (nunca dos paineis): com a barra oculta, o
+// toque que nasce nela revela os botoes em vez de chegar ao app.
 struct AppNavigation {
     enum Button : uint8_t { None, Back, Home, Recent };
     enum Capture : uint8_t { Free, Reveal, Press };
-    int width, height, bar, pitch;
+    int width, height, bar, pitch, edge;
     bool fixed, down, shown, backHandler, backPending;
     Capture capture;
     Button hot;
     int startX, startY;
     uint32_t lastTouch;
 
-    void reset(int w, int h, int target, bool pin) {
+    // edge = espessura da borda inferior do sistema (px). Com a barra oculta e
+    // a faixa inteira que revela: o dedo pousa em qualquer ponto dela.
+    void reset(int w, int h, int target, bool pin, int edgePx) {
         *this = {};
         width = w;
         height = h;
         bar = std::clamp(target, 36, std::max(36, h / 7));
         pitch = std::min(w / 4, bar * 3);
+        edge = std::clamp(edgePx, 1, bar);
         fixed = pin;
     }
     int center(int i) const { return width / 2 + (i - Home) * pitch; }
@@ -48,7 +53,7 @@ struct AppNavigation {
             if (visible(native) && y >= top()) {
                 capture = Press;
                 hot = hit(x, y);
-            } else if (!visible(native) && y >= height - bar/4 && hit(x, y) == Home) {
+            } else if (!visible(native) && y >= height - edge) {
                 capture = Reveal;
             }
         }

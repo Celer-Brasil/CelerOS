@@ -2,7 +2,12 @@
 #include "esp_log.h"
 #include "../FileSystem/FileSystem.h"
 #include "../Launcher/NotificationAlert.h"
-#include "../Utils/CelerSettings.h"
+#include "../Utils/Mem.h"
+#include <cerrno>
+#include <cstring>
+#include <new>
+#include <string_view>
+#include <sys/stat.h>
 #include "../Utils/Settings.h"
 #include "../Display/ScreenPower.h"
 #include "../Display/Theme.h"
@@ -22,7 +27,6 @@ std::recursive_mutex s_mux;
 // Ordena as escritas do arquivo (tick x clear): sempre tomado ANTES do s_mux
 std::mutex s_writeMux;
 bool s_loaded = false;
-std::vector<Notifications::Note> s_notes;  // mais antiga primeiro (ordem do arquivo)
 int s_dnd = -1;                            // -1 = ler do NVS
 void (*s_onDismiss)(uint32_t, bool) = nullptr;
 // Gravacao adiada: push/remove vem da task do BLE e cada um regravava o
@@ -36,118 +40,201 @@ constexpr uint32_t kFlushMs = 1000;
 // Backoff da regravacao apos falha (LittleFS cheio/erro): sem re-arma, a
 // mudanca morria em silencio (s_dirty false antes do writeOut). Com re-arma
 // a cada 1 s o disco cheio seria escrito sem parar — dobra ate 30 s e zera
-// na primeira gravacao boa. Leitura inicial fora do lock: corrida benigna
-// de 32 bits (pior caso, uma regravacao a mais).
-uint32_t s_retryNotBeforeMs = 0;
-uint32_t s_retryBackoffMs = kFlushMs;
+// na primeira gravacao boa. Os dois pumps consultam o prazo.
+std::atomic<uint32_t> s_flushDelay{kFlushMs};
 
-// So o que a fonte desenha (Latin-1), sem cortar UTF-8 ao meio; '|' e o
-// separador do arquivo
-std::string clean(const std::string& in, size_t maxLen) {
-    std::string out = celer::gb::latin1Safe(in, maxLen);
-    for (char& ch : out) {
-        if (ch == '|') ch = '/';
+void* allocate(size_t bytes) {
+#if CONFIG_SPIRAM
+    return mem::alloc(bytes, mem::Want::Psram);
+#else
+    return malloc(bytes);
+#endif
+}
+
+// Um bloco por aviso, com tres textos terminados em NUL logo apos o
+// cabecalho. A fila e privada do mutex. Nenhum ponteiro sai do lock.
+struct Entry {
+    int64_t epoch;
+    Entry* next;
+    uint32_t id;
+    uint8_t titleLen, msgLen, srcLen;
+    bool read;
+
+    const char* title() const { return reinterpret_cast<const char*>(this + 1); }
+    const char* msg() const { return title() + titleLen + 1; }
+    const char* src() const { return msg() + msgLen + 1; }
+    bool phone() const { return id && strncmp(src(), "phone:", 6) == 0; }
+    size_t bytes() const { return titleLen + msgLen + srcLen + 3; }
+};
+
+using Text = std::string_view;
+uint8_t clean(char* out, Text in, size_t limit) {
+    const size_t len = celer::gb::latin1Into(out, limit, in.data(), in.size());
+    for (size_t i = 0; i < len; ++i)
+        if (out[i] == '|') out[i] = '/';
+    out[len] = 0;
+    return (uint8_t)len;
+}
+
+[[gnu::noinline]] Entry* makeEntry(int64_t epoch, Text title, Text msg, Text src, uint32_t id, bool read) {
+    // O filtro nunca expande os bytes. Escreve no bloco final, sem um
+    // segundo buffer de 251 bytes na pilha da task do BLE.
+    const size_t t = title.size() < 64 ? title.size() : 64;
+    const size_t m = msg.size() < 160 ? msg.size() : 160;
+    const size_t s = src.size() < 24 ? src.size() : 24;
+    void* block = allocate(sizeof(Entry) + t + m + s + 3);
+    if (!block) return nullptr;
+    auto* e = new (block) Entry{epoch, nullptr, id, 0, 0, 0, read};
+    char* text = reinterpret_cast<char*>(e + 1);
+    e->titleLen = clean(text, title, t);
+    text += e->titleLen + 1;
+    e->msgLen = clean(text, msg, m);
+    e->srcLen = clean(text + e->msgLen + 1, src, s);
+    return e;
+}
+
+struct History {
+    Entry* first = nullptr;  // mais antiga, ordem do arquivo
+    Entry* last = nullptr;
+    int count = 0;
+
+    void erase(Entry* prev, Entry* e) {
+        if (prev) prev->next = e->next;
+        else first = e->next;
+        if (last == e) last = prev;
+        --count;
+        free(e);
     }
-    return out;
+    void clear() { while (first) erase(nullptr, first); }
+    bool removeId(uint32_t id) {
+        Entry* prev = nullptr;
+        for (Entry* e = first; e; prev = e, e = e->next) {
+            if (e->id == id) {
+                erase(prev, e);
+                return true;
+            }
+        }
+        return false;
+    }
+    void append(Entry* e) {
+        if (count == Notifications::MAX) erase(nullptr, first);
+        if (last) last->next = e;
+        else first = e;
+        last = e;
+        e->next = nullptr;
+        ++count;
+    }
+};
+History s_notes;
+
+// Aceita tambem a API 12 (sem origem, id e estado de leitura). So separa
+// os seis campos usados. Uma linha com centenas de barras nao cria vetor.
+bool parseLine(History& hist, char* line) {
+    char* fields[6];
+    int n = 0;
+    while (n < 6) {
+        fields[n++] = line;
+        char* sep = strchr(line, '|');
+        if (!sep) break;
+        *sep = 0;
+        line = sep + 1;
+    }
+    if (n < 3) return true;
+    Entry* e = makeEntry(atoll(fields[0]), fields[1], fields[2], n == 6 ? fields[3] : "",
+                         n == 6 ? (uint32_t)strtoul(fields[4], nullptr, 10) : 0,
+                         n != 6 || strcmp(fields[5], "1") == 0);
+    if (!e) return false;
+    hist.append(e);
+    return true;
+}
+
+// Le uma linha por vez, inclusive a ultima sem LF. Descarta uma linha
+// longa inteira. Nao publica uma leitura parcial por erro ou falta de RAM.
+bool readHistory(FILE* f, History& hist) {
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || st.st_size < 0) return false;
+    if (!st.st_size || st.st_size > 16 * 1024) return true;
+    constexpr size_t cap = 513;  // 512 bytes + LF
+    char* buf = (char*)allocate(cap + 1);
+    if (!buf) return false;
+    bool ok = true, skip = false;
+    size_t left = st.st_size, used = 0;
+    while (left && ok) {
+        const size_t ask = left < cap - used ? left : cap - used;
+        if (fread(buf + used, 1, ask, f) != ask) { ok = false; break; }
+        left -= ask;
+        used += ask;
+        size_t start = 0;
+        for (size_t i = 0; i < used; ++i) {
+            if (!buf[i]) skip = true;  // NUL corrompido invalida so a linha
+            if (buf[i] != '\n') continue;
+            if (i > start && buf[i - 1] == '\r') buf[i - 1] = 0;
+            buf[i] = 0;
+            if (!skip && !parseLine(hist, buf + start)) { ok = false; break; }
+            skip = false;
+            start = i + 1;
+        }
+        used -= start;
+        if (used == cap) skip = true;
+        if (skip) used = 0;
+        else if (used && start) memmove(buf, buf + start, used);
+    }
+    if (ok && used) {
+        if (buf[used - 1] == '\r') --used;
+        buf[used] = 0;
+        ok = parseLine(hist, buf);
+    }
+    free(buf);
+    return ok && !ferror(f);
 }
 
 void loadLocked() {
     if (s_loaded) return;
-    std::string hist = FileSystem::readTextFile(NF);
-    // Vazio com arquivo cheio = falta de RAM. Dar por carregado faria a
-    // proxima gravacao apagar o historico inteiro.
-    // Acima de 16 KB (o teto real e ~6 KB) e lixo: descarta como antes.
-    const size_t size = FileSystem::getFileSize(NF);
-    if (hist.empty() && size > 0 && size <= 16 * 1024) return;
-    s_loaded = true;
-    std::vector<Notifications::Note> fresh;
-    fresh.swap(s_notes);  // avisos que chegaram antes de o historico caber
-    size_t pos = 0;
-    while (pos < hist.size()) {
-        size_t eol = hist.find('\n', pos);
-        if (eol == std::string::npos) eol = hist.size();
-        // Linha legivel tem no max ~300 bytes (clean() limita titulo 64 +
-        // msg 160 + src 24 + numericos). Linha maior e lixo de gravacao
-        // corrompida: alocar strings sem limite na CYD sem PSRAM aborta —
-        // o teste vem ANTES do substr justamente para nao alocar.
-        if (eol - pos > 512) {
-            pos = eol + 1;
-            continue;
-        }
-        std::string line = hist.substr(pos, eol - pos);
-        pos = eol + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();  // CRLF de edicao manual
-        std::vector<std::string> f;
-        size_t a = 0;
-        while (true) {
-            size_t b = line.find('|', a);
-            f.push_back(line.substr(a, b == std::string::npos ? std::string::npos : b - a));
-            if (b == std::string::npos) break;
-            a = b + 1;
-        }
-        if (f.size() < 3) continue;
-        Notifications::Note n;
-        n.epoch = atoll(f[0].c_str());
-        n.title = clean(f[1], 64);
-        n.msg = clean(f[2], 160);
-        if (f.size() >= 6) {
-            n.src = clean(f[3], 24);
-            n.id = (uint32_t)strtoul(f[4].c_str(), nullptr, 10);
-            n.read = f[5] == "1";
-        } else {
-            n.read = true;  // historico da API 12: ja visto
-        }
-        s_notes.push_back(n);
-        // Teto DURANTE a carga: o trim depois do laco alocava o arquivo INTEIRO
-        // antes de cortar (edicao manual/WebManager com milhares de linhas
-        // curtas abortava a placa sem PSRAM)
-        while ((int)s_notes.size() > Notifications::MAX) s_notes.erase(s_notes.begin());
+    FILE* f = fopen(NF, "rb");
+    if (!f) {
+        s_loaded = errno == ENOENT;
+        return;
     }
-    for (auto& n : fresh) s_notes.push_back(std::move(n));
-    while ((int)s_notes.size() > Notifications::MAX) s_notes.erase(s_notes.begin());
+    History history;
+    const bool ok = readHistory(f, history);
+    fclose(f);
+    if (!ok) {
+        history.clear();
+        return;
+    }
+    // Avisos que chegaram enquanto nao havia memoria para ler o arquivo.
+    for (Entry* e = s_notes.first; e;) {
+        Entry* next = e->next;
+        if (e->id) history.removeId(e->id);
+        history.append(e);
+        e = next;
+    }
+    s_notes = history;
+    s_loaded = true;
 }
 
-// Serializa o historico (sob s_mux). Sem temporarios: o title + "|" + ...
-// de antes alocava 3 strings intermediarias por nota.
-// false = sem bloco: um std::string que nao cresce aborta o aparelho (CYD com
-// app aberto). O volatile impede o GCC de eliminar a sonda.
-bool serializeLocked(std::string& out) {
-    size_t need = 0;
-    for (const auto& n : s_notes) need += n.title.size() + n.msg.size() + n.src.size() + 40;
-    if (need == 0) return true;
-    void* volatile probe = malloc(need + 1);
-    if (probe == nullptr) return false;
-    free(probe);
-    out.reserve(need);
-    for (const auto& n : s_notes) {
-        char head[48];
-        snprintf(head, sizeof(head), "%lld|", (long long)n.epoch);
-        out += head;
-        out += n.title;
-        out += '|';
-        out += n.msg;
-        out += '|';
-        out += n.src;
-        out += '|';
-        snprintf(head, sizeof(head), "%lu|%d\n", (unsigned long)n.id, n.read ? 1 : 0);
-        out += head;
+// Copia unica e falivel sob o mutex. A escrita atomica continua fora dele.
+bool serializeLocked(char*& out, size_t& len) {
+    size_t cap = 0;
+    for (auto* e = s_notes.first; e; e = e->next)
+        cap += e->titleLen + e->msgLen + e->srcLen + 40;
+    if (!cap) return true;
+    out = (char*)allocate(cap);
+    if (!out) return false;
+    for (auto* e = s_notes.first; e; e = e->next) {
+        const int n = snprintf(out + len, cap - len, "%lld|%s|%s|%s|%lu|%d\n",
+                               (long long)e->epoch, e->title(), e->msg(), e->src(),
+                               (unsigned long)e->id, e->read ? 1 : 0);
+        if (n < 0 || (size_t)n >= cap - len) return false;
+        len += n;
     }
     return true;
 }
 
-// Grava FORA do s_mux (so sob s_writeMux): o push da task do BLE nao espera
-// a escrita no LittleFS (ms) para enfileirar a proxima notificacao. false =
-// falha na gravacao (o chamador decide o retry).
-bool writeOut(const std::string& out) {
-    bool ok;
-    if (out.empty()) {
-        // Ja ausente e sucesso: a falha re-armava a gravacao para sempre
-        ok = !FileSystem::exists(NF) || FileSystem::deleteFile(NF);
-    } else {
-        ok = FileSystem::writeTextFile(NF, out.c_str());
-    }
-    if (!ok)
-        ESP_LOGW("celer.notif", "historico nao gravou em %s (LittleFS cheio?)", NF);
+bool writeOut(const char* out, size_t len) {
+    const bool ok = len ? FileSystem::writeFileAtomic(NF, out, len)
+                        : (FileSystem::deleteFile(NF) || errno == ENOENT);
+    if (!ok) ESP_LOGW("celer.notif", "historico nao gravou em %s", NF);
     return ok;
 }
 
@@ -170,29 +257,16 @@ void push(const std::string& title, const std::string& msg, const std::string& s
     {
         std::lock_guard<std::recursive_mutex> lock(s_mux);
         loadLocked();
-        if (extId != 0) {
-            for (size_t i = 0; i < s_notes.size(); i++) {
-                if (s_notes[i].id == extId) {
-                    s_notes.erase(s_notes.begin() + i);
-                    break;
-                }
-            }
+        Entry* e = makeEntry(time(nullptr), title, msg, src, extId, false);
+        if (!e) {
+            ESP_LOGW("celer.notif", "sem memoria para novo aviso");
+            return;  // preserva inclusive a versao anterior do mesmo id
         }
-        Note n;
-        time_t now;
-        time(&now);
-        n.epoch = now;
-        n.title = clean(title, 64);
-        shown = n.title;
-        n.msg = clean(msg, 160);
-        n.src = clean(src, 24);
-        n.id = extId;
-        s_notes.push_back(n);
-        while ((int)s_notes.size() > MAX) s_notes.erase(s_notes.begin());
+        if (extId) s_notes.removeId(extId);
+        s_notes.append(e);
         saveLocked();
-        // Nao Perturbe silencia tudo; chamada do celular tambem (a CallScreen
-        // toca por conta propria — toast/bipe/alerta competiriam com ela)
-        quiet = dnd() || n.src == "phone:call";
+        quiet = dnd() || strcmp(e->src(), "phone:call") == 0;
+        if (!quiet) shown.assign(e->title(), e->titleLen);
     }
     // Bipe + alerta aplicados no proximo tick (task da UI): push pode vir da
     // task do BLE, que nao toca no vidro nem no I2S. No watch o alerta em
@@ -216,71 +290,108 @@ void push(const std::string& title, const std::string& msg, const std::string& s
 // (celerLoop e present), entao tambem descarrega com app aberto.
 void tick() {
     if (!s_dirty.load(std::memory_order_acquire)) return;
-    const uint32_t now = millis();
-    if (s_retryNotBeforeMs != 0 && (int32_t)(now - s_retryNotBeforeMs) < 0) return;
-    if ((uint32_t)(now - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
+    const auto due = [] {
+        const uint32_t since = s_dirtyAtMs.load(std::memory_order_relaxed);
+        return millis() - since >= s_flushDelay.load(std::memory_order_relaxed);
+    };
+    if (!due()) return;
     std::lock_guard<std::mutex> wlock(s_writeMux);
-    std::string out;
+    char* out = nullptr;
+    size_t len = 0;
     bool ready;
     {
         std::lock_guard<std::recursive_mutex> lock(s_mux);
-        if (!s_dirty.load(std::memory_order_relaxed)) return;
+        if (!s_dirty.load(std::memory_order_relaxed) || !due()) return;
         loadLocked();
-        if ((uint32_t)(millis() - s_dirtyAtMs.load(std::memory_order_relaxed)) < kFlushMs) return;
-        // Hipotese de sucesso: a flag sai ANTES de serializar (a copy do
-        // historico e a parte que pode falhar por RAM). Se a GRAVACAO
-        // falhar, a re-arma abaixo restaura — retry honesto em vez de
-        // perder o historico em silencio.
         s_dirty.store(false, std::memory_order_relaxed);
-        ready = s_loaded && serializeLocked(out);
+        ready = s_loaded && serializeLocked(out, len);
     }
-    if (ready && writeOut(out)) {
-        s_retryNotBeforeMs = 0;
-        s_retryBackoffMs = kFlushMs;
+    const bool ok = ready && writeOut(out, len);
+    free(out);
+    if (ok) {
+        s_flushDelay.store(kFlushMs, std::memory_order_relaxed);
         return;
     }
-    // Falhou: re-arma com backoff crescente (dobra ate 30 s) para nao
-    // desgastar o LittleFS tentando 1x/s com o disco cheio.
-    if (s_retryBackoffMs < 30u * 1000u) s_retryBackoffMs *= 2;
-    s_retryNotBeforeMs = millis() + s_retryBackoffMs;
     std::lock_guard<std::recursive_mutex> lock(s_mux);
+    const uint32_t delay = s_flushDelay.load(std::memory_order_relaxed) * 2;
+    s_flushDelay.store(delay > 30000 ? 30000 : delay, std::memory_order_relaxed);
     s_dirtyAtMs.store(millis(), std::memory_order_relaxed);
     s_dirty.store(true, std::memory_order_release);
 }
 
-std::vector<Note> list() {
+Snapshot::~Snapshot() { free(entries); }
+
+bool Snapshot::load(Mode mode) {
+    free(entries);
+    entries = nullptr;
+    count = unread = 0;
     std::lock_guard<std::recursive_mutex> lock(s_mux);
     loadLocked();
-    return std::vector<Note>(s_notes.rbegin(), s_notes.rend());
+    if (!s_loaded && !s_notes.count) return false;
+    const bool latest = mode == Mode::LatestUnread;
+    size_t bytes = 0;
+    Entry* newest = nullptr;
+    for (auto* e = s_notes.first; e; e = e->next) {
+        if (!e->read) { newest = e; ++unread; }
+        bytes += e->bytes();
+    }
+    if (!bytes || (latest && !newest)) return true;
+    const int n = latest ? 1 : s_notes.count;
+    if (latest) bytes = newest->bytes();
+    entries = (View*)allocate(n * sizeof(View) + bytes);
+    if (!entries) return false;
+    count = n;
+    char* text = reinterpret_cast<char*>(entries + n);
+    int i = n;
+    for (auto* e = latest ? newest : s_notes.first; e; e = e->next) {
+        memcpy(text, e->title(), e->bytes());
+        const char* msg = text + e->titleLen + 1;
+        new (entries + --i) View{e->epoch, text, msg, msg + e->msgLen + 1, e->id, e->read};
+        if (latest) break;
+        text += e->bytes();
+        if (mode == Mode::OpenCenter) e->read = true;
+    }
+    if (mode == Mode::OpenCenter && unread) saveLocked();
+    return true;
 }
 
-bool removeAt(int index) {
+static bool dismiss(int index, uint32_t id, int64_t epoch, const std::string* title) {
     uint32_t extId = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(s_mux);
         loadLocked();
-        int real = (int)s_notes.size() - 1 - index;  // list() e invertida
-        if (index < 0 || real < 0) return false;
-        if (s_notes[real].src.rfind("phone:", 0) == 0) extId = s_notes[real].id;
-        s_notes.erase(s_notes.begin() + real);
+        Entry *prev = nullptr, *match = nullptr, *before = nullptr;
+        int i = s_notes.count;
+        for (Entry* e = s_notes.first; e; prev = e, e = e->next) {
+            --i;
+            bool same = i == index;
+            if (title) same = id ? e->id == id : e->epoch == epoch && *title == e->title();
+            if (same) {
+                match = e;
+                before = prev;
+            }
+        }
+        if (!match) return false;
+        if (match->phone()) extId = match->id;
+        s_notes.erase(before, match);
         saveLocked();
     }
-    if (extId != 0 && s_onDismiss) s_onDismiss(extId, false);
+    if (extId && s_onDismiss) s_onDismiss(extId, false);
     return true;
 }
 
+bool removeAt(int index) { return dismiss(index, 0, 0, nullptr); }
+bool removeMatching(uint32_t id, int64_t epoch, const std::string& title) {
+    return dismiss(-1, id, epoch, &title);
+}
+
 bool removeById(uint32_t extId) {
-    if (extId == 0) return false;
+    if (!extId) return false;
     std::lock_guard<std::recursive_mutex> lock(s_mux);
     loadLocked();
-    for (size_t i = 0; i < s_notes.size(); i++) {
-        if (s_notes[i].id == extId) {
-            s_notes.erase(s_notes.begin() + i);
-            saveLocked();
-            return true;
-        }
-    }
-    return false;
+    if (!s_notes.removeId(extId)) return false;
+    saveLocked();
+    return true;
 }
 
 void clear() {
@@ -289,11 +400,12 @@ void clear() {
         std::lock_guard<std::mutex> wlock(s_writeMux);
         std::lock_guard<std::recursive_mutex> lock(s_mux);
         loadLocked();
-        for (const auto& n : s_notes) hadPhone = hadPhone || (n.id != 0 && n.src.rfind("phone:", 0) == 0);
+        for (auto* e = s_notes.first; e; e = e->next) hadPhone |= e->phone();
         s_notes.clear();
-        FileSystem::deleteFile(NF);
-        s_dirty.store(false, std::memory_order_relaxed);  // o arquivo ja sumiu; nada pendente
-        s_dirtyAtMs.store(0, std::memory_order_relaxed);
+        s_loaded = true;  // nao recarregar avisos apagados se o unlink falhou
+        s_flushDelay.store(kFlushMs, std::memory_order_relaxed);
+        s_dirty.store(false, std::memory_order_relaxed);
+        if (!writeOut(nullptr, 0)) saveLocked();
     }
     if (hadPhone && s_onDismiss) s_onDismiss(0, true);
 }
@@ -304,21 +416,8 @@ int unread() {
     std::lock_guard<std::recursive_mutex> lock(s_mux);
     loadLocked();
     int n = 0;
-    for (const auto& x : s_notes) n += x.read ? 0 : 1;
+    for (auto* e = s_notes.first; e; e = e->next) n += !e->read;
     return n;
-}
-
-void markAllRead() {
-    std::lock_guard<std::recursive_mutex> lock(s_mux);
-    loadLocked();
-    bool changed = false;
-    for (auto& x : s_notes) {
-        if (!x.read) {
-            x.read = true;
-            changed = true;
-        }
-    }
-    if (changed) saveLocked();
 }
 
 bool dnd() {

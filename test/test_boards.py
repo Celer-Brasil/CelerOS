@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+import factory_data as F  # noqa: E402
 import gen_boards as G  # noqa: E402
 import size_report as S  # noqa: E402
 
@@ -94,6 +95,77 @@ endif()
         self.assertIsNone(G.sdkconfig_stamp("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y\n"))
 
 
+class FactoryTest(unittest.TestCase):
+    def test_imagem_minima_por_placa(self):
+        base = {"Settings", "App Store", "WiFi", "Nucleo"}
+        display = base | {"Installer", "Web Server", "Controle BT"}
+        expected = {
+            "smartdisplay": display,
+            "guition-s31": display,
+            "cyd": base | {"Installer"},
+            "cyd-vspi": base,
+            "spotpear-dog": base | {"Dog Face", "Web Server"},
+            "waveshare-watch": base | {"Installer", "Controle BT", "Watchface",
+                                      "Celular", "Alarmes", "Timer"},
+            "devkit": set(),
+            "devkit-s3": {"USB HID"},
+            "esp32-cam": set(),
+        }
+        self.assertEqual(set(expected), set(G.load()))
+        for board, apps in expected.items():
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp)
+                F.stage_data(board, stage)
+                self.assertEqual({p.name for p in (stage / "apps").glob("*")}, apps)
+                modules, icons = set(), set()
+                for name in apps:
+                    app = stage / "apps" / name
+                    meta = json.loads((app / "app.json").read_text())
+                    for field in ("main", "service"):
+                        if field in meta:
+                            self.assertTrue((app / meta[field]).is_file())
+                    if meta.get("icon") and not (app / "icon.png").exists():
+                        icons.add(meta["icon"] + ".png")
+                    if meta.get("deps"):
+                        deps = json.loads((app / "deps.json").read_text())
+                        self.assertTrue(meta["deps"].keys() <= deps.keys())
+                        modules.update(stage / "modules" / k / v / (k + ".js") for k, v in deps.items())
+                self.assertEqual(set(stage.glob("modules/**/*.js")), modules)
+                self.assertEqual({p.name for p in stage.glob("icons/*")}, icons)
+                self.assertFalse(any(p.name in {"AGENTS.md", "test.js", ".dev"}
+                                     for p in stage.rglob("*")))
+
+    def test_overlay_privado_resolve_modulos_sem_trazer_apps_opcionais(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            extra = Path(tmp) / "extra"
+            app = extra / "apps" / "Teste"
+            app.mkdir(parents=True)
+            (app / "app.json").write_text('{"deps":{"celeros.app":"^1.0.0"}}')
+            (app / "main.js").write_text("System.exitApp();")
+            (app / "deps.json").write_bytes((ROOT / "data/apps/Nucleo/deps.json").read_bytes())
+            (extra / "config.txt").write_text("ok")
+            F.stage_data("devkit", stage, private=extra)
+            self.assertEqual((stage / "config.txt").read_text(), "ok")
+            self.assertEqual([p.name for p in stage.glob("apps/*")], ["Teste"])
+            self.assertTrue(list(stage.glob("modules/celeros.app/*/celeros.app.js")))
+
+    def test_falha_em_vez_de_gerar_imagem_incompleta(self):
+        for apps in (None, ["../"], ["Inexistente"], ["Settings", "Settings"]):
+            with self.subTest(apps=apps), self.assertRaises(ValueError):
+                G.factory_apps(ROOT, "smartdisplay", {"factory_apps": apps})
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp) / "extra"
+            app = private / "apps" / "Settings"
+            app.mkdir(parents=True)
+            (app / "deps.json").write_text("{}")
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            with self.assertRaisesRegex(ValueError, "deps.json"):
+                F.stage_data("smartdisplay", stage, private=private)
+
+
 class ManifestTest(unittest.TestCase):
     def test_arvore_real_consistente(self):
         self.assertEqual(G.validate(ROOT), [])
@@ -163,7 +235,7 @@ class ManifestTest(unittest.TestCase):
                                 "ota_channel": "esp32",
                                 "build_dir": "build-bogus",
                                 "data_overlay": False,
-                                "data_exclude": False,
+                                "factory_apps": [],
                             }
                         }
                     }

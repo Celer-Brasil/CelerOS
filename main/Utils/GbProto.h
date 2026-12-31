@@ -126,16 +126,21 @@ inline std::string tzPosix(float hours) {
 // que as fontes do CelerOS desenham. Pontuacao tipografica vira ASCII,
 // emoji/CJK somem, quebras viram espaco e o corte em maxBytes nunca parte
 // uma sequencia ao meio.
-inline std::string latin1Safe(const std::string& in, size_t maxBytes) {
-    std::string out;
-    size_t i = 0;
+/// Escreve ate maxBytes, sem NUL. A saida nunca ultrapassa a entrada.
+/// O limite conta espacos ANTES da compactacao, como no protocolo original.
+inline size_t latin1Into(char* out, size_t maxBytes, const char* in, size_t size) {
+    size_t i = 0, used = 0, written = 0;
     auto put = [&](const char* s) {
-        size_t n = strlen(s);
-        if (out.size() + n > maxBytes) return false;
-        out.append(s, n);
+        const size_t n = strlen(s);
+        if (n > maxBytes - used) return false;
+        used += n;
+        if (*s != ' ' || (written && out[written - 1] != ' ')) {
+            memcpy(out + written, s, n);
+            written += n;
+        }
         return true;
     };
-    while (i < in.size()) {
+    while (i < size) {
         unsigned char c = (unsigned char)in[i];
         uint32_t cp;
         size_t len;
@@ -144,7 +149,7 @@ inline std::string latin1Safe(const std::string& in, size_t maxBytes) {
         else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
         else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
         else { i++; continue; }  // byte de continuacao solto
-        if (i + len > in.size()) break;
+        if (i + len > size) break;
         bool bad = false;
         for (size_t k = 1; k < len; k++) {
             unsigned char cc = (unsigned char)in[i + k];
@@ -170,14 +175,14 @@ inline std::string latin1Safe(const std::string& in, size_t maxBytes) {
         else continue;  // emoji, CJK, seletores de variacao: some
         if (!ok) break;
     }
-    // espacos repetidos (emoji removido entre palavras) e nas pontas
-    std::string tidy;
-    for (char ch : out) {
-        if (ch == ' ' && (tidy.empty() || tidy.back() == ' ')) continue;
-        tidy += ch;
-    }
-    while (!tidy.empty() && tidy.back() == ' ') tidy.pop_back();
-    return tidy;
+    if (written && out[written - 1] == ' ') --written;
+    return written;
+}
+
+inline std::string latin1Safe(const std::string& in, size_t maxBytes) {
+    std::string out(in.size() < maxBytes ? in.size() : maxBytes, '\0');
+    out.resize(latin1Into(out.data(), out.size(), in.data(), in.size()));
+    return out;
 }
 
 // String JSON segura (aspas, barra, controle) para as respostas.

@@ -38,13 +38,11 @@ de 1,56MB); updates OTA vêm do canal `updates/devkit/`.
 * **Botão como input do app** — o perfil usa `buttonToApp`, então o BOOT
   deixa de ser "home" dentro de um app: toques curtos aparecem em
   `System.button()` (`0` nada, `1` curto, `2` segurou ~1,2 s — e segurar
-  **sai** do app). No launcher, o curto relança o `homeApp`, então o
-  aparelho nunca fica preso no launcher invisível.
-* **O app É o aparelho** — grave o `/local/autostart.txt` (ex.:
-  `celeros.barebone`, via `celerctl push` ou pelo gerenciador web) ou
-  compile um `homeApp` no perfil. O app de fábrica **Barebone**
-  (`data/apps/Barebone`) é a referência: padrões de LED alternados pelo
-  BOOT, padrão persistido no `Storage`.
+  **sai** do app). No launcher, o toque curto relança o app inicial configurado.
+* **Inicialização automática** — instale o exemplo opcional com
+  `python3 tools/celerctl.py apps install data/apps/Barebone` e grave
+  `celeros.barebone` em `/local/autostart.txt` via `celerctl push` ou pelo
+  gerenciador web. BOOT alterna os padrões do LED, salvos em `Storage`.
 * **Erros de runtime dispensam sem toque** — a tela de erro espera um
   toque *ou* o botão físico.
 * **Feature-detect do vidro** — `System.getInfo().hasDisplay` é `false` e
@@ -72,8 +70,6 @@ funciona como nas outras placas (gerenciador de arquivos, upload OTA em
 * `/screen` e screenshots servem **imagem vazia** — o painel stub não
   guarda framebuffer (um buffer 240x320x2 não cabe nos ~70 KB de heap do
   boot de um ESP32 sem PSRAM).
-* Apps centrados em tela ficam fora da imagem de fábrica
-  (`boards/devkit/data-exclude.txt`); app que só desenha é peso morto
-  aqui.
+* O devkit sai de fábrica sem apps pré-instalados.
 * Os apps continuam cedendo (`System.delay`/`System.button` no loop) —
   mesmas regras de watchdog de todas as placas.

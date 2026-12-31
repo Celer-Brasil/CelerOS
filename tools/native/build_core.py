@@ -357,6 +357,8 @@ def build():
             die("blob sem entrada: defina funcoes core_* (extern \"C\")")
         if any(o % 4 or o >= text[0] + text[1] for o in entries):
             die("entrada fora do codigo ou desalinhada")
+        if getattr(args, "app", False) and entry_names != [args.compact]:
+            die("APP1 exige uma unica entrada: " + args.compact)
         if len(entry_names) > ENTRY_COUNT_MAX:
             die("%d entradas core_* (max %d)"
                 % (len(entry_names), ENTRY_COUNT_MAX))
@@ -364,6 +366,7 @@ def build():
         # 5. cabecalho v2 + imagem + tabela.
         digest = hashlib.sha256(image + b"".join(
             struct.pack("<I", o | (k << 31)) for o, k in sites)).digest()
+        abi = b"APP1" if getattr(args, "app", False) else b"CIO1" if args.io else bytes(4)
         header = struct.pack(
             HEADER_FMT, MAGIC, HEADER_SIZE, len(image), CHIPS[args.target], API_LEVEL,
             len(entries), *(entries + [0] * (ENTRY_COUNT_MAX - len(entries))),
@@ -371,7 +374,7 @@ def build():
             # logo depois da imagem
             bss_off, bss_size, HEADER_SIZE + len(image), len(sites),
             1, fast_size,  # r4=1: relocs com KIND; r5 = regiao fast
-            digest, (b"CIO1" if args.io else bytes(4)) + (b"VID1" if args.video else bytes(4))
+            digest, abi + (b"VID1" if args.video else bytes(4))
             + (b"SWP1" if args.swap else b""))
         assert len(header) == HEADER_SIZE, "cabecalho != 128 bytes"
         out = os.path.abspath(args.out)
@@ -403,6 +406,7 @@ if __name__ == "__main__":
     p.add_argument("--src", action="append",
                    help="fonte C ou C++ (repetivel em ordem de link; padrao: hello de teste)")
     p.add_argument("--compact", metavar="core_nome", help="otimiza tamanho e mantem apenas esta entrada e seu fecho")
+    p.add_argument("--app", action="store_true", help="APP1: entrada unica de aplicativo S31")
     p.add_argument("--video", action="store_true", help="solicita video direto VID1 em nativeScreen")
     p.add_argument("--swap", action="store_true", help="SWP1: repinta todo o alvo e pede troca sincronizada")
     p.add_argument("--io", action="store_true", help="solicita CelerIO v1 na scratch")
@@ -413,6 +417,8 @@ if __name__ == "__main__":
                    help="copia o ELF intermediario para ARQ (addr2line dos "
                         "offsets do crash.txt: pc - nexec)")
     args = p.parse_args()
+    if args.app and (args.target != "esp32s31" or not args.compact or args.video or args.io):
+        p.error("--app exige --target esp32s31 --compact sem --video ou --io")
     if args.swap and not args.video:
         p.error("--swap exige --video")
     if not args.out:

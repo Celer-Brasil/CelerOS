@@ -693,6 +693,33 @@ class TestProto2(unittest.TestCase):
             os.unlink(path)
         self.assertEqual(dev.files["/local/x.bin"], payload)
 
+    def test_reenvio_sai_antes_da_sessao_uart_expirar(self):
+        # o firmware larga a sessao UART ociosa em 8 s e volta a 115200: a
+        # espera do ACK nao pode usar os 30 s da OTA (CYD, 2026-12-30)
+        link = C.HostLink.__new__(C.HostLink)
+        link.max_chunk, link.proto, link.win, link.push_queue = 66, 2, 1, []
+        sent, waits = [], []
+
+        class Ser:
+            def write(self, data):
+                sent.append(data)
+
+        def read_frame(expect_cmd=None, timeout=None):
+            waits.append(timeout)
+            if len(sent) == 1:
+                clock[0] += timeout
+                raise C.CelerError("timeout")
+            return C.KL["OTA_CHUNK"], b"\x00" + struct.pack("<HI", 1, 10)
+
+        clock = [100.0]
+        link.ser, link._read_frame = Ser(), read_frame
+        link._frame = lambda cmd, payload: payload
+        with patch.object(C.time, "monotonic", lambda: clock[0]):
+            applied, _ = link._pump_chunks(io.BytesIO(b"x" * 10), 10, C.KL["OTA_CHUNK"], 30.0, None)
+        self.assertEqual(applied, 10)
+        self.assertEqual(len(sent), 2)
+        self.assertLess(max(waits), 8.0)
+
     def test_push_com_chunk_perdido_recupera(self):
         link, dev = make_link()
         link.hello()
@@ -1351,6 +1378,9 @@ class TestStats(unittest.TestCase):
         self.assertIn("CPU 240 MHz", text)
         self.assertIn("janela 300 ms", text)
         self.assertIn("PSRAM", text)
+        self.assertIn("frag 23%", text)
+        empty = dict(STATS_SNAP_B, heap=dict(STATS_SNAP_B["heap"], psram_free=0, psram_largest=0))
+        self.assertIn("frag 0%", " ".join(C._summary_lines(empty)))
         self.assertIn("app JS", text)  # js.active
         # ordenado por CPU: IDLE0 (janela dominante) antes de main
         self.assertLess(text.index("IDLE0"), text.index("main"))
@@ -2369,6 +2399,26 @@ class TestInstallAtomico(unittest.TestCase):
         (src / "main.js").write_text("var a = 1;\n", encoding="utf-8")
         (src / "lib.js").write_text("var b = 2;\n", encoding="utf-8")
         return src
+
+    def test_install_sd_exportado_em_native(self):
+        link, dev = make_link()
+        link.hello()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "native" / "App"
+            src.mkdir(parents=True)
+            (src / "app.json").write_text('{"name":"App","api":70}', encoding="utf-8")
+            (src / "main.clrn").write_bytes(b"CLRN")
+            for folder in ("native", ".dev", "_dev"):
+                (src / folder).mkdir()
+                (src / folder / "extra.bin").write_bytes(b"ignorar")
+            base = "/sd/apps/App/"
+            dev.files[base + "main.clrn"] = b"anterior"
+            _, err, code = run_cli(["apps", "install", str(src), "--sd", "--pula-lint"], link)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(set(C._snapshot(src)), {"app.json", "main.clrn"})
+            self.assertEqual({k[len(base):] for k in dev.files if k.startswith(base)},
+                             {"app.json", "main.clrn"})
+            self.assertEqual(dev.files[base + "main.clrn"], b"CLRN")
 
     def test_sd_check_rele_e_limpa(self):
         for proto in (1, 2):

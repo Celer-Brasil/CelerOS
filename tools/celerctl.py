@@ -347,7 +347,12 @@ class NetTransport:
         self.baudrate = None         # sem baud: o set_baud do HostLink pula
         self._timeout = timeout
         self.devid = None            # identidade do banner (firmware novo)
-        self.sock = socket.create_connection((host, port), timeout=timeout)
+        # placa ociosa dorme entre beacons e perde o primeiro ARP/SYN: uma
+        # segunda tentativa entra (4848 na bancada, 2026-12-30)
+        try:
+            self.sock = socket.create_connection((host, port), timeout=timeout)
+        except socket.timeout:
+            self.sock = socket.create_connection((host, port), timeout=timeout)
         try:
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             banner = self._line(timeout)
@@ -915,9 +920,13 @@ class HostLink:
             if not pendings:
                 break
 
-            # espera ACK (logs que intercalam vao para a fila)
+            # espera ACK (logs que intercalam vao para a fila). A espera nao
+            # passa do prazo de reenvio: o firmware encerra a sessao UART
+            # ociosa em 8 s e volta a 115200; com os 30 s da OTA, um unico
+            # frame perdido condenava a transferencia inteira.
+            resend_in = min(1.5 * (tries + 1), 6.0) - (time.monotonic() - last_ack)
             try:
-                cmd_r, payload_r = self._read_frame(timeout=timeout)
+                cmd_r, payload_r = self._read_frame(timeout=min(timeout, max(resend_in, 0.05) + 0.02))
             except CelerError:
                 cmd_r = None
             if cmd_r == chunk_cmd and payload_r and payload_r[0] == 1 and \
@@ -2075,8 +2084,10 @@ def _summary_lines(b, a=None, window_s=None):
     h = b["heap"]
     psram = ""
     if h["psram_total"]:
+        free = h["psram_free"]
+        frag = max(0, free - h["psram_largest"]) * 100 // free if free else 0
         psram = (f"  PSRAM {human_size(h['psram_free'])}/{human_size(h['psram_total'])}"
-                 f" (min {human_size(h['psram_min'])}, maior {human_size(h['psram_largest'])})")
+                 f" (min {human_size(h['psram_min'])}, maior {human_size(h['psram_largest'])}, frag {frag}%)")
     # heap.low vem do MemWatch (firmware >= Onda 2); firmware antigo nao manda.
     low = "  RAM INTERNA BAIXA" if h.get("low") else ""
     lines.append(f"heap {human_size(h['free'])} (min {human_size(h['min'])}, "
@@ -3594,6 +3605,10 @@ def verify_ota_boot(args, part, wait_s=60):
             print(f"conferido: rodando em '{running}' (uptime {info.get('uptime_s')} s"
                   f"{', imagem confirmada' if info.get('app_state') == 'valid' else ''})")
             return
+        if info.get("boot_part") == part:
+            die(f"o device continua em '{running}' (uptime {info.get('uptime_s')} s) com "
+                f"'{part}' marcado para o proximo boot: o reboot nao aconteceu — "
+                "use 'celerctl reboot'")
         die(f"o device subiu em '{running}', nao em '{part}': rollback do bootloader "
             f"(imagem nao bootou) ou reboot que nao aconteceu — veja 'celerctl coredump'")
     print(f"aviso: device nao respondeu em {wait_s} s depois do reboot ({last}) — "
@@ -4151,7 +4166,10 @@ def _install_app_folder(link, src, args):
     base = "/sd/apps" if args.sd else "/local/apps"
     dest = f"{base}/{src.name}"
     files = [f for f in sorted(src.rglob("*"))
-             if f.is_file() and ".dev" not in f.parts and not _is_junk(f)]
+             if f.is_file() and not _is_junk(f.relative_to(src))]
+    # Nunca podar a instalacao anterior sem o manifesto no pacote.
+    if src / "app.json" not in files:
+        die(f"{src}: app.json ausente da lista de instalacao")
     # app.json e o ULTIMO arquivo: se um modulo falhar no meio, o device
     # continua anunciando a versao ANTIGA (antes o app.json ia primeiro por
     # ordem alfabetica e um push perdido deixava "app.json 1.2.0 + modulo
@@ -4358,13 +4376,18 @@ def _apps_store(link, args):
             meta.pop(k, None)
         (src / "app.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        # entrada do pacote: main.js ou o modulo APP1 (main.clrn) declarado no
+        # "main" do app.json; sem main no meta, o nome vem da URL "app" do hub
+        en = str(meta.get("main") or entry["app"].rsplit("/", 1)[-1] or "main.js")
+        if "/" in en or ".." in en:
+            die(f"entrada invalida no app.json do hub: {en!r}")
         main = _http_get(_hub_url(hub, entry["app"], token))
         if entry.get("md5") and hashlib.md5(main).hexdigest() != entry["md5"]:
-            die(f"main.js: md5 divergente do catalogo do hub")
-        (src / "main.js").write_bytes(main)
+            die(f"{en}: md5 divergente do catalogo do hub")
+        (src / en).write_bytes(main)
         base_url = entry["app"].rsplit("/", 1)[0] + "/"
         for n, fi in (entry.get("files") or {}).items():
-            if n in ("app.json", "main.js", "icon.png") or "/" in n or ".." in n:
+            if n in ("app.json", en, "icon.png") or "/" in n or ".." in n:
                 continue  # o que tem tratamento proprio (ou nao e caminho)
             data = _http_get(_hub_url(hub, fi.get("url") or base_url + n, token))
             if fi.get("md5") and hashlib.md5(data).hexdigest() != fi["md5"]:
@@ -4583,6 +4606,7 @@ _DEV_DIRS = (".dev", "_dev", "native")
 
 
 def _is_junk(p):
+    """Recebe um caminho relativo ao app. A pasta de exportacao pode ser native/."""
     name = p.name
     if any(d in p.parts for d in _DEV_DIRS):
         return True
@@ -4603,7 +4627,7 @@ def _push_app_files(link, src, dest, only=None, progress=True, verify=True):
     if only is None:
         link.simple("MKDIR", dest.encode() + b"\0")
         files = [f for f in sorted(src.rglob("*"))
-                 if f.is_file() and ".dev" not in f.parts and not _is_junk(f)]
+                 if f.is_file() and not _is_junk(f.relative_to(src))]
         for f in files:
             rel = f.relative_to(src).parent
             if str(rel) != ".":
@@ -4639,7 +4663,7 @@ def _snapshot(src):
     ficam de fora — mesma regra do _push_app_files)."""
     out = {}
     for f in src.rglob("*"):
-        if f.is_file() and ".dev" not in f.parts and not _is_junk(f):
+        if f.is_file() and not _is_junk(f.relative_to(src)):
             st = f.stat()
             out[f.relative_to(src).as_posix()] = (st.st_mtime_ns, st.st_size)
     return out

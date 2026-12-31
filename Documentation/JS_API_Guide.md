@@ -7,7 +7,7 @@ Welcome to the **CelerOS JavaScript API Reference**. This document provides deep
 ---
 ## CelerOS JS Runtime Version
 ### JS Runtime: v1.0.0
-### API Level: 70
+### API Level: 71
 ---
 
 ## 1. Engine Specifications & ECMAScript Compliance
@@ -873,6 +873,19 @@ System settings kept in NVS (`web_on`, `nowifi`, `install_sd`, `brightness`, ...
 #### `System.setPin(pin)` / `System.verifyPin(pin)` / `System.pinClear()` / `System.pinState()`
 Settings PIN, handled natively since 1.3: salted SHA-256 (`settings_pin2.bin`), no hash exposed to JS. `setPin`, `verifyPin` and `pinClear` **require `"system"`** (`pinState` is open). `setPin` accepts 4–6 digits; `verifyPin` transparently upgrades a legacy MD5 PIN on first success and, after 5 failures in a row, refuses attempts for 30 s (the penalty doubles on each failure, up to 15 min). `pinState()` returns `0` (no PIN), `1` (active) or `2` (corrupted — flag set but file missing; the UI should ask for a redefinition).
 
+#### `System.memoryInfo()` → object (API 71)
+
+Optional on PSRAM devices with app services. Requires `system` in a foreground app.
+Returns `internalFree`, `internalLargest`, `psramFree`, `psramLargest` and `arenaBytes` in bytes.
+The last value counts reserved service arenas, excluding direct allocations. `fragmentation` is the integer percentage of free PSRAM outside the largest allocatable block (zero if full). It can include separate regions. `attempts`, `recovered` and `pauses` count retries, successful retries and automatic pauses since boot.
+Each entry in `services` includes `pkg`, `name`, `running`, `paused`, `protected`, `restartable` and `idleMs` (since load or the last callback).
+
+#### `System.setServiceRunning(pkg, enable)` → bool (API 71)
+
+Same availability as `memoryInfo`. Requests a start or manual stop. Returns false for a protected service, an unknown package, unchanged state or a busy updater. The service pump applies changes between callbacks. Manual stops last until start or reboot.
+
+A nonessential service may declare `"serviceRestartable": true` at the top level of app.json if it can safely lose all volatile state between callbacks. Under memory pressure it can be unloaded and later started from scratch. The built-in store updater also qualifies. Hardware owners and other system services are excluded. Check availability before calling either method.
+
 #### `System.webAuthInfo()` / `System.webAuthSetPass(pass)`
 Web server credentials (Basic Auth since 1.3 — every route requires the password). `webAuthInfo()` → `{user, pass}` for display to the device owner; `webAuthSetPass` accepts 6–31 characters.
 
@@ -1059,9 +1072,11 @@ Choose **Settings > Display > Navigation bar**. Changes apply on the next launch
 - **Fixed** reserves space below the content. Drawing, single and multi-touch
   and the docked keypad share the usable area. Keep using 240×320 coordinates
   without subtracting the bar height.
-- **Automatic** uses the full screen. Swipe up from the center of the bottom
-  edge to show the controls. They hide after three seconds of inactivity.
-  Native canvas mode always uses automatic navigation.
+- **Automatic** uses the full screen. Swipe up from the bottom edge — anywhere
+  along its width — to show the controls, as the navigation gesture of an
+  Android tablet. They hide after three seconds of inactivity. Touches that
+  start in that bottom strip belong to the system while the bar is hidden, so
+  keep controls above it. Native canvas mode always uses automatic navigation.
 
 On supported devices `System.getInfo().navigationBarHeight` is the physical
 bar height. `appHeight` is the usable height in pixels, accounting for custom
@@ -1081,19 +1096,21 @@ package, not from code:
   menus/lists/forms — Settings, App Store, Terminal.
 - **Retractable (default)** — no `topbar` field: the app runs **full screen**
   (the canvas maps 1:1 over the whole panel, exactly like pre-topbar apps).
-  Swiping down from the **right third** of the top edge reveals the strip for
-  **3 seconds**; the whole reveal gesture is consumed by the system — the app
-  never sees its press/release. Ideal for games (Snake, 2048, Breakout).
+  Swiping down from the **top edge**, anywhere along its width, reveals the
+  strip for **3 seconds**; the whole reveal gesture is consumed by the system —
+  the app never sees its press/release. Ideal for games (Snake, 2048, Breakout).
 
 Notes:
 
 - In fixed mode touches in the strip never reach the app; in retractable mode
   only while the strip is visible (X included — it fires on release, debounced).
-- With watch gestures enabled (touch boards) the top edge is split in thirds:
-  left pull-down opens **quick settings** and center opens the **notification
-  center** (both leave the app by the clean X path); the right third belongs
-  to the retractable reveal. Games must not rely on downward swipes that start
-  in the left/center thirds of the top strip.
+- With watch gestures enabled (touch boards) the top edge is the system shade,
+  like on Android: a pull-down opens the **notification center** and leaves the
+  app by the clean X path; in the notification center another pull-down opens
+  **quick settings**. While the retractable strip is hidden the first pull only
+  reveals it (as with Android's immersive mode) and the next one opens the
+  shade, so a game never loses a downward swipe that starts at the top. The
+  bottom edge is never a panel: it belongs to navigation.
 - On PSRAM boards the strip is composed into the frame (no flicker, and hiding
   it restores the area atomically). On the CYD (direct drawing) the strip is
   drawn only when it changes, and the display is clipped below it so the app
@@ -1378,6 +1395,10 @@ setTimeout(function () {
   the callback's stack (same policy as any binding). A late interval fires
   **once** on the next yield (catch-up, no burst).
 - Timers die with the app — nothing crosses apps.
+- Background services share their own pool of 16 timers.
+- Recursion too deep for the board's stack (heavily nested JSON, a long
+  regexp, a callback that calls itself) throws `RangeError`, which the app can
+  catch.
 
 #### `setTimeout(fn, ms)` / `global.setTimeout(fn, ms)` -> Number
 Runs `fn` once, `ms` milliseconds later (10 ms floor). Returns the id (`0` =
@@ -1409,9 +1430,11 @@ Storage.clear();                       // wipes EVERYTHING of this app
 - Key: 1–15 chars (NVS limit). Value: string up to 4 KB (`\0` bytes are
   kept); numbers and booleans are serialized (`get` **always returns a
   string** — `""` when missing and no default is given).
-- `set` returns `false` when writing would leave the NVS without the space
-  reserved for the system (WiFi credentials, calibration, settings) — the
-  partition is small (~20 KB) and shared.
+- The NVS partition is small (~20 KB) and shared with the system (WiFi
+  credentials, granted permissions, settings). A value that would eat into the
+  system reserve is stored in a protected file under `/local` instead; the API
+  is the same. `set` returns `false` only when `/local` is full too: **check
+  it** before telling the user the data was saved.
 - A `packageName` longer than 11 chars uses a namespace hashed from the full
   name (it used to be truncated, so `celeros.notes`/`celeros.notepad` shared
   data); data in the old namespace is copied on first open.
@@ -1755,7 +1778,7 @@ slot `0` as a one-time alarm, now persistent.
 - **Returns:** `Integer` — unread notifications (no permission needed; the
   content itself still requires `"system"` via `System.notifications()`).
   Notifications are marked read when the user opens the notification
-  center (watch: swipe up from the bottom edge).
+  center (pull down from the top edge).
 
 `System.getInfo()` also gains `screenW` / `screenH`: the physical glass size,
 for apps drawing geometry (e.g. analog hands) that must compensate the
@@ -3826,13 +3849,18 @@ Blob format (`tools/native/build_core.py` builds and validates it):
   `uint32_t fn(void* scratch, int32_t a0, int32_t a1)` — `scratch` is the
   region right after the code in the same block, owned by the loader.
 
-On the Guition S31, CLRN v2 uses a 128-byte header. The updated bench
-loader admits executable images up to 1 MiB per module. Older S31 builds
-and Xtensa retain the 512 KiB image limit. The contiguous PSRAM block
-for the image and BSS is still capped at 4 MiB per module and allocated
-on demand. Direct SD installs of S31-only RV32 apps requiring both
-`native` and `psram` allow a total of 1 MiB of native files, including
-headers and relocation tables. The Hub retains its 512 KiB limit.
+The updated Guition S31 loader allows up to 12 MiB per CLRN v2 module,
+including image, alignment and BSS. Allocation depends on the largest
+contiguous free PSRAM block. Earlier S31 loaders allow a 512 KiB or 1 MiB
+image and a 4 MiB block. Xtensa retains its 512 KiB and 4 MiB limits.
+
+Hub 0.15.17 and the local validator allow **12 MiB total** for native
+files when `boards` is exactly `["guition-s31"]`, `requires` includes
+`native` and `psram`, and every CLRN module is RV32. Headers and relocation
+tables count toward that total. Other packages retain the 512 KiB limit.
+On S31 with PSRAM, `System.installZip` allows up to 12 MiB per `.bin`
+or `main.clrn` file and 13.5 MiB total after decompression. Internal
+storage may be smaller. Install large packages directly on SD.
 
 #### `System.nativeLoad(path[, scratchKB])` → Integer (API 57, SPIKE)
 Reads the blob file (same FS jail as `FS.readFile`), validates the header

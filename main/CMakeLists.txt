@@ -32,6 +32,7 @@ set(CELEROS_SRCS
     "Kernel/AppServices.cpp"
     "Kernel/DeviceStats.cpp"
     "Kernel/MemWatch.cpp"
+    "Kernel/MemoryManager.cpp"
     "Kernel/BootGuard.cpp"
     "Kernel/UpdateService.cpp"
     "Launcher/LauncherUI.cpp"
@@ -53,6 +54,7 @@ set(CELEROS_SRCS
     "Utils/CelerSettings.cpp"
     "Utils/Settings.cpp"
     "Utils/AppGrants.cpp"
+    "Utils/AppStore.cpp"
     "Utils/AppZip.cpp"
     "Utils/AppPackage.cpp"
     "USBDevice/USBDevice.cpp"
@@ -163,7 +165,7 @@ if(CONFIG_CELEROS_KEYRING)
     list(APPEND CELEROS_SRCS "Utils/Keyring.cpp" "USBDevice/KeyringImport.cpp")
 endif()
 # Objeto AI (API 18/24): ~10 KB de transporte LLM/TTS. Desligado na CYD, onde
-# os apps de IA ja estao fora da imagem de dados (boards/cyd/data-exclude.txt).
+# os apps de IA ja estao fora da imagem de dados (boards/boards.json).
 if(CONFIG_CELEROS_JS_AI)
     list(APPEND CELEROS_SRCS "Runtime/JsAi.cpp")
 endif()
@@ -201,6 +203,9 @@ endif()
 # Sem PSRAM: buffer do fopen de 512 B no lugar de 4 KB contiguos
 if(NOT CONFIG_SPIRAM)
     list(APPEND CELEROS_SRCS "FileSystem/StdioBuffer.c")
+endif()
+if(CONFIG_IDF_TARGET_ESP32 AND NOT CONFIG_SPIRAM)
+    list(APPEND CELEROS_SRCS "Utils/TinflRom.c")
 endif()
 # Celer Link (Bluetooth BLE entre CelerOS) + CelerNet (malha por flood de
 # advertising, API 26) + Pack (matilha: caps/envelopes/handoff de musica,
@@ -279,6 +284,17 @@ else()
 endif()
 list(APPEND CELEROS_SRCS "${CELEROS_BOARD_DIR}/Board.cpp")
 
+if(CONFIG_CELEROS_LP_MIX)
+    if(CELEROS_ULP_APP OR CONFIG_ULP_COPROC_RESERVE_MEM LESS 6144)
+        message(FATAL_ERROR "LP mix requer ULP livre e reserva de pelo menos 6144 bytes")
+    endif()
+    set(CELEROS_ULP_REQUIRES ulp)
+    set(CELEROS_ULP_APP ulp_mix)
+    set(CELEROS_ULP_SOURCES "Hardware/ulp/mix.c")
+    set(CELEROS_ULP_EXP "Hardware/LpMix.cpp")
+    list(APPEND CELEROS_SRCS "${CELEROS_ULP_EXP}")
+endif()
+
 # O sdkconfig tem que ser DESTA placa (carimbo dos boards/<b>/sdkconfig.defaults).
 # Vazio = os defaults da placa nunca entraram neste sdkconfig.
 # (a varredura de requisitos do IDF roda este arquivo SEM o sdkconfig carregado)
@@ -350,24 +366,27 @@ if(IDF_TARGET STREQUAL "esp32s31")
     endif()
 endif()
 
-# Programa ULP-RISC-V (watch): build externo pelo IDF, binario embutido no
-# componente. O 3o argumento e a fonte que inclui o header gerado (dep. de
-# rebuild). Vars vazias nas outras placas = bloco vira no-op.
+# O subprojeto ULP precisa dos includes na interface do main (IDF 6.2).
+# TYPE riscv seleciona o runtime do S3 e nao se aplica ao LP Core do S31.
 if(CELEROS_ULP_APP)
-    # IDF 6.2: garanta libulp depois de libmain no link do watch e do cao.
     target_link_libraries(${COMPONENT_LIB} PRIVATE idf::ulp)
-    # IDF 6.1: os includes do componente ulp nao chegam ao projeto externo
-    # (COMPONENT_INCLUDES = INTERFACE_INCLUDE_DIRECTORIES do main) pela via
-    # normal do REQUIRES — mesma quirk do bt/NimBLE abaixo. Caminho explicito.
-    set_property(TARGET ${COMPONENT_LIB} APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+    if(CONFIG_ULP_COPROC_TYPE_LP_CORE)
+        set(ulp_dir lp_core)
+        set(ulp_type)
+        # O runtime LP tambem compila uart_wakeup.c e o timer RTC.
+        target_include_directories(${COMPONENT_LIB} INTERFACE
+            "$ENV{IDF_PATH}/components/esp_driver_uart/include"
+            "$ENV{IDF_PATH}/components/esp_hal_rtc_timer/${IDF_TARGET}/include")
+    else()
+        set(ulp_dir ulp_riscv)
+        set(ulp_type TYPE riscv)
+    endif()
+    target_include_directories(${COMPONENT_LIB} PUBLIC
         "$ENV{IDF_PATH}/components/ulp/ulp_common/include"
-        "$ENV{IDF_PATH}/components/ulp/ulp_riscv/include")
+        "$ENV{IDF_PATH}/components/ulp/${ulp_dir}/include"
+        "$ENV{IDF_PATH}/components/ulp/${ulp_dir}/shared/include")
     ulp_embed_binary(${CELEROS_ULP_APP} "${CELEROS_ULP_SOURCES}"
-                     "${CELEROS_ULP_EXP}" TYPE riscv)
-    # ... e o WatchUlp.cpp (lado main) tambem nao ve ulp_riscv.h/ulp_common.h
-    target_include_directories(${COMPONENT_LIB} PRIVATE
-        "$ENV{IDF_PATH}/components/ulp/ulp_common/include"
-        "$ENV{IDF_PATH}/components/ulp/ulp_riscv/include")
+                     "${CELEROS_ULP_EXP}" ${ulp_type})
 endif()
 
 target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/${CELEROS_BOARD_DIR}")
@@ -440,8 +459,8 @@ foreach(page ${CELEROS_WEB_PAGES})
 endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    CELEROS_VERSION="1.22.0"
-    CELEROS_API_LEVEL=70
+    CELEROS_VERSION="1.23.0"
+    CELEROS_API_LEVEL=71
 )
 
 # F3: app JS em task propria ("celerapp") — opt-in via Kconfig
@@ -454,4 +473,8 @@ endif()
 idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_panic_handler" APPEND)
 if(NOT CONFIG_SPIRAM)
     idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=fstat" APPEND)
+endif()
+# tinfl da ROM no lugar da copia do LovyanGFX: 4 KB a menos no slot da CYD
+if(CONFIG_IDF_TARGET_ESP32 AND NOT CONFIG_SPIRAM)
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=lgfx_tinfl_decompress" APPEND)
 endif()

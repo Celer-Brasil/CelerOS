@@ -75,7 +75,16 @@ function load() {
         // Cache so do catalogo publico. Sem espaco para o zip, a
         // instalacao pode descartar o cache e continuar com a lista em RAM.
         if (online) {
-            if (FS.getFreeSpace("/local") > 49152 && U.N(url, path)) {
+            // Em arquivo sempre que couber: os 26 KB do catalogo na RAM, mais a
+            // copia no heap JS, so entravam na primeira abertura apos o boot.
+            // Sem espaco para as duas versoes, a antiga sai antes.
+            var old = FS.exists(cache) ? FS.getFileSize(cache) : 0;
+            var need = (old || 24576) + 8192, room = FS.getFreeSpace("/local");
+            if (room <= need && room + old > need) {
+                U.D(cache);
+                room += old;
+            }
+            if (room > need && U.N(url, path)) {
                 ok = parse("", path);
                 if (ok && !U.hubToken()) FS.renameFile(path, cache);
             } else ok = parse(U.fetchText(url) || "");

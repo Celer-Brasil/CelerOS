@@ -247,7 +247,47 @@ extern const duk_uint32_t *celer_code_store(void *udata, const void *ins, size_t
 		p_instr[i] = q_instr[i].ins;
 	}
 """),
+    # 6. pilha nativa: os limites de recursao do Duktape (1000 chamadas, 2500 no
+    # compilador, 10000 na regexp) supoem megabytes de pilha C. Na task do app (20
+    # a 32 KB) JSON aninhado, regexp longa ou callback recursivo reiniciavam a
+    # placa. Com a base da pilha em celer_stack_base isso vira RangeError.
+    ("""#if defined(DUK_USE_NATIVE_STACK_CHECK)
+	if (DUK_USE_NATIVE_STACK_CHECK() != 0) {
+		DUK_ERROR_RANGE(thr, DUK_STR_NATIVE_STACK_LIMIT);
+	}
+#else
+	DUK_UNREF(thr);
+#endif
+""", """	/* montar o proprio erro usa a reserva */
+	if (DUK_UNLIKELY(celer__stack_low()) && !thr->heap->creating_error) {
+		DUK_ERROR_RANGE(thr, DUK_STR_NATIVE_STACK_LIMIT);
+	}
+"""),
+    ("""	DUK_ASSERT(comp_ctx->recursion_depth >= 0);
+	if (comp_ctx->recursion_depth >= comp_ctx->recursion_limit) {
+""", """	DUK_ASSERT(comp_ctx->recursion_depth >= 0);
+	if (comp_ctx->recursion_depth >= comp_ctx->recursion_limit || celer__stack_low()) {
+"""),
+    # O GC nao pode lancar: abaixo do piso ele adia o objeto (temproot), como ja
+    # faz no limite dele. Os 4 primeiros niveis passam sempre, senao a varredura
+    # dos adiados nao andaria.
+    ("""	if (heap->ms_recursion_depth >= DUK_USE_MARK_AND_SWEEP_RECLIMIT) {
+""", """	if (heap->ms_recursion_depth >= DUK_USE_MARK_AND_SWEEP_RECLIMIT ||
+	    (heap->ms_recursion_depth >= 4 && celer__stack_low())) {
+"""),
 ]
+
+# Abaixo desta sobra nenhuma recursao do Duktape desce mais. Cobre a montagem do
+# erro, os bindings comuns e o quadro de interrupcao.
+# Sem #include aqui: o duk_config.h define macros de feature antes dos dele.
+STACK_GUARD = """#ifndef CELER_STACK_RESERVE
+#define CELER_STACK_RESERVE 4096
+#endif
+__UINTPTR_TYPE__ celer_stack_base = 0; /* menor endereco da pilha; 0 = sem guarda */
+static inline __attribute__((always_inline)) int celer__stack_low(void) {
+	return (__UINTPTR_TYPE__) __builtin_frame_address(0) - celer_stack_base < CELER_STACK_RESERVE;
+}
+"""
 
 
 # Com CELER_DUK_HOT_SPEED (placa de flash apertada, resto do arquivo em -Oz)
@@ -301,7 +341,7 @@ def mark_iram(text):
     head = '#define CELER__RAM(n) __attribute__((section(".iram1.celer_" #n)))\n'
     for macro, level in (("CELER_IRAM", 1), ("CELER_IRAM2", 2)):
         head += "#if CELER_DUK_IRAM >= %d\n#define %s(n) CELER__RAM(n)\n#else\n#define %s(n)\n#endif\n" % (level, macro, macro)
-    return head + text
+    return STACK_GUARD + head + text
 
 
 def apply(text):

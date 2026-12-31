@@ -26,6 +26,19 @@
 
 namespace AppServices {
 
+#if CONFIG_SPIRAM
+/// Copia fixa para Ajustes. Nunca criar objetos JS sob o mutex do pump.
+struct ServiceRow {
+    char pkg[64], name[80];
+    bool running, paused, protectedService, restartable;
+    uint32_t idleMs;
+};
+bool readRow(unsigned index, ServiceRow& out);
+bool setRunning(const char* pkg, bool enable);
+bool reclaim(size_t request);
+size_t arenaBytes();
+#endif
+
 struct SvcState {
     std::string pkg;
     std::string name;

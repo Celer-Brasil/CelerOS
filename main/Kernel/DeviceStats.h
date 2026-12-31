@@ -81,7 +81,7 @@ size_t toJson(const Snapshot& s, char* buf, size_t cap);
 // Implementado no .cpp do firmware (depends de ESP-IDF).
 bool take(Snapshot& out);
 
-// Instrumentacao viva (todas thread-safe, atomics relaxed no .cpp):
+// Instrumentacao viva (segura entre as tasks da UI, do app e da coleta):
 // alocacoes Duktape vivas (my_alloc/my_free/my_realloc do CelerKernel),
 // iteracao do celerLoop (busy = sem o delay) e cada present() dos apps
 // (pushedFrame = quadro que efetivamente foi ao vidro).

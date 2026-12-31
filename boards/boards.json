@@ -10,7 +10,7 @@
       "ota_channel": "smartdisplay_4848S040",
       "build_dir": "build",
       "data_overlay": true,
-      "data_exclude": false
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo", "Installer", "Web Server", "Controle BT"]
     },
     "guition-s31": {
       "target": "esp32s31",
@@ -20,7 +20,7 @@
       "ota_channel": "guition-s31",
       "build_dir": "build-guition-s31",
       "data_overlay": true,
-      "data_exclude": false
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo", "Installer", "Web Server", "Controle BT"]
     },
     "cyd": {
       "target": "esp32",
@@ -30,7 +30,7 @@
       "ota_channel": "esp32",
       "build_dir": "build-cyd",
       "data_overlay": false,
-      "data_exclude": true
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo", "Installer"]
     },
     "cyd-vspi": {
       "target": "esp32",
@@ -40,7 +40,7 @@
       "ota_channel": "esp32",
       "build_dir": "build-cyd-vspi",
       "data_overlay": false,
-      "data_exclude": true
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo"]
     },
     "spotpear-dog": {
       "target": "esp32s3",
@@ -50,7 +50,7 @@
       "ota_channel": "spotpear_zzpet",
       "build_dir": "build-dog",
       "data_overlay": true,
-      "data_exclude": false
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo", "Web Server", "Dog Face"]
     },
     "waveshare-watch": {
       "target": "esp32s3",
@@ -60,7 +60,7 @@
       "ota_channel": "waveshare_amoled206",
       "build_dir": "build-watch",
       "data_overlay": true,
-      "data_exclude": true
+      "factory_apps": ["App Store", "Settings", "WiFi", "Nucleo", "Installer", "Controle BT", "Watchface", "Celular", "Alarmes", "Timer"]
     },
     "devkit": {
       "target": "esp32",
@@ -70,7 +70,7 @@
       "ota_channel": "devkit",
       "build_dir": "build-devkit",
       "data_overlay": false,
-      "data_exclude": true
+      "factory_apps": []
     },
     "devkit-s3": {
       "target": "esp32s3",
@@ -80,7 +80,7 @@
       "ota_channel": "devkit-s3",
       "build_dir": "build-devkit-s3",
       "data_overlay": true,
-      "data_exclude": true
+      "factory_apps": ["USB HID"]
     },
     "esp32-cam": {
       "target": "esp32",
@@ -90,7 +90,7 @@
       "ota_channel": "esp32-cam",
       "build_dir": "build-esp32-cam",
       "data_overlay": false,
-      "data_exclude": true
+      "factory_apps": []
     }
   }
 }

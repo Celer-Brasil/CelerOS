@@ -4,7 +4,7 @@
 Fonte de verdade dos offsets: build-<board>/flasher_args.json (gerado pelo
 IDF; bootloader/partition/otadata/app) e o CSV de particoes da placa
 (particao littlefs). A imagem LittleFS segue a MESMA logica do
-tools/flash_data.sh: data/ + overlay boards/<board>/data, tamanho vindo do
+tools/flash_data.sh: apps de boards/boards.json, tamanho vindo do
 CSV, empacotada com o mklittlefs.bin vendorado.
 
 Uso (dentro do repo, com o build da placa pronto):
@@ -56,37 +56,12 @@ def littlefs_partition(board: str) -> tuple[str, str]:
 
 
 def build_data_image(board: str, out: Path) -> None:
-    """Imagem LittleFS de data/ + overlay da placa (espelho do flash_data.sh)."""
+    """Imagem LittleFS com a selecao de fabrica da placa."""
     size = littlefs_partition(board)[1]
     stage = Path(tempfile.mkdtemp(prefix="celeros-data-"))
     try:
-        shutil.copytree(ROOT / "data", stage, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns(".dev", "test.js"))
-        overlay = ROOT / "boards" / board / "data"
-        if overlay.is_dir():
-            shutil.copytree(overlay, stage, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns(".dev", "test.js"))
-            print(f"  overlay: boards/{board}/data somado")
-        # Exclusao da placa: boards/<board>/data-exclude.txt, mesma receita do
-        # flash_data.sh (um caminho relativo a data/ por linha, # comenta).
-        # A fabrica inteira nao cabe na littlefs de 768 KB da CYD desde que
-        # data/modules passou a viajar na imagem.
-        excl = ROOT / "boards" / board / "data-exclude.txt"
-        if excl.is_file():
-            for linha in excl.read_text(encoding="utf-8").splitlines():
-                rel = linha.strip()
-                if not rel or rel.startswith("#"):
-                    continue
-                if ".." in rel or rel.startswith("/"):
-                    die(f"data-exclude: caminho invalido: {rel}")
-                alvo = stage / rel
-                if not alvo.exists():
-                    die(f"data-exclude: nao existe: {rel}")
-                if alvo.is_dir():
-                    shutil.rmtree(alvo)
-                else:
-                    alvo.unlink()
-                print(f"  excluido: {rel}")
+        subprocess.run([sys.executable, str(ROOT / "tools/factory_data.py"), board, str(stage)],
+                       check=True)
         # Mesma minificacao da bancada. Sem ela a particao da CYD transborda.
         subprocess.run(["node", str(ROOT / "tools/sdk/lib/minify_apps.js"), str(stage), board],
                        check=True)
@@ -102,18 +77,18 @@ def build_data_image(board: str, out: Path) -> None:
             capture_output=True, text=True)
         if res.returncode != 0:
             die(f"mklittlefs falhou: {res.stderr.strip() or res.stdout.strip()}")
-        # o mklittlefs devolve 0 mesmo quando arquivo nao cabe ("No more free
-        # space"): confere a imagem listando e exigir TODOS os arquivos do
-        # stage — imagem truncada em silencio nao sai daqui
-        ver = subprocess.run(
-            [str(mklfs), "-l", "-s", size, str(out)],
-            capture_output=True, text=True)
-        na_imagem = sum(1 for l in ver.stdout.splitlines()
-                        if l.strip() and not l.lstrip().startswith(("<dir", "free")))
-        if na_imagem < len(arquivos):
-            die(f"imagem littlefs incompleta: {na_imagem} de {len(arquivos)} "
-                f"arquivos — particao {size} pequena demais para o stage\n"
-                f"{ver.stdout.strip()[-400:]}")
+        # O mklittlefs pode truncar arquivos e retornar 0. Comparar inclusive
+        # imagens vazias de placas sem apps, como no flash_data.sh.
+        with tempfile.TemporaryDirectory(prefix="celeros-verify-") as tmp:
+            subprocess.run([str(mklfs), "-u", tmp, "-s", size, str(out)],
+                           check=True, stdout=subprocess.DEVNULL)
+            for src in arquivos:
+                rel = src.relative_to(stage)
+                dst = Path(tmp) / rel
+                if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+                    die(f"imagem littlefs incompleta: {rel} (particao {size})")
+            if sum(p.is_file() for p in Path(tmp).rglob("*")) != len(arquivos):
+                die("imagem littlefs com arquivos inesperados")
         print(f"  data.img: {out.stat().st_size} bytes ({size} de particao)")
     finally:
         shutil.rmtree(stage, ignore_errors=True)

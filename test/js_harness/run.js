@@ -1287,6 +1287,24 @@ function makeEnv() {
     appOpen: function() { return false; },
     updateBusy: function() { return false; },
     shellActive: function() { return false; },
+    memoryInfo: function() {
+        if (!fsHasPerm(PERM_SYSTEM)) throw new Error('system');
+        return {internalFree: 65536, internalLargest: 32768, psramFree: 4194304,
+            psramLargest: 3145728, fragmentation: 25, attempts: 2, recovered: 1,
+            pauses: 1, arenaBytes: 65536, services: env.__services || []};
+    },
+    setServiceRunning: function(pkg, enable) {
+        if (!fsHasPerm(PERM_SYSTEM) || typeof enable !== 'boolean') return false;
+        var list = env.__services || [];
+        for (var i = 0; i < list.length; ++i) {
+            var s = list[i];
+            if (s.pkg !== pkg || s.protected || s.running === enable) continue;
+            s.paused = false;
+            s.running = enable;
+            return true;
+        }
+        return false;
+    },
     syncTime: function() { return false; },
     timeValid: function() { return true; },
     persistTime: function() { return true; },
@@ -2792,12 +2810,13 @@ require(path.join(ROOT, 'open_apps/apps', 'Croqui', 'test.js')).suite(runApp, ch
                  128, 'md5', i < 74 ? 'psram' : '', '', '', '', 0, 0, 'x'.repeat(430)].join('\t') + '\n';
     }
     var cache = '/local/appstore_catalog.tsv';
-    function run(data, saved, install) {
+    function run(data, saved, install, setup) {
         return runApp('data/apps/App Store/main.js', function(env) {
             if (saved) env.FS.writeTextFile(cache, saved);
             env.System.getInfo = function() { return { screenW: 320, screenH: 240, totalPSRAM: 0 }; };
             env.Net.isConnected = function() { return true; };
             env.Net.download = function(url, p) { return env.FS.writeTextFile(p, url.endsWith('.zip') ? 'zip' : data); };
+            if (setup) setup(env);
             env.Net.getJSON = function() {
                 return { packageName: 'celeros.74', version: '1.0.0', zip: { size: 3, md5: 'deadbeef' } };
             };
@@ -2822,6 +2841,14 @@ require(path.join(ROOT, 'open_apps/apps', 'Croqui', 'test.js')).suite(runApp, ch
     r = run(body.substring(0, 2000), saved);
     check('download truncado preserva e carrega o cache anterior', !r.err &&
           r.env.FS.readTextFile(cache) === saved && joinLog(r.log).indexOf('Amostra') >= 0, r.err || '');
+    // /local da CYD: 40 KB livres com o catalogo antigo, que da o lugar ao novo
+    var gets = 0;
+    r = run(saved, saved, false, function(env) {
+        env.FS.getFreeSpace = function() { return env.FS.exists(cache) ? 40960 : 40960 + saved.length; };
+        env.Net.get = function() { gets++; return null; };
+    });
+    check('pouco espaco: catalogo segue em arquivo, sem o corpo na RAM', !r.err && !gets &&
+          r.env.FS.exists(cache) && joinLog(r.log).indexOf('Amostra') >= 0, r.err || 'gets=' + gets);
     r = run(saved, null, true);
     check('instalacao via zip mantem o catalogo quando ha espaco', !r.err &&
           joinLog(r.log).indexOf('[installZip] celeros.74') >= 0 && r.env.FS.exists(cache), r.err || joinLog(r.log));
@@ -3331,6 +3358,86 @@ require(path.join(ROOT, 'open_apps/apps', 'Croqui', 'test.js')).suite(runApp, ch
     check('staging do extra descartado', !env.FS.exists('/local/apps/celeros.multi4/util.js.new'));
     // o som.wav saiu do pacote 3.0.0, mas o update FALHOU: nada e limpo
     check('falha nao limpa arquivos validos', env.FS.exists('/local/apps/celeros.multi4/som.wav'));
+})();
+
+// --- App Store v6: jogo APP1 nativo (entrada main.clrn, sem Duktape) --------
+// O pacote nao tem main.js: a entrada e o modulo compilado pelo GDNC. A loja
+// baixa pelo nome certo, nao apaga o .clrn na limpeza de orfaos e tira o
+// main.js de uma versao anterior em JS.
+(function() {
+    console.log('App Store v6 (APP1 nativo):');
+    var api = null;
+    var MD5 = 'deadbeef';  // stub constante de FS.getFileMD5
+    var dlUrls = [];
+    var metaMd5 = MD5;     // md5 da entrada no app.json do hub
+    var r = runApp('data/apps/App Store/main.js', function(env) {
+        // S31: com PSRAM e carregador nativo o app APP1 passa dos portoes da loja
+        var info = env.System.getInfo;
+        env.System.getInfo = function() { var s = info(); s.totalPSRAM = 8 * 1024 * 1024; return s; };
+        env.Net.isConnected = function() { return true; };
+        env.Net.download = function(url, p, cb) {
+            dlUrls.push(String(url));
+            if (!env.FS.writeTextFile(p, 'NOVO-' + baseNameH(p).replace('.new', ''))) return false;
+            if (cb) cb(1024, 4000);
+            return true;
+        };
+        env.Net.get = function(url) {
+            if (String(url).indexOf('app.json') >= 0) {
+                return JSON.stringify({ packageName: 'celeros.jogo', name: 'Jogo', version: '2.0.0',
+                                        main: 'main.clrn', md5: metaMd5, size: 4000,
+                                        requires: ['psram', 'native'], boards: ['guition-s31'] });
+            }
+            return null;
+        };
+        env.__harness.storeTest = function(a) { api = a; };
+    });
+    function baseNameH(p) { return String(p).substring(String(p).lastIndexOf('/') + 1); }
+    check('v6 roda sem erro', r.err === null, r.err || '');
+    if (!api) { check('v6 harness recebeu a loja', false); return; }
+    var env = r.env;
+    var D = '/local/apps/celeros.jogo';
+
+    // instalado: 1.0.0 ainda em JS; catalogo em CACHE de antes da troca, com a
+    // URL e o md5 da entrada antiga — o app.json do hub da a entrada nova
+    env.FS.mkdir(D);
+    env.FS.writeTextFile(D + '/app.json',
+        JSON.stringify({ packageName: 'celeros.jogo', name: 'Jogo', version: '1.0.0' }));
+    env.FS.writeTextFile(D + '/main.js', 'ANTIGO-JS');
+    api.scanLocalApps();
+    api.setCatalog([
+        { pkg: 'celeros.jogo', metaUrl: 'h/celeros.jogo/app.json', appUrl: 'h/celeros.jogo/main.js',
+          name: 'Jogo', ver: '2.0.0', api: 70, md5: 'md5-velho', size: 4000,
+          req: ['psram', 'native'], files: { 'sound0.bin': { size: 1000, md5: MD5 } } }
+    ]);
+    check('update para APP1 instala', api.installApp() === 'done');
+    check('baixou a entrada do app.json + o extra, nunca main.js',
+          dlUrls.length === 2 && dlUrls.indexOf('h/celeros.jogo/main.clrn') >= 0 &&
+          dlUrls.indexOf('h/celeros.jogo/sound0.bin') >= 0, dlUrls.join(','));
+    check('modulo gravado', env.FS.readTextFile(D + '/main.clrn') === 'NOVO-main.clrn');
+    check('extra gravado', env.FS.readTextFile(D + '/sound0.bin') === 'NOVO-sound0.bin');
+    check('main.js da versao em JS sai', !env.FS.exists(D + '/main.js'));
+    check('app.json novo no lugar',
+          JSON.parse(env.FS.readTextFile(D + '/app.json')).version === '2.0.0');
+    check('sem .new sobrando', !env.FS.exists(D + '/main.clrn.new'));
+
+    // catalogo novo (all.json do hub 0.15.18) ja traz a URL da entrada certa
+    dlUrls = [];
+    api.setCatalog([
+        { pkg: 'celeros.jogo', metaUrl: 'h/celeros.jogo/app.json', appUrl: 'h/celeros.jogo/main.clrn',
+          name: 'Jogo', ver: '3.0.0', api: 70, md5: MD5, size: 4000, req: ['psram', 'native'], files: {} }
+    ]);
+    check('instala pela URL do catalogo', api.installApp() === 'done');
+    check('baixou so o modulo', dlUrls.join(',') === 'h/celeros.jogo/main.clrn', dlUrls.join(','));
+
+    // md5 do modulo errado: falha, staging do modulo sai, ativa intacta
+    dlUrls = []; metaMd5 = 'md5-errado';
+    api.setCatalog([
+        { pkg: 'celeros.jogo', metaUrl: 'h/celeros.jogo/app.json', appUrl: 'h/celeros.jogo/main.clrn',
+          name: 'Jogo', ver: '4.0.0', api: 70, md5: MD5, size: 4000, req: ['psram', 'native'], files: {} }
+    ]);
+    check('md5 do modulo invalido falha', api.installApp() === 'err');
+    check('staging do modulo descartado', !env.FS.exists(D + '/main.clrn.new'));
+    check('modulo ativo intacto', env.FS.readTextFile(D + '/main.clrn') === 'NOVO-main.clrn');
 })();
 
 // --- App Store v5: atualizacao automatica (02:00) e trava de versao ---------
@@ -5066,6 +5173,43 @@ function holdFrames(x, y, n) {
     r = select(0);
     check('firmware sem barra preserva Tela', !r.err && joinLog(r.log).indexOf('Brilho') >= 0 &&
           joinLog(r.log).indexOf('Barra de navegação') < 0, r.err);
+})();
+
+(function() {
+    console.log('Ajustes (memoria e servicos):');
+    function visit(accept, start, legacy) {
+        return runApp('data/apps/Settings/main.js', function(e) {
+            var h = e.__harness;
+            e.__services = [
+                {name: 'Loja', pkg: 'celeros.appstore', running: true, idleMs: 18000},
+                {name: 'Núcleo', pkg: 'celeros.nucleo', protected: true, running: true}
+            ];
+            if (legacy) delete e.System.memoryInfo;
+            e.UI.confirm = function() { return accept; };
+            h.pushPrompt(['memória']);
+            h.tap(198, 17);
+            if (!legacy) {
+                h.tap(120, 66);
+                h.swipe(125, 265, 125, 62);
+                h.tap(120, 255);
+                if (start) h.tap(120, 255);
+                h.tap(20, 20);
+            }
+            h.tap(20, 20);
+            h.tap(20, 20);
+        });
+    }
+    var r = visit(true), text = joinLog(r.log);
+    check('mostra fragmentacao e respeita protecao', !r.err && text.indexOf('25%') >= 0 &&
+        text.indexOf('Ativo (protegido)') >= 0 && !r.env.System.setServiceRunning('celeros.nucleo', false), r.err);
+    check('mostra o tempo ocioso', text.indexOf('Ocioso há 18 s') >= 0, r.err);
+    check('para apos confirmar', !r.err && !r.env.__services[0].running && text.indexOf('Parado / Iniciar') >= 0, r.err);
+    r = visit(false);
+    check('cancelar preserva o servico', !r.err && r.env.__services[0].running, r.err);
+    r = visit(true, true);
+    check('inicia sem reboot', !r.err && r.env.__services[0].running, r.err);
+    r = visit(false, false, true);
+    check('firmware anterior mantem Sistema', !r.err && joinLog(r.log).indexOf('Memória e serviços') < 0, r.err);
 })();
 
 // Settings: smoke do app de sistema (menu, navegacao, acoes com efeito)

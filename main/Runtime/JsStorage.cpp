@@ -6,6 +6,7 @@
 #include <cstdio>
 #include "../Utils/AppPerms.h"
 #include "../Utils/AppGrants.h"
+#include "../Utils/AppStore.h"
 
 // =====================================================
 // Storage (API 12): persistencia chave-valor PRIVADA do app
@@ -90,41 +91,35 @@ void migrateLegacy(const std::string& pkg) {
     }
     const std::string oldNs = legacyNamespace(pkg);
     const std::string newNs = pkgNamespace(pkg);
-    nvs_handle_t src, dst;
+    nvs_handle_t src;
     bool ok = true;        // copia completa
     bool haveSrc = false;  // namespace legado existe (tem o que copiar)
     if (nvs_open(oldNs.c_str(), NVS_READONLY, &src) == ESP_OK) {
         haveSrc = true;
-        if (nvs_open(newNs.c_str(), NVS_READWRITE, &dst) == ESP_OK) {
-            nvs_iterator_t it = nullptr;
-            esp_err_t e = nvs_entry_find("nvs", oldNs.c_str(), NVS_TYPE_BLOB, &it);
-            // NOT_FOUND = namespace sem entradas (nada a copiar); qualquer
-            // outro erro deixa a migracao incompleta (sem marcador)
-            if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND) ok = false;
-            while (e == ESP_OK && it != nullptr) {
-                nvs_entry_info_t info;
-                nvs_entry_info(it, &info);
-                size_t len = 0;
-                if (nvs_get_blob(src, info.key, nullptr, &len) == ESP_OK && len > 0) {
-                    void* buf = malloc(len);
-                    if (buf == nullptr) {
-                        ok = false;  // sem RAM: tenta na proxima abertura
-                    } else {
-                        if (nvs_get_blob(src, info.key, buf, &len) != ESP_OK ||
-                            nvs_set_blob(dst, info.key, buf, len) != ESP_OK) {
-                            ok = false;
-                        }
-                        free(buf);
+        nvs_iterator_t it = nullptr;
+        esp_err_t e = nvs_entry_find("nvs", oldNs.c_str(), NVS_TYPE_BLOB, &it);
+        // NOT_FOUND = namespace sem entradas (nada a copiar); qualquer
+        // outro erro deixa a migracao incompleta (sem marcador)
+        if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND) ok = false;
+        while (e == ESP_OK && it != nullptr) {
+            nvs_entry_info_t info;
+            nvs_entry_info(it, &info);
+            size_t len = 0;
+            if (nvs_get_blob(src, info.key, nullptr, &len) == ESP_OK && len > 0) {
+                void* buf = malloc(len);
+                if (buf == nullptr) {
+                    ok = false;  // sem RAM: tenta na proxima abertura
+                } else {
+                    if (nvs_get_blob(src, info.key, buf, &len) != ESP_OK ||
+                        !AppStore::put(newNs, info.key, buf, len)) {
+                        ok = false;
                     }
+                    free(buf);
                 }
-                e = nvs_entry_next(&it);
             }
-            if (it != nullptr) nvs_release_iterator(it);
-            if (nvs_commit(dst) != ESP_OK) ok = false;
-            nvs_close(dst);
-        } else {
-            ok = false;  // sem o destino nao ha migracao: tenta depois
+            e = nvs_entry_next(&it);
         }
+        if (it != nullptr) nvs_release_iterator(it);
         nvs_close(src);
     }
     // Sem namespace legado (nada a migrar) ou copia inteira: marca. Falha
@@ -156,45 +151,6 @@ const char* requireKey(duk_context* ctx, duk_idx_t idx) {
     return k;
 }
 
-// A NVS (20 KB, ~500 entradas de 32 B) e a mesma das credenciais WiFi,
-// calibracao do PHY e ajustes do sistema: um app nao pode enche-la. Cada
-// gravacao precisa deixar esta folga livre.
-constexpr size_t kNvsReserveEntries = 128;
-
-// Capacidade: 4 KB por valor (blob NVS). Grava e devolve sucesso.
-// Valor vazio remove a chave (mesma semantica do CelerSettings).
-bool nvsPut(const std::string& ns, const char* key, const char* data, size_t len) {
-    if (len > 0) {
-        nvs_stats_t st;
-        const size_t need = len / 32 + 2;  // blob: indice + dados em entradas de 32 B
-        if (nvs_get_stats(nullptr, &st) != ESP_OK || st.free_entries < need + kNvsReserveEntries) {
-            return false;
-        }
-    }
-    nvs_handle_t h;
-    if (nvs_open(ns.c_str(), NVS_READWRITE, &h) != ESP_OK) return false;
-    bool ok;
-    if (len == 0) {
-        nvs_erase_key(h, key);  // ausente nao e erro
-        ok = true;
-    } else {
-        ok = nvs_set_blob(h, key, data, len) == ESP_OK;
-    }
-    ok = ok && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    return ok;
-}
-
-bool eraseNamespace(const std::string& ns) {
-    nvs_handle_t h;
-    bool ok = false;
-    if (nvs_open(ns.c_str(), NVS_READWRITE, &h) == ESP_OK) {
-        ok = nvs_erase_all(h) == ESP_OK && nvs_commit(h) == ESP_OK;
-        nvs_close(h);
-    }
-    return ok;
-}
-
 }  // namespace
 
 // Ausente: o default do app (2o arg) — ou "" se omitido (o doc promete
@@ -206,30 +162,10 @@ static void pushDefault(duk_context* ctx) {
 
 duk_ret_t JSBindings::js_storageGet(duk_context *ctx) {
     const char* key = requireKey(ctx, 0);
-    nvs_handle_t h;
-    std::string ns = storageNamespace();
-    if (nvs_open(ns.c_str(), NVS_READONLY, &h) != ESP_OK) {
-        // namespace novo: valor padrao (2o arg) ou string vazia
-        pushDefault(ctx);
-        return 1;
-    }
     size_t len = 0;
-    if (nvs_get_blob(h, key, nullptr, &len) != ESP_OK) {
-        nvs_close(h);
-        pushDefault(ctx);
-        return 1;
-    }
-    char* buf = (char*)malloc(len);
+    char* buf = AppStore::get(storageNamespace(), key, &len);
     if (buf == nullptr) {
-        nvs_close(h);
-        pushDefault(ctx);
-        return 1;
-    }
-    esp_err_t got = nvs_get_blob(h, key, buf, &len);
-    nvs_close(h);
-    if (got != ESP_OK) {  // corrida/valor mudou: nao devolve bytes velhos
-        free(buf);
-        pushDefault(ctx);
+        pushDefault(ctx);  // ausente: valor padrao (2o arg) ou string vazia
         return 1;
     }
     // valor pode conter NUL (binario ok)
@@ -244,29 +180,24 @@ duk_ret_t JSBindings::js_storageSet(duk_context *ctx) {
     if (len > 4096) {
         duk_error(ctx, DUK_ERR_RANGE_ERROR, "Storage: valor acima de 4KB");
     }
-    duk_push_boolean(ctx, nvsPut(storageNamespace(), key, val, len) ? 1 : 0);
+    duk_push_boolean(ctx, AppStore::put(storageNamespace(), key, val, len) ? 1 : 0);
     return 1;
 }
 
 duk_ret_t JSBindings::js_storageRemove(duk_context *ctx) {
     const char* key = requireKey(ctx, 0);
-    nvs_handle_t h;
-    if (nvs_open(storageNamespace().c_str(), NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, key);  // chave ausente nao e erro
-        nvs_commit(h);
-        nvs_close(h);
-    }
+    AppStore::put(storageNamespace(), key, nullptr, 0);  // ausente nao e erro
     return 0;
 }
 
 // Apaga TUDO do app (usado pelo proprio app e pela desinstalacao via loja)
 duk_ret_t JSBindings::js_storageClear(duk_context *ctx) {
-    duk_push_boolean(ctx, eraseNamespace(storageNamespace()) ? 1 : 0);
+    duk_push_boolean(ctx, AppStore::clear(storageNamespace()) ? 1 : 0);
     return 1;
 }
 
 bool JSBindings::storageClearPackage(const std::string& pkg) {
-    bool ok = eraseNamespace(pkgNamespace(pkg));
+    bool ok = AppStore::clear(pkgNamespace(pkg));
     // Nome longo: o namespace legado (truncado) pode ser de OUTRO pacote de
     // mesmo prefixo — nao apaga; so marca migrado para a reinstalacao nao
     // ressuscitar os dados antigos.
@@ -282,22 +213,16 @@ bool JSBindings::storageSetFor(const std::string& pkg, const char* key, const ch
     const char* v = value ? value : "";
     const size_t len = strlen(v);
     if (len > 4096) return false;
-    return nvsPut(pkgNamespace(pkg), key, v, len);
+    return AppStore::put(pkgNamespace(pkg), key, v, len);
 }
 
 std::string JSBindings::storageGetFor(const std::string& pkg, const char* key) {
     std::string out;
     if (pkg.empty() || key == nullptr || key[0] == '\0') return out;
-    nvs_handle_t h;
-    if (nvs_open(pkgNamespace(pkg).c_str(), NVS_READONLY, &h) != ESP_OK) return out;
     size_t len = 0;
-    if (nvs_get_blob(h, key, nullptr, &len) != ESP_OK || len == 0 || len > 4096) {
-        nvs_close(h);
-        return out;
-    }
-    out.resize(len);
-    if (nvs_get_blob(h, key, &out[0], &len) != ESP_OK) out.clear();
-    nvs_close(h);
+    char* buf = AppStore::get(pkgNamespace(pkg), key, &len);
+    if (buf != nullptr && len > 0 && len <= 4096) out.assign(buf, len);
+    free(buf);
     return out;
 }
 

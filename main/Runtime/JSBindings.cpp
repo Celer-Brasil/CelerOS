@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Kernel/MemoryManager.h"
 #include "NativeSupport.h"
 #include <stdio.h>
 #include <algorithm>
@@ -176,10 +177,11 @@ void JSBindings::appExitCleanup() {
 //
 // Dois modos (app.json "topbar"):
 //   fixo    — faixa sempre visivel; o canvas do app e a area abaixo dela;
-//   retratil — app em tela cheia; swipe de cima para baixo no terco direito
-//              da borda revela a faixa por alguns segundos (RETRACT_MS). Todo
+//   retratil — app em tela cheia; swipe de cima para baixo em qualquer ponto
+//              da borda superior revela a faixa por alguns segundos
+//              (RETRACT_MS), como as barras do modo imersivo do Android. Todo
 //              o gesto de revelar e consumido: o app nunca ve press/release
-//              dele (os tercos esquerdo/central sao os paineis de borda).
+//              dele. O arrasto seguinte e que abre a bandeja (pollWatchEdges).
 #if CONFIG_CELEROS_UI
 static bool s_exitArmed = false;
 static bool s_barOnGlass = false;
@@ -451,22 +453,28 @@ static int tbButtonAt(int jx) {
 // arrasto para a area do app devolve o gesto a ele. Toque na faixa e
 // mascarado: o app nunca ve coordenadas do chrome. Chips (topbarButtons)
 // seguem o mesmo contrato e viram fila em System.topbarPop().
-// Gestos de borda do relogio (API 15, BoardProfile::watchGestures): o dedo
-// que nasce numa borda e cruza o limiar encerra o app pelo caminho do X —
-// borda de cima em tercos: esquerda pede os Ajustes rapidos, centro a central
-// de notificacoes, direito NAO abre painel (e o gesto que revela a topbar
-// retratil, tratado no bloco retratil abaixo), baixo a central ou Inicio/Recentes, esquerda so
-// sai. Nao consome o toque (o X/topbar e os apps seguem vendo a borda); o
-// app so perde o gesto que virou sistema.
+// Gestos de borda (API 15, BoardProfile::watchGestures), uma regra por borda
+// como num tablet Android: borda de cima na largura inteira arrastada para
+// baixo pede a bandeja (sai do app pelo caminho limpo do X; o launcher a
+// empilha), borda esquerda so sai. A borda de baixo NAO e painel: e da
+// navegacao (AppNavigation revela a barra oculta) e o gesto segue do app.
+// App em tela cheia com a faixa retratil oculta: o primeiro arrasto e dele
+// (revela a faixa, como as barras transitorias do modo imersivo do Android) e
+// so o seguinte abre a bandeja. Nao consome o toque (o X/topbar e os apps
+// seguem vendo a borda); o app so perde o gesto que virou sistema.
 // Estado no escopo do arquivo (nao local a funcao) porque o init de cada app
 // precisa zera-lo: um dedo que atravessava a saida do app levava o gesto
 // armado para o proximo (o "began" nao acontecia e ele abria painel/saia).
 static int s_edgeKind = 0;  // borda do gesto em curso (0 = nenhum)
 static int s_edgeX0 = 0, s_edgeY0 = 0;
 static bool s_edgePrev = false;
+static bool topStripHidden() {
 #if CONFIG_CELEROS_LAUNCHER_HOME
-static launcher::BottomGesture s_bottom;
+    // Sem controle pedido pelo app a faixa nem existe: nada a revelar.
+    if (!s_customTop) return false;
 #endif
+    return !s_topbarFixed && !s_barShown && !s_barGhost;
+}
 static bool pollWatchEdges(bool touched, uint16_t x, uint16_t y) {
     const bool began = touched && !s_edgePrev;
     s_edgePrev = touched;
@@ -474,42 +482,23 @@ static bool pollWatchEdges(bool touched, uint16_t x, uint16_t y) {
         s_edgeKind = WatchPanels::edgeAt(x, y);
         s_edgeX0 = x;
         s_edgeY0 = y;
+        // Faixa oculta: a borda de cima e do gesto de revelar (bloco retratil
+        // abaixo). Decidir ja no pouso: revelar no meio do gesto nao pode
+        // transformar o MESMO arrasto em bandeja.
+        if (s_edgeKind == 1 && topStripHidden()) s_edgeKind = 0;
     }
     if (s_edgeKind == 0) return false;
-#if CONFIG_CELEROS_LAUNCHER_HOME
-    // Como no hook nativo, resolver ao soltar. Um toque simples na
-    // borda continua chegando ao app e a volta para baixo cancela.
-    if (s_edgeKind == 4) {
-        if (touched) {
-            s_bottom.move((int)x - s_edgeX0, (int)y - s_edgeY0, UI::sy(60), millis());
-            return false;
-        }
-        s_edgeKind = 0;
-        const auto to = s_bottom.release(millis());
-        if (to == launcher::Destination::None) return false;
-        launcher::navigate(to);
-        s_exitArmed = false;
-        return true;
-    }
-#endif
     if (!touched) {
         s_edgeKind = 0;
         return false;
     }
     const int dx = (int)x - s_edgeX0, dy = (int)y - s_edgeY0;
     WatchPanels::Panel p = WatchPanels::Panel::None;
-    if (s_edgeKind == 1 && dy >= UI::sy(60)) {
-        const int third = WatchPanels::topThirdAt(s_edgeX0);
-        if (third == 0) {
-            p = WatchPanels::Panel::Quick;
-        } else if (third == 1) {
-            p = WatchPanels::Panel::Notifications;
-        } else {
-            s_edgeKind = 0;  // terco direito: fica com o app (revelar a topbar)
-            return false;
-        }
-    } else if (s_edgeKind == 2 && dy <= -UI::sy(60)) {
+    if (s_edgeKind == 1) {
+        if (dy < UI::sy(60)) return false;
         p = WatchPanels::Panel::Notifications;
+    } else if (s_edgeKind == 2) {
+        return false;  // navegacao: AppNavigation ja decidiu este toque
     } else if (!(s_edgeKind == 3 && dx >= UI::sx(70) && abs(dy) < UI::sy(50))) {
         return false;
     }
@@ -566,12 +555,11 @@ bool pollAppChrome(bool& touched, uint16_t& x, uint16_t& y) {
             touched = false;                   // gesto inteiro e chrome
             return false;
         }
-        // revelar so pelo terco direito: esquerda/centro sao os paineis de
-        // borda (pollWatchEdges) e nao podem piscar a faixa no caminho.
+        // A borda de cima na largura inteira revela: com a faixa oculta,
+        // pollWatchEdges deixou o gesto com o app.
         // Com faixa fantasma no vidro NAO comeca gesto: o toque e chrome
         // (o X visivel continua funcionando apos o auto-hide)
-        if (touched && !s_barShown && !s_barGhost && UI::inTopbar(x, y) &&
-            WatchPanels::topThirdAt(x) == 2) {
+        if (touched && !s_barShown && !s_barGhost && UI::inTopbar(x, y)) {
             s_tbSwipe = true;                  // pode virar o gesto de revelar
             s_tbSwipeY0 = y;
             touched = false;
@@ -1484,13 +1472,13 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
     s_edgeKind = 0;
     s_edgePrev = false;
 #if CONFIG_CELEROS_LAUNCHER_HOME
-    s_bottom = {};
     s_customTop = false;
     s_navPainted = false;
     s_navPaintedHot = AppNavigation::None;
     {
         const auto mode = CelerSettings::get("nav_bar");
-        s_nav.reset(UI::W, UI::H, UI::metrics.target, mode == "fixed" || (mode != "auto" && topbarFixed));
+        s_nav.reset(UI::W, UI::H, UI::metrics.target, mode == "fixed" || (mode != "auto" && topbarFixed),
+                    WatchPanels::edgeZone());
         s_canvasHeight = UI::H - appBottom();
     }
 #endif
@@ -1501,7 +1489,9 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         s_frame = new (std::nothrow) FrameSprite(tft);
         if (s_frame != nullptr) {
             s_frame->setSwapBytes(true);  // mesma convencao do display (icones, readRect)
-            if (s_frame->createFrame(tft->width(), tft->height()) == nullptr) {
+            const auto create = [tft] { return s_frame->createFrame(tft->width(), tft->height()); };
+            void* buffer = MemoryManager::retry("quadro", (size_t)tft->width() * tft->height() * 2, 64, create);
+            if (!buffer) {
                 delete s_frame;
                 s_frame = nullptr;
             }
@@ -1523,6 +1513,10 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
 
 #endif  // CONFIG_CELEROS_UI
 
+#if CONFIG_CELEROS_NATIVE_APPS
+    // APP1 reutiliza o ciclo de vida, a tela e os servicos do OS.
+    if (!ctx) return;
+#endif
     // --- System Object ---
     duk_push_global_object(ctx);
     duk_push_object(ctx); // System
@@ -1924,6 +1918,10 @@ void JSBindings::init(duk_context *ctx, CelerDisplay *tft, const char* appTitle,
         {"appOpen", js_appOpen, 0},
         {"updateBusy", js_updateBusy, 0},
         {"shellActive", js_shellActive, 0},
+#if CONFIG_SPIRAM && CONFIG_CELEROS_APP_SERVICES
+        {"memoryInfo", js_memoryInfo, 0},
+        {"setServiceRunning", js_setServiceRunning, 2},
+#endif
         {"syncTime", js_syncTime, 0},
         {"timeValid", js_timeValid, 0},
         {"persistTime", js_persistTime, 0},

@@ -56,14 +56,17 @@ GPIO10 is **not** a button on this hardware: it reads LOW with a pull-up
   three styles — digital, analog, minimal — switched with a long press, and
   shows battery %, steps against the goal, the next alarm, a running timer,
   unread notifications and the phone's weather.
-* **Edge gestures** (`BoardProfile::watchGestures`): the top edge is split in
-  thirds — left pull down for **quick settings** (brightness, volume, WiFi, Do
-  Not Disturb, raise-to-wake, always-on, flashlight, settings, phone link,
-  find phone), center for the **notification center**; the right third
-  reveals the retractable app topbar (games). Bottom edge pull up also opens
-  the **notification center** (tap to expand, swipe sideways to dismiss,
-  clear all, X in the header closes); from the left edge swipe right to leave an app. Opening a panel
-  from the watch face returns to it.
+* **Edge gestures** (`BoardProfile::watchGestures`), one rule per edge as on
+  Android: pull down from the **top edge**, anywhere along it, for the
+  **notification center** (tap to expand, swipe sideways to dismiss, clear
+  all, X in the header closes); pull down again inside it for **quick
+  settings** (brightness, volume, WiFi, Do Not Disturb, raise-to-wake,
+  always-on, flashlight, settings, phone link, find phone), swipe up to go
+  back one step. In a full-screen app (games) whose retractable topbar is
+  hidden the first pull only reveals that bar, and the next one opens the
+  notification center. The **bottom edge** is never a panel. From the left
+  edge swipe right to leave an app. Opening a panel from the watch face
+  returns to it.
 * **Launcher** is a vertical list (`launcherList`) with the battery % and
   charging state in the status bar.
 * **Screen power ladder** (ScreenPower): full → **dim** after 8 s →
@@ -106,12 +109,9 @@ GPIO10 is **not** a button on this hardware: it reads LOW with a pull-up
 * **Settings → Watch** exposes raise-to-wake, sensitivity, glance length,
   always-on, screen-off time, return-to-face time, step goal, WiFi sleep
   and motion wake.
-* **Watch apps** (`boards/waveshare-watch/data/apps`): Alarms, Timer,
-  Activity (steps, goal, last 7 days), Music and Weather.
-  `boards/waveshare-watch/data-exclude.txt` keeps Terminal, HTTP Demo,
-  Touch Test and Web Server off the watch. The **Qwen** voice assistant
-  (hold to talk; `Mic.*` + qwen omni via OpenRouter) and **Chat IA**
-  also run on the watch.
+* **Watch apps** include Watchface, Celular, Alarmes, Timer and Controle BT.
+  Install Activity, Music or Weather separately from
+  `boards/waveshare-watch/data/apps/` with `celerctl apps install`.
 * Time survives reboots without network (PCF85063 — written after NTP,
   phone sync or manual adjust). The pedometer rolls over at midnight and
   keeps 7 closed days.

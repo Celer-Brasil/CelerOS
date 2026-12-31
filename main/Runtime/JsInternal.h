@@ -390,6 +390,13 @@ static inline auto jsBlocking(F&& f) -> decltype(f()) {
     return r;
 }
 
+// realloc de temporario grande (corpo HTTP, arquivo a caminho do heap JS).
+// Sem PSRAM prefere a IRAM acessivel a byte: a DRAM da CYD raramente tem um
+// bloco de 20 KB, e os 26 KB do catalogo da Loja falhavam com 58 KB livres na
+// IRAM. Libera com free(). Definido em JsNet.cpp.
+void* jsBigRealloc(void* p, size_t n);
+char* jsFileBuf(size_t n);  // buffer de leitura de arquivo: DRAM, IRAM se faltar
+
 // Corpo acumulado em malloc/realloc (sink do HttpClient): sem RAM a
 // requisicao falha limpa (null no script). Com std::string, o crescimento
 // sem excecao abortava o aparelho no heap apertado da CYD (medido).
@@ -398,7 +405,9 @@ struct JsBodySink {
     char* p = nullptr;
     size_t n = 0, cap = 0;
     bool overflow = false;  // o corpo passou de MAX (truncado, nao "exato")
-    bool append(const char* d, size_t len) {
+    // total = Content-Length quando conhecido: o bloco nasce do tamanho certo
+    // noinline: o -O2 repetia o corpo em cada sink (+1,4 KB no JsNet)
+    __attribute__((noinline)) bool append(const char* d, size_t len, int64_t total = 0) {
         if (n >= MAX) {  // teto: descarta o excedente
             if (len) overflow = true;
             return true;
@@ -409,10 +418,11 @@ struct JsBodySink {
         }
         if (n + len > cap) {
             size_t want = cap * 2 > n + len ? cap * 2 : n + len;
+            if (total > (int64_t)(n + len)) want = total < (int64_t)MAX ? (size_t)total : MAX;
             if (want < 1024) want = 1024;
             if (want > MAX) want = MAX;
-            char* q = (char*)realloc(p, want);
-            if (q == nullptr) q = (char*)realloc(p, want = n + len);  // exato
+            char* q = (char*)jsBigRealloc(p, want);
+            if (q == nullptr) q = (char*)jsBigRealloc(p, want = n + len);  // exato
             if (q == nullptr) return false;
             p = q;
             cap = want;

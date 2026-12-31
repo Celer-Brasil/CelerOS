@@ -134,10 +134,9 @@ int memcmp(const void* a, const void* b, size_t n) {
     return 0;
 }
 
-/* Alocador first-fit sobre a arena: header de 8 B por bloco, lista unica
- * encadeada; free marca livre e o malloc seguinte reaproveita. O padrao do
- * core (aloca na carga, cria/destroi cartucho+mapper no load) cabe nisto.
- * A arena nunca cresce nem devolve ao loader; reset = nova partida do app. */
+/* First-fit em ordem decrescente de endereço, apenas sobre blocos livres.
+ * Preserva a ordem de reuso e evita percorrer milhares de blocos ocupados
+ * a cada alocação durante a carga de um mundo de física. */
 void nes_arena_reset(void) {
     g_blocks = 0;
     g_top = g_arena;
@@ -156,8 +155,10 @@ void* malloc(size_t n) {
     n = (n + 7u) & ~(size_t)7u;  /* payload alinhado a 8 */
     arena_ensure();
     if (g_top == 0) nes_arena_reset();
-    for (Block* b = g_blocks; b != 0; b = b->next) {
-        if (b->free && b->size >= n) {
+    for (Block** link = &g_blocks; *link; link = &(*link)->next) {
+        Block* b = *link;
+        if (b->size >= n) {
+            *link = b->next;
             b->free = 0;
             return (uint8_t*)b + sizeof(Block);
         }
@@ -166,17 +167,20 @@ void* malloc(size_t n) {
     if ((size_t)(g_top - g_arena) + need > g_arena_cap) return 0;
     Block* b = (Block*)g_top;
     g_top += need;
-    b->next = g_blocks;
     b->size = (uint32_t)n;
     b->free = 0;
-    g_blocks = b;
     return (uint8_t*)b + sizeof(Block);
 }
 
 void free(void* p) {
     if (p == 0) return;
     Block* b = (Block*)((uint8_t*)p - sizeof(Block));
+    if (b->free) return;
     b->free = 1;
+    Block** link = &g_blocks;
+    while (*link && (uintptr_t)*link > (uintptr_t)b) link = &(*link)->next;
+    b->next = *link;
+    *link = b;
 }
 
 void* calloc(size_t n, size_t sz) {

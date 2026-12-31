@@ -34,56 +34,22 @@ esac
 SIZE=$(awk -F',' '$1 ~ /^littlefs/ {gsub(/[[:space:]]/, "", $5); print $5}' "$ROOT/$PART_CSV")
 if [ -z "$SIZE" ]; then echo "littlefs nao encontrada em $PART_CSV"; exit 1; fi
 
-# Overlay opcional da placa: boards/<placa>/data/ soma por cima de data/
-# (apps exclusivos de uma placa — ex.: Dog Face do cao robotico).
-STAGE="$ROOT/build/littlefs-stage-$$"
+# Mesma selecao de apps, icones e dependencias do pacote de release.
+mkdir -p "$ROOT/build"
+STAGE=$(mktemp -d "$ROOT/build/littlefs-stage-XXXXXX")
 VERIFY=""
 IMG=""
-# Falha no meio (data-exclude inexistente, mklittlefs, parttool, Ctrl-C)
-# deixava o stage de ~1 MB (e a .img parcial) para sempre no build/ — cada
-# tentativa malsucedida somava um littlefs-stage-<pid> novo.
 cleanup() {
     rm -rf "$STAGE"
     if [ -n "$VERIFY" ]; then rm -rf "$VERIFY"; fi
     if [ -n "$IMG" ]; then rm -f "$IMG"; fi
 }
 trap cleanup EXIT
-rm -rf "$STAGE"; mkdir -p "$STAGE"
-cp -a "$ROOT/data/." "$STAGE/"
-if [ -d "$ROOT/boards/$BOARD/data" ]; then
-    cp -a "$ROOT/boards/$BOARD/data/." "$STAGE/"
-    echo "overlay: boards/$BOARD/data somado"
-fi
-# Overlay privado opcional (apps de vertical que nao vivem neste repo):
-# aponte CELEROS_PRIVATE_DATA para um diretorio com apps/ e modules/.
-# O conteudo e copiado por cima e nunca e versionado aqui.
+EXTRA=()
 if [ -n "${CELEROS_PRIVATE_DATA:-}" ]; then
-    if [ ! -d "$CELEROS_PRIVATE_DATA" ]; then
-        echo "CELEROS_PRIVATE_DATA nao e diretorio: $CELEROS_PRIVATE_DATA"; exit 1
-    fi
-    cp -a "$CELEROS_PRIVATE_DATA/." "$STAGE/"
-    echo "overlay privado: aplicado"
+    EXTRA=(--private "$CELEROS_PRIVATE_DATA")
 fi
-# Pastas .dev (capturas/artefatos de desenvolvimento, gitignored) nao vao
-# para a imagem de fabrica: no smartdisplay sao 18 KB reais (~32-64 KB em
-# blocos de 4 KB no littlefs).
-find "$STAGE" -type d -name .dev -prune -exec rm -rf {} + 2>/dev/null || true
-# Wires de teste (test.js da convencao `celer.js test/emu`) tambem ficam fora
-# da fabrica: nunca sao requeridos no aparelho (publish/install os filtram).
-find "$STAGE" -name test.js -delete 2>/dev/null || true
-# Exclusao opcional da placa: boards/<placa>/data-exclude.txt (um caminho
-# relativo a data/ por linha; # comenta) sai do stage — ex.: o relogio nao
-# leva Terminal/HTTP Demo.
-EXCL="$ROOT/boards/$BOARD/data-exclude.txt"
-if [ -f "$EXCL" ]; then
-    while IFS= read -r rel || [ -n "$rel" ]; do
-        case "$rel" in ''|'#'*) continue ;; esac
-        case "$rel" in *..*|/*) echo "data-exclude: caminho invalido: $rel"; exit 1 ;; esac
-        if [ ! -e "$STAGE/$rel" ]; then echo "data-exclude: nao existe: $rel"; exit 1; fi
-        rm -rf "${STAGE:?}/$rel"
-        echo "excluido: $rel"
-    done < "$EXCL"
-fi
+python3 "$ROOT/tools/factory_data.py" "$BOARD" "$STAGE" "${EXTRA[@]}"
 
 # JS minificado na imagem: o hub ja publica/deploya minificado e o aparelho
 # compila o mesmo codigo; aqui o ganho e de BLOCOS do LittleFS (um bloco de
@@ -94,7 +60,7 @@ else
     echo "aviso: node ausente; JS da imagem sem minificar (a CYD pode nao caber)"
 fi
 
-IMG="$ROOT/build/littlefs-$(date +%s).img"
+IMG="$STAGE.img"
 "$ROOT/tools/bin/mklittlefs.bin" -c "$STAGE" -s "$SIZE" "$IMG"
 # O mklittlefs pode retornar sucesso quando falta espaco. Conferir todos
 # os arquivos antes de substituir a particao da placa.

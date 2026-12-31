@@ -16,6 +16,9 @@ int cmdKeyring(int, char**, CelerShell::PrintFn, void*);
 #include "Boards/Board.h"
 #include "Display/Theme.h"
 #include "../Hardware/BoardIO.h"
+#if CONFIG_CELEROS_LP_MIX
+#include "../Hardware/LpMix.h"
+#endif
 #include "Kernel/DeviceStats.h"
 #include "NetworkManager.h"
 #include "DebugBridge.h"
@@ -294,6 +297,9 @@ int cmdHelp(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
         "  df                      espaco em /local e /sd\r\n"
         "sistema:\r\n"
         "  free / ps / top [ms] / uptime / date / uname / info / reboot\r\n"
+#if CONFIG_CELEROS_LP_MIX
+        "  lpmix [16000|44100]     compara sintese HP e LP sem tocar audio\r\n"
+#endif
 #if CONFIG_CELEROS_BLUETOOTH
         "  mesh                    malha CelerNet: rede, contadores, nos ouvidos\r\n"
         "  res                     recursos da matilha: ESP-NOW, sessoes, cache\r\n"
@@ -653,6 +659,21 @@ int cmdPs(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
     free(table);
     return 0;
 }
+
+#if CONFIG_CELEROS_LP_MIX
+int cmdLpMix(int argc, char** argv, CelerShell::PrintFn print, void* ctx) {
+    const int rate = argc > 1 ? atoi(argv[1]) : 44100;
+    LpMix::Stats s;
+    if (!LpMix::benchmark(rate, s)) {
+        print(ctx, "lpmix: verifique taxa, saida ocupada, memoria ou partida do LP\r\n");
+        return 1;
+    }
+    print(ctx, "lpmix hz=%d lp=%u/%u erros=%u inicio_us=%u hp_us=%u paralelo_us=%u local_us=%u\r\n",
+          rate, (unsigned)s.hits, (unsigned)s.blocks, (unsigned)s.errors,
+          (unsigned)s.setupUs, (unsigned)s.referenceUs, (unsigned)s.parallelUs, (unsigned)s.localUs);
+    return s.errors || !s.hits;
+}
+#endif
 
 // top [ms]: CPU% por task numa janela (default 300 ms) + resumo de heap e do
 // app aberto. Duas fotos do DeviceStats — a taxa e o delta de runtime por
@@ -2516,6 +2537,9 @@ const ShellCmd kCommands[] = {
     {"sd", cmdSd},
     {"ps", cmdPs},       {"uptime", cmdUptime}, {"info", cmdInfo}, {"reboot", cmdReboot},
     {"top", cmdTop},
+#if CONFIG_CELEROS_LP_MIX
+    {"lpmix", cmdLpMix},
+#endif
 #if CONFIG_IDF_TARGET_ESP32S3
     {"lcddma", cmdLcdDma},
 #endif

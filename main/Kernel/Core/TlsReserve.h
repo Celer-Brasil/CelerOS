@@ -15,9 +15,11 @@ namespace TlsReserve {
 void init();     // registra o alocador; sem isto o mbedTLS usa o calloc comum
 void hold();     // idempotente; sem bloco livre, tenta de novo na proxima chamada
 void release();
+bool yield();    // devolve o bloco a quem ficou sem RAM; false = nao havia bloco
 #else
 inline void init() {}
 inline void hold() {}
 inline void release() {}
+inline bool yield() { return false; }
 #endif
 }

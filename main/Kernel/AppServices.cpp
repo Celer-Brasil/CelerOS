@@ -1,6 +1,12 @@
 #include "AppServices.h"
 
 #include "Services.h"
+#include "MemoryManager.h"
+#if CONFIG_SPIRAM
+#include "ServiceArena.h"
+#include "../OTA/OtaGuard.h"
+#include "../OTA/OtaManager.h"
+#endif
 #include "../FileSystem/FileSystem.h"
 #include "../Launcher/LauncherUI.h"
 #include "../Kernel/Notifications.h"
@@ -83,6 +89,14 @@ struct SvcApp {
     bool stopped = false;      // shell svc stop / erro (ate start/boot)
     bool manualStop = false;   // svc stop sobrevive a um rescan
     bool clockOwner = false;
+#if CONFIG_SPIRAM
+    bool protectedService = true, restartable = false;
+    MemoryManager::Pause pause;
+    uint32_t loadedAt = 0;
+    uint32_t idle(uint32_t now) const {
+        return now - (activity.callbacks ? activity.lastMs : loadedAt);
+    }
+#endif
     AppServices::Activity activity;
     uint32_t backoffAt = 0;    // reinicio automatico adiado (system)
     char lastErr[80] = {0};    // motivo da ultima falha (svc list/info)
@@ -155,7 +169,17 @@ void discover() {
     // No rescan, o tick ja soltou as threads e as deps antes de entrar.
     std::string paused[kMaxServices];
     int pausedCount = 0;
+#if CONFIG_SPIRAM
+    MemoryManager::Pause automatic[kMaxServices]{};
+#endif
     for (auto& a : s_apps) {
+#if CONFIG_SPIRAM
+        if (a.pause.active) {
+            automatic[pausedCount] = a.pause;
+            paused[pausedCount++].swap(a.pkg);
+            continue;
+        }
+#endif
         if (a.manualStop) paused[pausedCount++].swap(a.pkg);
     }
     s_apps.clear();
@@ -201,15 +225,38 @@ void discover() {
         a.file = svcFile;
         a.isSystem = LauncherUI::appEntryIsSystem(i);
         a.clockOwner = a.isSystem && a.pkg == "celeros.nucleo";
-        for (int j = 0; j < pausedCount; ++j) {
-            if (a.pkg == paused[j]) a.stopped = a.manualStop = true;
-        }
         // O servico herda o consentimento do app: DECLARADAS & CONCEDIDAS
         // (mesmo masking do launch — sem grant o servico nem comeca; o 1o
         // consentimento acontece no 1o launch do app pelo launcher).
         uint32_t granted = 0;
         if (AppGrants::lookup(a.pkg, a.dir, &granted)) {
             a.perms = LauncherUI::appEntryPerms(i) & granted;
+        }
+#if CONFIG_SPIRAM
+        // A rodada da Loja e sincrona e ja espera o app sair. Os demais
+        // servicos de sistema e donos de perifericos nao sao descartaveis.
+        const bool store = a.isSystem && a.pkg == "celeros.appstore";
+        const uint32_t hardware = celer::PERM_INPUT | celer::PERM_USB | celer::PERM_GPIO |
+                                  celer::PERM_CAMERA | celer::PERM_MIC;
+        const uint32_t declared = LauncherUI::appEntryPerms(i);
+        a.protectedService = (!store && (a.isSystem || (declared & celer::PERM_SYSTEM))) ||
+                             (declared & hardware) ||
+                             a.pkg == "celeros.sentinela";
+        size_t pos;
+        bool optIn = false;
+        if (celer::app_manifest_detail::keyValuePos(json, "serviceRestartable", pos))
+            celer::app_manifest_detail::readBool(json, pos, optIn);
+        a.restartable = !a.protectedService && (store || optIn);
+#endif
+        for (int j = 0; j < pausedCount; ++j) {
+            if (a.pkg != paused[j]) continue;
+#if CONFIG_SPIRAM
+            if (automatic[j].active) {
+                if (a.restartable) a.pause = automatic[j];
+                continue;
+            }
+#endif
+            a.stopped = a.manualStop = true;
         }
         // Slot estavel ate o rescan: svc start reaproveita a posicao que
         // releaseThread limpou. Acrescentar no fim crescia a cada reinicio.
@@ -269,6 +316,39 @@ void svcFatal(void* udata, const char* msg) {
     ESP.restart();
 }
 
+#if CONFIG_SPIRAM
+AppServices::ServiceArena s_arena;
+
+void* serviceAlloc(void* tag, duk_size_t n) {
+    if (void* p = s_arena.allocate(n)) {
+        DeviceStats::noteJsAlloc();
+        return p;
+    }
+    return CelerKernel::heapAlloc(tag, n);
+}
+
+void serviceFree(void* tag, void* p) {
+    if (!p) return;
+    if (s_arena.release(p)) DeviceStats::noteJsFree();
+    else CelerKernel::heapFree(tag, p);
+}
+
+void* serviceResize(void* tag, void* p, duk_size_t n) {
+    if (!p) return serviceAlloc(tag, n);
+    if (!n) { serviceFree(tag, p); return nullptr; }
+    const size_t old = s_arena.size(p);
+    if (!old) return CelerKernel::heapRealloc(tag, p, n);
+    if (void* resized = s_arena.resize(p, n)) return resized;
+    // Nenhum ponteiro interno de arena passa pelo realloc global do IDF.
+    void* next = serviceAlloc(tag, n);
+    if (next) {
+        memcpy(next, p, old < n ? old : n);
+        serviceFree(tag, p);
+    }
+    return next;
+}
+#endif
+
 bool ensureHeap(uint32_t now) {
     if (s_heap != nullptr) return true;
     if (!s_heapRetry.ready(now)) return false;
@@ -297,8 +377,13 @@ bool ensureHeap(uint32_t now) {
             return false;
         }
     }
+    CelerKernel::guardStack();
+#if CONFIG_SPIRAM
+    s_heap = duk_create_heap(serviceAlloc, serviceResize, serviceFree, CelerKernel::kBackgroundHeap, svcFatal);
+#else
     s_heap = duk_create_heap(CelerKernel::heapAlloc, CelerKernel::heapRealloc,
                              CelerKernel::heapFree, CelerKernel::kBackgroundHeap, svcFatal);
+#endif
     if (s_heap == nullptr) {
         s_heapRetry.defer(now);
         return false;
@@ -444,10 +529,12 @@ duk_ret_t createThread(duk_context* ctx, void* udata) {
     return 0;
 }
 
+struct SvcSurface { const SvcApp* app; const char* path; };
 duk_ret_t installSurface(duk_context* thr, void* udata) {
-    const SvcApp* a = (const SvcApp*)udata;
-    SvcApi::install(thr, a->pkg.c_str(), a->perms, a->dir.c_str());
-    return 0;
+    const SvcSurface* s = (const SvcSurface*)udata;
+    SvcApi::install(thr, s->app->pkg.c_str(), s->app->perms, s->app->dir.c_str());
+    duk_push_string(thr, s->path);  // nome para o compile: tambem aloca
+    return 1;
 }
 
 // Carrega o service.js do servico como PROGRAMA na thread dele. A referencia
@@ -496,8 +583,8 @@ duk_ret_t installSurface(duk_context* thr, void* udata) {
     // (require, Storage, FS) tem que ver pkg/perms/pasta DO SERVICO.
     JSBindings::timersUseSvcHost(true);
     JSBindings::svcIdentity(a.thr, a.pkg.c_str(), a.perms, a.dir.c_str());
-    const duk_int_t surf = duk_safe_call(a.thr, installSurface, &a, 0, 1);
-    duk_pop(a.thr);
+    SvcSurface surface{&a, path.c_str()};
+    const duk_int_t surf = duk_safe_call(a.thr, installSurface, &surface, 0, 1);
     if (surf != DUK_EXEC_SUCCESS) {
         deferLoad(a);
         JSBindings::svcIdentityRestore();
@@ -526,7 +613,7 @@ duk_ret_t installSurface(duk_context* thr, void* udata) {
     // ultimo app, ou nenhuma no boot). Sem caminho de saida entre begin e
     // end: pcompile/pcall devolvem codigo, nao lancam.
     jsDepsSvcBegin(a.depsTable, a.depsCount);
-    duk_push_string(a.thr, path.c_str());
+    // o nome do arquivo ja esta no topo (installSurface)
     duk_int_t rc = duk_pcompile_lstring_filename(a.thr, 0, src, (duk_size_t)len);
     free(src);
     if (rc == DUK_EXEC_SUCCESS) {
@@ -555,6 +642,10 @@ duk_ret_t installSurface(duk_context* thr, void* udata) {
         celer_log_printf("[svc] %s: Service.stop() no top-level\n", a.name.c_str());
         return;
     }
+#if CONFIG_SPIRAM
+    a.loadedAt = millis();
+    a.activity = {};
+#endif
     a.running = true;
     a.needsLoad = false;
     a.defers = 0;
@@ -652,6 +743,13 @@ void tick(bool inApp) {
             if (a.thr != nullptr) releaseThread(a);
             continue;
         }
+#if CONFIG_SPIRAM
+        if (a.pause.active) {
+            if (!a.pause.due(t0, inApp || LauncherUI::appRunning()) ||
+                !a.pause.resume(t0, MemoryManager::psram())) continue;
+            a.needsLoad = true;
+        }
+#endif
         if (a.backoffAt != 0) {
             if ((int32_t)(t0 - a.backoffAt) < 0) continue;
             a.backoffAt = 0;
@@ -707,6 +805,9 @@ bool stopService(const std::string& pkg) {
     SvcGuard g;
     for (auto& a : s_apps) {
         if (a.pkg != pkg) continue;
+#if CONFIG_SPIRAM
+        a.pause = {};
+#endif
         a.manualStop = a.stopped = true;
         a.backoffAt = 0;
         return true;
@@ -726,6 +827,9 @@ bool startService(const std::string& pkg) {
     SvcGuard g;
     for (auto& a : s_apps) {
         if (a.pkg != pkg) continue;
+#if CONFIG_SPIRAM
+        a.pause = {};
+#endif
         a.stopped = false;
         a.manualStop = false;
         a.needsLoad = true;
@@ -735,6 +839,66 @@ bool startService(const std::string& pkg) {
     }
     return false;
 }
+
+#if CONFIG_SPIRAM
+size_t arenaBytes() {
+    SvcGuard g;
+    return s_arena.reserved();
+}
+
+bool readRow(unsigned index, ServiceRow& out) {
+    SvcGuard g;
+    if (index >= s_apps.size()) return false;
+    const auto& a = s_apps[index];
+    snprintf(out.pkg, sizeof(out.pkg), "%s", a.pkg.c_str());
+    snprintf(out.name, sizeof(out.name), "%s", a.name.c_str());
+    out.running = a.running && !a.stopped;
+    out.paused = a.pause.active;
+    out.protectedService = a.protectedService || a.pkg.size() >= sizeof(out.pkg);
+    out.restartable = a.restartable;
+    out.idleMs = out.running ? a.idle(millis()) : 0;
+    return true;
+}
+
+bool setRunning(const char* pkg, bool enable) {
+    SvcGuard g;
+    if (OtaGuard::held() || OtaManager::checkBusy()) return false;
+    for (auto& a : s_apps) {
+        if (a.pkg != pkg) continue;
+        if (a.protectedService || (a.running && !a.stopped) == enable) return false;
+        return enable ? startService(a.pkg) : stopService(a.pkg);
+    }
+    return false;
+}
+
+bool reclaim(size_t request) {
+    if (!s_mux || s_inTick.test_and_set(std::memory_order_acquire)) return false;
+    TickGuard tickGuard;
+    SvcGuard g;
+    if (!s_heap || s_suspended || LauncherUI::svcDirty || !s_installs.empty() ||
+        OtaGuard::held() || OtaManager::checkBusy()) return false;
+    CelerKernel::guardStack();
+    duk_gc(s_heap, 0);
+    if (MemoryManager::psram().largest >= request) return false;
+    const uint32_t now = millis();
+    SvcApp* victim = nullptr;
+    for (auto& a : s_apps) {
+        if (!MemoryManager::eligible(a.restartable, a.running && a.thr,
+                a.stopped || a.needsLoad || a.backoffAt || a.pause.active, a.idle(now))) continue;
+        if (!victim || a.idle(now) > victim->idle(now)) victim = &a;
+    }
+    if (!victim) return false;
+    // Exclusao com o pump: nenhum timer/callback nem trabalho de rede em curso.
+    releaseThread(*victim);
+    victim->pause = {now, true};
+    bool live = false;
+    for (const auto& a : s_apps) if (a.thr) live = true;
+    if (live) duk_gc(s_heap, 0);
+    else dropHeap();
+    celer_log_printf("[mem] servico em pausa: %s\n", victim->pkg.c_str());
+    return true;
+}
+#endif
 
 Info info(bool detail) {
     SvcGuard g;  // copia o estado sob o lock (o pump reconstrói a lista)
@@ -751,6 +915,9 @@ Info info(bool detail) {
         st.activity = a.activity;
         st.stopped = a.stopped;
         st.suspended = s_suspended && !a.stopped;
+#if CONFIG_SPIRAM
+        st.suspended |= a.pause.active;
+#endif
         st.restarts = a.restarts;
         st.backingOff = a.backoffAt != 0;
         const int32_t left = (int32_t)(a.backoffAt - millis());

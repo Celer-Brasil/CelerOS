@@ -22,6 +22,7 @@ arquivo para voltar a usar o canal do GitHub.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -70,6 +71,7 @@ def read_api_level(repo_root: str) -> int:
 
 class Handler(BaseHTTPRequestHandler):
     bin_path: str = ""
+    delta_dir: str = ""     # deltas de tools/ota_delta.py (vazio: 404, imagem completa)
     version: str = "0.0.0"
     api_level: int = 0
     drop_at: list = []      # offsets onde a conexao cai (1x cada) — teste de retomada
@@ -89,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Relativa: o dispositivo resolve contra o diretorio do update.json
                 "firmware_url": "firmware.bin",
             }
+            with open(self.bin_path, "rb") as f:  # sem o hash o aparelho nao pede delta
+                doc["firmware_sha256"] = hashlib.sha256(f.read()).hexdigest()
             body = json.dumps(doc, indent=2).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -97,11 +101,14 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD":  # HEAD: so os headers (como no /firmware.bin)
                 self.wfile.write(body)
-        elif path == "/firmware.bin":
+        elif path == "/firmware.bin" or re.fullmatch(r"/delta/[0-9a-f-]+\.bin", path):
+            source = self.bin_path
+            if path != "/firmware.bin":
+                source = os.path.join(self.delta_dir or os.devnull, os.path.basename(path))
             try:
-                size = os.path.getsize(self.bin_path)
+                size = os.path.getsize(source)
             except OSError:
-                self.send_error(404, "firmware.bin not found (build first)")
+                self.send_error(404, f"{path} not found")
                 return
             # Range "bytes=N-" (a OTA do firmware retoma de onde a conexao caiu)
             start = 0
@@ -119,8 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command == "HEAD":
                 return
-            print(f"[ota] firmware: de {start} ({'206' if start else '200'})")
-            with open(self.bin_path, "rb") as f:
+            print(f"[ota] {path}: de {start} ({'206' if start else '200'})")
+            with open(source, "rb") as f:
                 f.seek(start)
                 pos = start
                 while chunk := f.read(16 * 1024):
@@ -153,6 +160,7 @@ def main():
     ap.add_argument("--version", help="versao a publicar (default: project(VERSION) do CMakeLists.txt)")
     ap.add_argument("--drop-at", type=int, action="append", default=[],
                     help="derruba a conexao do firmware.bin neste byte (1x; repita a opcao) — testa a retomada")
+    ap.add_argument("--delta-dir", default="", help="deltas de tools/ota_delta.py")
     ap.add_argument("--no-range", action="store_true",
                     help="ignora Range e responde 200 inteiro (servidor sem retomada)")
     args = ap.parse_args()
@@ -169,6 +177,7 @@ def main():
     Handler.api_level = read_api_level(repo_root)
     Handler.drop_at = list(args.drop_at)
     Handler.no_range = args.no_range
+    Handler.delta_dir = args.delta_dir
     print(f"[ota] api level: {Handler.api_level}")
 
     ip = lan_ip()

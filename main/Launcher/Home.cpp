@@ -56,7 +56,6 @@ void LauncherScreen::refreshHome() {
         m_loaded = true;
         UI::metrics.configure(Metrics::Scale(preference("ui_scale", Metrics::Normal)),
                               Metrics::Labels(preference("ui_labels", Metrics::Auto)));
-        launcher::enableGestures(CelerSettings::get("home_gestures") != "0");
         m_atHome = m_startHome = CelerSettings::get("home_grid") != "1";
         m_home.loadPins(CelerSettings::get);
     }
@@ -291,7 +290,11 @@ void LauncherScreen::homeDirection(int dx, int dy) {
 
 bool LauncherScreen::homeTouch(const TouchEvent& ev) {
     if (ev.type != TouchEvent::Release) return false;
-    if (m_atHome && ev.startY >= UI::metrics.header && ev.swipe() == TouchEvent::SwipeDown) {
+    // Como num tablet Android: arrastar para baixo na barra de status (ou no
+    // restante do Inicio) abre a bandeja; para cima abre a gaveta de apps. A
+    // borda inferior em si segue o mesmo gesto do restante da tela (segurar
+    // depois de subir = Recentes, no hook de gestos).
+    if (m_atHome && ev.swipe() == TouchEvent::SwipeDown) {
         WatchPanels::request(WatchPanels::Panel::Notifications, false);
         return true;
     }
@@ -359,7 +362,7 @@ public:
         char info[64];
         snprintf(info, sizeof(info), "%d × %d", m.columns, m.rows);
         if (m.wide) {
-            const Rect card{margin(), g.top(), g.left() - 2*margin(), 4*g.rowH() - 5};
+            const Rect card{margin(), g.top(), g.left() - 2*margin(), g.rows*g.rowH() - 5};
             const int cx = card.x + card.w/2, cy = card.y + card.h*2/5;
             c.fillRoundRect(card, m.dp(24), THEME_CARD);
             c.text("Gaveta de apps", cx, card.y + card.h/10, font, THEME_TEXT_DIM, MC_DATUM);
@@ -380,10 +383,10 @@ public:
             c.text(info, UI::cx(), g.top()/2, type::body(), THEME_ACCENT, MC_DATUM);
         }
         static const char* const titles[] = {"Tamanho da interface", "Texto dos apps na grade",
-                                             "Ao iniciar e sair de um app", "Centro da borda inferior"};
+                                             "Ao iniciar e sair de um app"};
         static const char* const choices[][3] = {{"Compacto", "Padrão", "Grande"},
-            {"Auto", "Menor", "Maior"}, {"Favoritos", "Grade"}, {"Notificações", "Início e recentes"}};
-        for (int i = 0; i < 4; ++i) {
+            {"Auto", "Menor", "Maior"}, {"Favoritos", "Grade"}};
+        for (int i = 0; i < g.rows; ++i) {
             const int top = g.top() + i*g.rowH();
             c.text(titles[i], g.left() + 4, (top + g.choice(i,0).y)/2, font, THEME_TEXT, ML_DATUM);
             for (int j = 0; j < (i < 2 ? 3 : 2); ++j) {
@@ -405,8 +408,8 @@ public:
             Navigator::pop();
             return true;
         }
-        static const char* const keys[] = {"ui_scale","ui_labels","home_grid","home_gestures"};
-        for (int i = 0; i < 4; ++i) {
+        static const char* const keys[] = {"ui_scale","ui_labels","home_grid"};
+        for (int i = 0; i < g.rows; ++i) {
             for (int j = 0; j < (i < 2 ? 3 : 2); ++j) {
                 if (!tap(g.choice(i,j)) || current(i) == j) continue;
                 const char value[] = {char('0'+j), 0};
@@ -418,7 +421,6 @@ public:
                 if (i == 0) m.configure(Metrics::Scale(j), m.labels);
                 if (i == 1) m.configure(m.scale, Metrics::Labels(j));
                 if (i == 2) m_startHome = j == 0;
-                if (i == 3) launcher::enableGestures(j == 1);
                 return true;
             }
         }
@@ -430,7 +432,7 @@ private:
     int current(int i) const {
         if (i == 0) return UI::metrics.scale;
         if (i == 1) return UI::metrics.labels;
-        return i == 2 ? !m_startHome : launcher::gesturesEnabled();
+        return !m_startHome;
     }
 };
 }  // namespace

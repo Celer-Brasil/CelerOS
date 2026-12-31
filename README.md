@@ -28,96 +28,23 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 ## What's new
 
+**Firmware 1.23.0 · JS API 71**
+
+* **Memory diagnostics and service control** — `System.memoryInfo()` and `System.setServiceRunning()` (API 71) expose internal and PSRAM usage (free, largest block, fragmentation) and list the background services with their state. Settings gains a Memory page on PSRAM boards; under pressure the system pauses nonessential services and resumes them when memory returns.
+* **OTA updates by delta** — the Hub publishes `<base>-<target>.bin` patches next to the full image; the device rebuilds the new firmware from the running partition plus the signed delta and still verifies the manifest signature and the SHA-256 of the whole image.
+* **Native games without the JS engine** — with the bench profile (`sdkconfig.app`), an app whose `main` is `main.clrn` (APP1) starts through the CLRN loader with no Duktape heap; the C3D Godot games ship this way.
+* **One rule per edge** — the bottom edge belongs to navigation (swipe up shows Back, Home and Recents), the top edge is the notification shade across its width (a second pull opens quick settings), in any app; in a full-screen app with the auto bar the first pull only reveals the bar.
+* **Storage survives a full NVS** — app key-values that do not fit in the small NVS partition overflow into protected files under `/local` (`AppStore`), transparently to `Storage.*`.
+* **Factory apps come from the board manifest** — `boards/boards.json` lists each board's `factory_apps`, replacing the `data-exclude.txt` files; the CYD keeps the tinfl decompressor in ROM.
+* Update the App Store (3.5.1), Settings (2.10.0) and the games after the firmware; the Store now installs native APP1 games (`main.clrn`).
+
 **Firmware 1.22.0 · JS API 68**
 
 * The CYD can read saved Wi-Fi credentials and open HTTPS connections again. The App Store loads the catalog in smaller chunks to fit in RAM.
 * Configure OpenRouter once in **Ajustes > Segurança > Chaveiro**. Chat IA, Qwen, Quiz IA and Croqui CAD can use the same token.
-* On the Guition S31, use the split keyboard in landscape or dictate a floor plan in [Croqui CAD](https://github.com/Celer-Brasil/CelerOS-OpenApps/blob/main/apps/Croqui/README.md). Review the proposed changes before applying them. Drawing by touch works offline. Voice requests send audio to OpenRouter and may incur charges.
-* After the firmware update, open the App Store to update your apps. The S31 factory image also includes Teste STT and Teste TTS.
+* After the firmware update, open the App Store to update your apps.
 
-**Firmware 1.21.0 · JS API 64**
-
-* The CYD can keep JavaScript bytecode in flash when RAM runs low. Update App Store and Celer Agent in the store to reduce memory use while their services are idle.
-* [Guition S31](boards/guition-s31/README.md#battery-and-power) shows an estimated battery level. A question mark means the voltage reading is unavailable.
-* [Anemoia S31 and SNES S31](tools/native/README.md#emuladores-da-guition-s31) add side controls and Bluetooth gamepad support. Both need the experimental CLRN profile and your own ROMs. Standard OTA updates replace custom profiles.
-* [`celerctl top`](tools/README_USBTOOL.md#reading-the-performance-monitor) reports internal memory changes and separates drawing time from display transfers.
-
-**Firmware 1.20.0 · JS API 64**
-
-* [CelerLink over Wi-Fi](Documentation/JS_API_Guide.md#58-celerlink-over-wi-fi) uses an existing BLE bond. The `auto:` option tries Wi-Fi first, then BLE. The peer must run the CelerLink TLS server.
-* Music and sound effects stop when you close an app. On the Guition A2DP profile you can adjust volume from the top bar.
-* [Guition S31 games](tools/native/README.md) require the experimental CLRN profile. The standard image keeps PSRAM protection enabled.
-
-**Firmware 1.19.0 · JS API 63**
-
-* The Guition JC1060F570C gets a factory package and a dedicated OTA channel. Its six-column launcher tracks page drags on the 1024 × 600 display.
-* The standard build uses NimBLE for Celer Link, CelerNet and HID. The optional A2DP profile provides `System.btAudio`. The experimental S31 native loader is disabled by default.
-* After updating the firmware, open the App Store to update apps and modules. OTA preserves installed apps and data.
-
-Firmware 1.18.0 — the native-glass round (JS API levels 59–62):
-
-* **Native core draws straight to the glass** — `System.nativeScreen(h, fnIdx, ...)` (API 60) calls a blob entry with a framebuffer view (`&NativeScreen`): the RGB panel's own framebuffer on the SmartDisplay with lines shipped by GDMA, or the app frame with a dirty box elsewhere; `System.nativeGrab()` reads the target back into the blob scratch. The Anemoia NES emulator went from 16 to 52–60 fps with sound at 480x450 on the bench. `System.setAlpha(0..255)` (API 59) blends the immediate primitives with the target — full-screen game with translucent touch controls on top.
-* **The gamepad became an OS input** — `Input.pad(state)`/`Input.padState()` (API 61) is a broadcast channel (current state + `seq`, no queue to drain): the resident **Controle BT** driver injects the pad and the launcher moves the grid focus, opens apps (A), goes back (B) and exits to home (guide), while the right stick drives the pointer and R2 clicks. Apps with the `"input"` permission diff the same channel per frame — no fight between consumers.
-* **Bluetooth keyboards and mice** — `BT.state().kind` (API 62) classifies the connected device from the HID Report Map (`kbd`/`mouse`/`combo`/`pad`) and `BT.paired()` carries name + kind per bond; a physical keyboard types into every text field (US layout, Shift/Caps Lock, Enter/Esc, Backspace repeat) and the `celeros.hid` dep decodes keyboard/mouse reports on top of `celeros.gamepad`'s parser. Bluetooth headphones do not work: the S3 radio has no Bluetooth Classic (A2DP) and no ISO/LE Audio.
-* **Crash forensics for native code** — the `crash.txt` line (layout 2/3) now carries the architectural panic reason (`InstructionFetchError`, `LoadStoreError`, ...) and the exec base of the loaded blob, so a prohibited fetch in the PSRAM data window points straight at itself. The loader also moved the image to internal RAM with the scratch in PSRAM.
-* **Leaner idle** — the largest-free-block probe in `System.delay`/`UI.end` runs every 500 ms on PSRAM boards (a 100 ms walk over 5 MB of heap costed measurable frame time on the bench).
-
-Firmware 1.15.0, before that — the loadable-native round (JS API levels 57–58):
-
-* **Loadable native code (SPIKE)** — a self-contained C/C++ blob (`core.bin`, CLRN format, 512 KB ceiling) compiled outside the firmware is loaded by `System.nativeLoad()` (PSRAM scratch, up to 2560 KB; instruction window via `esp_mmu_map`, relocatable v2/v3 blobs), invoked by `System.nativeCall()`, fed by `nativeWrite/nativeLoadFile/nativeSaveFile/nativeDraw/nativeAudio` (API 58) and freed by `System.nativeFree()`; `System.appDir()` exposes the installed package path. S3 boards with PSRAM only — feature-detect with `getInfo().hasNative`.
-* **Anemoia, the NES emulator** — a whole NES core (CPU/PPU/APU, mappers) ships as a `core.bin` blob and the ROM loads from the app's own folder; the native-acceleration round also turned the bench-native demo into a hub app.
-* **Bluetooth LE gamepad** — raw `BT.*` transport (scan, connect, SMP Just Works with bonds persisted in NVS, queued input reports, rumble output) with the report parsing in the `celeros.gamepad` dep, not the firmware. (API 57)
-* **Internal RAM wave** — the async `Net` task stack (24 KB), web POST bodies, screencap row buffers and mic WAV/base64 encodes moved PSRAM-first, and the BLE controller pools were trimmed on the SmartDisplay: the bench went from a historical minimum of 88 B free internal RAM to ~26 KB stable.
-
-Firmware 1.14.0, before that — the OS first-class round (JS API level 56):
-
-* **App contract enforced on device** — `app.json` `api` is checked before the heap is created (an incompatible app gets a native "update required" screen instead of a `TypeError` crash) and the declared `main` entry is honored. New `App.info()` exposes id/name/version/dataDir/api/runtimeApi and the granted permissions; new `Net.fetch()` waits for the network, retries GETs with backoff and always returns a typed result (`NO_NETWORK`/`TIMEOUT`/`TRANSPORT`/`HTTP`/`TRUNCATED`) instead of a silent `null`.
-* **Boot resilience** — interrupted app installs are journaled and rolled back to the last version that ran; a system-app update on an unstable boot is reverted; 3 failed boots in a row enter safe mode (home app and autostart withheld, with an on-screen notice).
-* **Native update policy** — the automatic firmware check moved out of the Nucleo app into an OS service (pure gates host-tested; checks cached for 5 minutes so the old app does not double-hit the hub).
-* **Bench-hardened edges** — honest scan/connect errors in the WiFi portal, the dog's OLED I²C bus closed to apps, watch touch/IMU pins denied to apps, encoder input fix and the game.ui 1.4 modal tap layer; the factory module image shrank ~12–30% per module (the same bytes the hub serves).
-
-Firmware 1.13.0, before that — the CelerKit round (JS API level 52):
-
-* **CelerKit UI 2.0** — factory and hub apps rewritten on the `celeros.app` kit (`style`, `icons`, `widgets`, `rows`, `list`, `form`, `caps`): App Store 3.0 (1,648 → 437 lines), Settings 2.0, Installer 2.0 (transactional install — `.new` staging, per-file MD5, batch rename with rollback), Terminal, Snake and 14 more hub apps; on the watch six apps now fit the round glass, and the devkit-s3 USB apps ride the kit too.
-* **WiFi became a JS app** — the native setup screen left the firmware: `System.openWifiSetup()` now launches `celeros.wifi` 2.0.0, which drives the native captive portal through the new `System.wifiPortalStart/Poll/Stop/Ssid` calls, and `Net.wifiConnect` arms auto-reconnect on success. The `AI` object became a build option (Kconfig `CELEROS_JS_AI`, off on the CYD) — feature-detect with `typeof AI`. (API 52)
-* **Native UI extras on S3** — `UI.custom(id, x, y, w, h, sig, draw)`, the `UI.clip`/`UI.unclip` stack and `UI.extras` (Kconfig `CELEROS_UI_EXTRAS`, S3 only): the firmware clears and clips an app-declared area and only repaints it on a full frame or when the signature changes. On the CYD the kit falls back to the base path with the same API.
-* **Games are native Studio projects** — Detona! 1.2.4, Arrasa! 2.1.3, Lenda de Celer 2.2.4 and Supernova 3.1.2 live as scenes/tilemaps/entities in `open_apps/studio_games/` (the single source; the old flat `hub_apps/` copies were removed), with menus on `celeros.game.ui` 1.4 (E.ui.menuBox/menuCard) and sprite slots exposing `E.spr.id` (spr 1.7.3).
-* **Celer Studio program mode** — `runtime:"app"` projects build Kui-screen apps with zero engine deps (CYD-sized), the built-in AI copilot (`studio ai`) edits the project, scripts export typed props, and the factory data image ships minified so the 4 MB boards fit the whole kit.
-
-Firmware 1.12.0, before that — the forensics round (JS API level 51):
-
-* **Crash forensics** — a firmware crash keeps a RAM snapshot in RTC memory and writes `crash.txt`, and on glass boards draws a crash screen with QR; the Celer Agent reports firmware crashes to the cloud. WiFi passwords are now encrypted at rest (AES-CCM), the watch gained USB MSC "pen drive" mode, and app sessions log telemetry to `apps.log`.
-* **Glass state for apps** — `System.isScreenOn()` and `System.screenState()` ("on|dim|aod|off", API 51): the game engine pauses update/draw while the screen is dark and repaints on wake (`E.onSleep`/`E.onWake`).
-
-Firmware 1.11.6, before that — the fleet round (JS API level 50):
-
-* **Signed OTA** — the `update.json` manifest now carries an ECDSA P-256 signature over `version`, `api_version`, `firmware_sha256` and `variant`; the device verifies it against the public key embedded in the firmware and still checks the stream SHA-256 before switching the boot partition. HTTPS manifests without a valid signature are refused, and the private key never enters the repository. On the bench a 1.11.5 board accepted a signed 1.11.6 manifest; 1.11.6 refused a newer manifest with a bad signature without downloading the firmware and stayed on the running version.
-* **Fleet agent** — the new `celeros.agent` system app runs a background service (svchost, API 50): heartbeat with firmware/API/apps/capabilities, and commands for signed OTA, app updates, self-update, reboot, sync and diagnostics. App packages come from the hub with MD5 checked before `System.installZip`, the command queue survives reboots, and a manifest the firmware rejects is reported as a failed command instead of "no update". The heartbeat declares `caps.ota_signed`, so a control plane knows whether the device verifies ECDSA manifest signatures.
-* **Network and OTA in the background** — services can now use `Net.request`/`Net.download` with the `net` permission and `System.otaStart`/`restart`/`installZip` with `system`, without pumping the foreground app (`present()` is skipped inside the svchost). The agent inherits only the permissions the app declared and the owner granted.
-* **Eight boards** — the headless ESP32-S3 devkit (`devkit-s3`, USB Host + the JS `USB`/`Input` objects) joins the family, alongside the ESP32-CAM camera node, the classic devkit, CYD/CYD-VSPI, SmartDisplay, robot dog and Waveshare watch. Every board has its own signed OTA channel.
-* 1.11.0–1.11.5, in between, added the stream SHA-256 check, `System.epoch()`, the single app.zip installer, app eviction before OTA, the hard `firmware_sha256` gate for HTTPS and the resumable download hardened on the bench.
-
-Firmware 1.8.2, before that — the games round (JS API level 36):
-
-* **Supernova 2.4, Detona! 0.8 and Arrasa! 1.1** — three full games now riding **CelerGame, the game engine delivered as a shared dependency family** (`celeros.game` core + `.fx`/`.spr`/`.tilemap`/`.ui` modules): a 480×480 sprite shooter on a **native canvas** (API 28), a grid bomberman whose **1×1 duel plays over the Bluetooth mesh** — lobby, invite and best of 3 rounds in the **same arena built from a shared seed**, with only discrete one-frame events crossing the radio — and a slingshot-vs-goblin-fortresses physics game. The monolithic `celeros.engine` stays on the hub as a 1.2.5 compatibility shim that assembles the family.
-* **Shared dependencies on the hub** (API 30) — the game engine family, physics, mesh, SFX and grid libraries install once and every app reuses them (`deps.json`): app packages got smaller and the app size ceiling rose from 128 KB to **1 MB**.
-* **Native verlet physics** (`System.verlet*`, API 31) and **native rigid bodies** (`System.rigid*`, API 33) — integration, relaxation and collisions in C++ for worlds with thousands of points; bodies that rotate, stack and topple. The physics dependency is at 2.1: the old `P.world`/`P.tiles`/`P.flow` helpers are gone (2.0) — grids moved to `celeros.grid`, tumbling crates to `System.rigid*`. Physics Drop 4 and the Bench Fisica app already ride it.
-* **Games that sound and move right** — `System.sfx` mixes sound effects into the music (API 32 — a single audio slot used to freeze the game), only the rectangles that changed go to the glass (up to 8 dirty boxes per frame), and the SmartDisplay panel interrupt left the JavaScript core: the image no longer shakes and PSRAM boards gain up to ~2× more frames per second.
-* 1.8.1, in between, made **over-the-air updates survive the trip**: a dropped connection resumes by HTTP Range from the last written byte with growing back-off, and `celerctl push` verifies the board actually booted the slot it wrote.
-
-Firmware 1.8, before that (JS API level 27) — the pack:
-
-* **The pack ("matilha")** — CelerOS devices discover each other and form a **multi-hop Bluetooth mesh** (CelerNet, API 26–27): every node relays by itself (boards in the middle need no app), presence carries each device's **role** (speaker, mic, display, legs, LEDs), and messages travel direct or broadcast up to 434 bytes across up to 8 hops. The **Pack** service on top hands the **playing chiptune over to the neighbour with a speaker** — from the exact same beat — and delivers app envelopes with de-duplication.
-* **Six apps that live on the mesh** (App Store): **Sonar** (radar of the neighbourhood by rings of hops, real RTT ping and loss, census), **Batata Quente** (hot potato by unicast with the fuse ticking), **Mural** (a house message board that reaches devices that were **off**, syncing with the Trickle algorithm), **Sentinela** (watchdog by IMU/mic with a two-way alarm), **Coral** (4-voice choir with **synchronised entry** compensating each hop's delay) and **Pong Duplo** (mirrored pong over the Celer Link, pairing by code).
-* **Bench-hardened radio (3 boards, 2026-10-07)** — fragmented unicast now **actually arrives**: the redundant copies share one identity and patch each other's lost fragments; relays step out of the burst's way and cancel themselves when a neighbour already repeated; the radio arbitrates between the mesh, the Celer Link and the app's scans; and Wi-Fi roaming only scans when the signal is actually weak (a connected scan deafened the Bluetooth for ~9 s every 39 s).
-* **RAM to live with the pack** — measured stacks, `.bss` off to PSRAM on the S3 boards and the CelerLink retry leak fixed: the watch now runs mesh + phone link + Wi-Fi without starving internal RAM (min was 1.6 KB during the bench).
-* **meshsim in CI** — the mesh apps now run **for real, on N simulated nodes**, in the host test suite: a lockstep virtual clock per node, an air that models TTL/hops, 14-byte fragments with per-link loss, the 96-packet all-or-nothing TX queue, Pack envelopes and even Celer Link pairing — scenarios script taps on every node and assert what each screen drew and what flew on the air.
-
-Firmware 1.7, earlier in October: the **talking dog** — `AI.speak()` TTS played live (API 24), the LLM writing its own choreography (`dog_script`), the hop gait with the belly spin, AI-rendered barks in QOA, **celerctl over Wi-Fi** (Debug Bridge + `provision`), `celerctl top` profiling and persistent `/local/log` logs, plus a robustness round through the runtime.
-
-Firmware 1.6: the **UI toolkit** (`UI.*`, API 22), **multi-file JS apps** with `require()` (API 23) and multi-file App Store installs, **voice 2.0** (the LLM choreographs the dog via `dog_sequence`) and **Celer Link sealed** with AES-GCM frames (API 21).
-
-Earlier in the 1.5 cycle: on-device AI (`AI.chat` with function calling, API 18–20), voice and the **wake word "Hi Celer"** running on-device (API 19–20), the JavaScript debugger over USB, watch deep sleep with a ULP-RISC-V sentinel, **Phone Link** over [Gadgetbridge](https://gadgetbridge.org) (`Phone.*`, API 15), **watchface plugins** (API 16), runtime APIs 12–17 (timers, per-app `Storage`, async HTTP, `playTone`/`playWav`, permissions), the sixth board (barebone devkit), the **CelerOS Flasher** and the **App SDK**.
+Earlier releases — 1.21: bytecode in flash on the CYD, battery on the S31; 1.20: CelerLink over Wi-Fi; 1.19: the S31 gets its own channel; 1.18: native rendering, gamepad and Bluetooth keyboards; 1.15: loadable native code (CLRN); 1.13: CelerKit UI 2.0 and Wi-Fi setup as a JS app; 1.12: crash forensics; 1.11: signed OTA and the fleet agent; 1.8: the game engine family and the BLE mesh; 1.5–1.7: on-device AI, voice and the UI toolkit. Full history in the [releases](https://github.com/Celer-Brasil/CelerOS/releases).
 
 ## Home screen and app drawer
 
@@ -140,15 +67,13 @@ The firmware feature is optional (`CONFIG_CELEROS_LAUNCHER_HOME`). Other boards 
 
 ### Navigation gestures
 
-Swipe up from the **center of the bottom edge** and release to go home. To open **Recentes**, swipe up and hold for half a second before lifting your finger. Slide back to the edge before releasing to cancel. Inside an app, these gestures exit the app like the top bar X. Save your work before leaving. Each app can restore only the state it saved.
-
-The bottom corners still open notifications. In **Tela inicial**, under **Centro da borda inferior**, choose **Notificações** to restore that shortcut across the entire bottom edge or **Início e recentes** for center navigation. The setting survives a restart.
+The bottom edge belongs to navigation on every screen, as on an Android tablet. Inside an app with the automatic bar, swipe up from the bottom edge — anywhere along its width — to raise the Back, Home and Recents buttons; they hide three seconds after the last touch. With the fixed bar the buttons are always there. On the home screen, swiping up opens the app drawer. To open **Recentes**, swipe up and hold for half a second before lifting your finger. Save your work before leaving an app. Each app can restore only the state it saved.
 
 ### Notifications and quick settings
 
-On the S31 and SmartDisplay, pull down from the center of the top edge to see notifications and shortcuts for Wi-Fi, Do Not Disturb, the flashlight and settings. Tap a notification to read more or swipe the card sideways to dismiss it.
+The top edge is the notification shade, across its whole width. Pull down from the status bar or the top edge, in any app, to see notifications and shortcuts for Wi-Fi, Do Not Disturb, the flashlight and settings. Tap a notification to read more or swipe the card sideways to dismiss it.
 
-Tap **Expandir** or pull the header down to adjust brightness and volume. Pull down from the top left to go straight to these controls. This shortcut keeps notifications unread until the list opens. Swipe up to collapse the controls. Tap **X** to close the panel.
+Pull down again (or tap **Expandir** or pull the header down) to adjust brightness and volume. Swipe up to collapse the controls and again to close; at the end of a long list, swiping up closes the shade. Tap **X** to close. In a full-screen app the first pull only reveals the app's top bar, as in Android's immersive mode; the next one opens the shade.
 
 ## Screenshots
 
@@ -202,9 +127,10 @@ noticeably simpler:
 * **On-device AI & voice** — `AI.chat()` talks to DeepSeek or OpenRouter from any app (async, TLS, function calling; keys stay outside the JS sandbox) and `AI.speak()` (API 24) turns text into **voice on the speaker**, streamed live from the TTS with nothing going through RAM. `Mic.*` records 16 kHz WAV behind a `mic` permission (leading/trailing silence trimmed on `stop`), and the bundled **Chat IA** and **Qwen** apps are a chat client and a push-to-talk voice assistant. On the robot dog, the wake word **"Hi Celer"** runs on-device (own microWakeWord detector, TFLite Micro) and voice commands ("hi celer, senta") drive the legs — which the LLM can also choreograph directly, down to writing its own script (`WakeWord.*`, API 20; `dog_script`, Dog Face 1.10).
 * **JavaScript debugger** — `celerctl debug MyApp` attaches a Duktape debugger over USB: breakpoints (incl. conditional), step into/over/out, eval, watches, call stack, restart with source sync, and an automatic pause on uncaught errors (ESP32-S3 targets).
 * **Immediate-mode UI** — adaptive layout (`main/Display/Layout.h`): the same apps scale from 240x320 up to 480x480, with PNG icons decoded to an RGB565+A4 cache.
-* **Pre-installed apps in JS** — Settings, App Store, Installer, Help, Web Server, Terminal, Snake, Chat IA, Qwen and the demos (HTTP Demo, Touch Test) live in the LittleFS partition; the firmware carries only the core (that shaved ~330 KB off the CYD image). Each board picks its home app out of that image (Watchface on the watch, Barebone on the headless devkit — the rest is filtered by `boards/<b>/data-exclude.txt`) or ships its own overlay (Dog Face on the dog, the six watch apps).
+* **Factory apps** — Boards with a display ship with App Store, Settings, Wi-Fi and Nucleo in LittleFS. The [board manifest](boards/boards.json) adds the SD installer, system panels, drivers and home app according to the hardware. Games, demos, tests, assistants and the fleet agent are optional. Firmware OTA preserves installed apps.
 * **App Store & Installer** — browse and install apps from the [CelerOS Hub](https://os.celer.tec.br) over Wi-Fi, or sideload from the SD card.
 * **Games & shared libraries** — a real game stack in the JS runtime: **CelerGame as a family of shared deps** (`celeros.game` + `.fx`/`.spr`/`.tilemap`/`.ui`; the old monolithic engine remains as a compat shim), native canvas with a sprite pool (`System.setNativeCanvas`, API 28), verlet physics in C++ (`System.verlet*`, API 31), native rigid bodies that rotate, stack and topple (`System.rigid*` + rotated sprites, API 33), sound effects mixed into the music (`System.sfx`, API 32) and shared dependencies on the hub (`deps.json`, API 30 — game family/physics/mesh/SFX/grid install once per device; app ceiling 1 MB). Supernova, Detona! (whose 1×1 duel plays over the mesh) and Arrasa! (slingshot vs. goblin fortresses) are built on it.
+* **Native games (APP1) & memory control** — with the S31 bench profile an app whose `main` is `main.clrn` runs compiled GDScript through the CLRN loader with no Duktape heap; the six C3D Godot games ship this way. `System.memoryInfo()` and `System.setServiceRunning()` (API 71) report fragmentation and control background services.
 * **Over-the-air updates** — firmware updates from the device (Settings → System Updates), from the browser (`/update` upload page), or via `celerctl ota push`. Manifests are ECDSA P-256 signed and the device checks the signature plus the stream SHA-256 before switching slots; see [tools/README_OTA.md](tools/README_OTA.md).
 * **Fleet control in the background** — the `celeros.agent` app runs as a service: heartbeat with firmware/API/apps/capabilities and commands for signed OTA, app updates, self-update, reboot, sync and diagnostics. The queue survives reboots and `caps.ota_signed` tells the control plane whether the firmware verifies manifest signatures.
 * **Captive portal Wi-Fi setup** — no credentials stored? The device opens a `CelerOS-Setup-XXXX` access point; you configure Wi-Fi from your phone. Wi-Fi auto-reconnects on router drops.
@@ -237,7 +163,7 @@ noticeably simpler:
 | **CYD-VSPI** (untested variant) | ESP32 | 2.8" ILI9341 240x320 SPI | Resistive XPT2046 | Legacy pinout (TFT on VSPI 18/23/19, shared touch bus, backlight GPIO22) kept for boards wired that way — **never tested on hardware**; build with `-DCELEROS_BOARD=cyd-vspi` |
 | **Robot dog** (SpotPear ESP32-S3 AI Robot Dog, ZZPET `zzpet-s3`) | ESP32-S3R8 | 1.3" OLED SH1106 128x64 (face) | Capacitive pad (GPIO10) | 16 MB flash / 8 MB PSRAM (embedded), 4 leg servos, I²S mic + speaker, 2x WS2812, battery ADC; boots into the **Dog Face** app (expressive eyes, ramped gaits with a dead-man keepalive); driven from another CelerOS board over Celer Link BLE ([wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Robot-Dog)) |
 | **Waveshare AMOLED 2.06 watch** (ESP32-S3-Touch-AMOLED-2.06) | ESP32-S3R8 | 2.06" round AMOLED 410x502 QSPI (CO5300) | Capacitive FT3168 | 32 MB flash / 8 MB PSRAM (embedded), AXP2101 PMU, PCF85063 RTC + QMI8658 IMU (pedometer) + ES8311 audio codec on I²C, microSD; boots into the **Watchface** app; screen ladder with always-on display and automatic deep sleep under a ULP-RISC-V sentinel (PWR wakes in ~100 ms); `celerctl` over native USB ([wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Waveshare-Watch)) |
-| **Barebone devkit** (any plain ESP32 board, e.g. DOIT DevKit v1) | ESP32 | none — on-board LED (GPIO2) | BOOT button (GPIO0) | 4 MB flash, headless: apps run without a screen via `System.button()` + `System.led`; Wi-Fi from the serial shell; OTA channel `updates/devkit`; boots into the **Barebone** app ([wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Barebone-Devkit)) |
+| **Barebone devkit** (any plain ESP32 board, e.g. DOIT DevKit v1) | ESP32 | none — on-board LED (GPIO2) | BOOT button (GPIO0) | 4 MB flash, headless: apps run without a screen via `System.button()` + `System.led`; Wi-Fi from the serial shell; OTA channel `updates/devkit`; optional **Barebone** app ([wiki](https://github.com/Celer-Brasil/CelerOS/wiki/Barebone-Devkit)) |
 | **Headless ESP32-S3 devkit** (ESP32-S3 N16R8) | ESP32-S3 | none — headless | none | 16 MB flash / 8 MB PSRAM, `CELEROS_UI=n`; USB Host with the JS `USB`/`Input` objects (API 48), OTA channel `updates/devkit-s3`; fleet/agent reference board; build with `-DCELEROS_BOARD=devkit-s3` |
 | **ESP32-CAM** (AI-Thinker, ESP32-S module) | ESP32 | none — the "glass" is the OV2640 sensor | none (flash LED on GPIO4 as torch) | 4 MB flash / 4 MB PSRAM; camera node of the CelerNet sensor network: `Camera.*` (API 35 — photos + on-device QR), apps and modules on the microSD, NimBLE mesh (`CAPS_CAMERA`), 1.81 MB OTA slots; sturdy 5 V supply (brownout is failure #1), GPIO0 to GND to flash; OTA channel `updates/esp32-cam` |
 
@@ -288,7 +214,7 @@ idf.py -B build-devkit -DSDKCONFIG=build-devkit/sdkconfig \
   -DCELEROS_BOARD=devkit set-target esp32
 idf.py -B build-devkit build flash -p /dev/ttyUSB0 monitor
 
-# LittleFS image from data/ (system apps + icons + demos)
+# LittleFS image from data/ (essential apps per board)
 tools/flash_data.sh smartdisplay /dev/ttyUSB0    # or: cyd|spotpear-dog|waveshare-watch|devkit <port>
 
 # Local OTA test server

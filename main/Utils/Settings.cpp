@@ -2,7 +2,10 @@
 
 #include "CelerSettings.h"
 
+#include <atomic>
 #include <cstdio>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include "Compat/Millis.h"
 
@@ -10,20 +13,50 @@ namespace Settings {
 
 namespace {
 
-// Fila do debounce: chave curta (as do manifesto tem <= 14) e valor decimal.
+// Guarda o numero ate o vencimento. A chave vazia indica vaga livre.
+// O espaco que era das strings decimais paga o mutex estatico. O tick
+// sem pendencia nao toma o mutex nem consulta o relogio.
 struct Pending {
     char key[16];
-    char val[16];
+    int value;
     uint32_t dueMs;
-    bool used;
+};
+Pending s_pending[8];
+std::atomic<bool> s_dirty{false};
+
+struct PendingLock {
+    static SemaphoreHandle_t mutex() {
+        static StaticSemaphore_t storage;
+        static SemaphoreHandle_t handle = xSemaphoreCreateMutexStatic(&storage);
+        return handle;
+    }
+    PendingLock() { xSemaphoreTake(mutex(), portMAX_DELAY); }
+    ~PendingLock() { xSemaphoreGive(mutex()); }
 };
 
-constexpr size_t kPendingSlots = 8;
-Pending s_pending[kPendingSlots];
+bool writeInt(const char* key, int value) {
+    char buf[16];
+    const int n = snprintf(buf, sizeof(buf), "%d", value);
+    return n > 0 && (size_t)n < sizeof(buf) && CelerSettings::set(key, buf);
+}
 
-void writePending(Pending& p) {
-    CelerSettings::set(p.key, p.val);
-    p.used = false;
+void drain(bool force) {
+    PendingLock lock;
+    const uint32_t now = millis();
+    bool dirty = false;
+    for (auto& p : s_pending) {
+        if (!p.key[0]) continue;
+        if (force || (int32_t)(now - p.dueMs) >= 0) {
+            if (writeInt(p.key, p.value)) {
+                p.key[0] = 0;
+                continue;
+            }
+            // NVS indisponivel: preserva o ajuste sem insistir a cada giro.
+            p.dueMs = now + 5000;
+        }
+        dirty = true;
+    }
+    s_dirty.store(dirty, std::memory_order_release);
 }
 
 int defaultIntOf(const KeyDef& d) {
@@ -82,10 +115,12 @@ bool setInt(const char* key, int value) {
         if (d->type != Type::Int) return false;
         value = clampInt(*d, value);
     }
-    char buf[16];
-    const int n = snprintf(buf, sizeof(buf), "%d", value);
-    if (n <= 0 || (size_t)n >= sizeof(buf)) return false;
-    return CelerSettings::set(key, buf);
+    PendingLock lock;
+    if (!writeInt(key, value)) return false;
+    // Um ajuste imediato mais novo nao pode ser desfeito pelo debounce.
+    for (auto& p : s_pending)
+        if (p.key[0] && std::strcmp(p.key, key) == 0) p.key[0] = 0;
+    return true;
 }
 
 bool setStr(const char* key, const char* value) {
@@ -100,49 +135,35 @@ bool setIntDebounced(const char* key, int value, uint32_t delayMs) {
         if (d->type != Type::Int) return false;
         value = clampInt(*d, value);
     }
-    char val[16];
-    const int n = snprintf(val, sizeof(val), "%d", value);
-    if (n <= 0 || (size_t)n >= sizeof(val)) return false;
-
-    // Mesma chave pendente: so atualiza valor e prazo (ultimo vence).
-    Pending* free_slot = nullptr;
+    const size_t len = strnlen(key, sizeof(Pending::key));
+    if (!len || len == sizeof(Pending::key)) return false;  // nunca trunca uma chave NVS
+    PendingLock lock;
+    Pending* slot = nullptr;
     for (auto& p : s_pending) {
-        if (p.used && std::strcmp(p.key, key) == 0) {
-            std::strncpy(p.val, val, sizeof(p.val) - 1);
-            p.val[sizeof(p.val) - 1] = '\0';
-            p.dueMs = millis() + delayMs;
-            return true;
+        if (p.key[0] && std::strcmp(p.key, key) == 0) {
+            slot = &p;
+            break;
         }
-        if (!p.used && free_slot == nullptr) free_slot = &p;
+        if (!p.key[0] && !slot) slot = &p;
     }
-    if (free_slot == nullptr) {
-        // Fila cheia: nao perde o ajuste, grava agora.
-        return setInt(key, value);
-    }
-    std::strncpy(free_slot->key, key, sizeof(free_slot->key) - 1);
-    free_slot->key[sizeof(free_slot->key) - 1] = '\0';
-    std::strncpy(free_slot->val, val, sizeof(free_slot->val) - 1);
-    free_slot->val[sizeof(free_slot->val) - 1] = '\0';
-    free_slot->dueMs = millis() + delayMs;
-    free_slot->used = true;
+    if (!slot) return writeInt(key, value);
+    if (!slot->key[0]) std::memcpy(slot->key, key, len + 1);
+    slot->value = value;
+    slot->dueMs = millis() + delayMs;
+    s_dirty.store(true, std::memory_order_release);
     return true;
 }
 
 void tick() {
-    static uint32_t s_last = 0;
+    if (!s_dirty.load(std::memory_order_acquire)) return;
+    static std::atomic<uint32_t> last{0};
     const uint32_t now = millis();
-    if (now - s_last < 200) return;  // resolucao do debounce
-    s_last = now;
-    for (auto& p : s_pending) {
-        if (p.used && (int32_t)(now - p.dueMs) >= 0) writePending(p);
-    }
+    if (now - last.load(std::memory_order_relaxed) < 200) return;
+    last.store(now, std::memory_order_relaxed);
+    drain(false);
 }
 
-void flush() {
-    for (auto& p : s_pending) {
-        if (p.used) writePending(p);
-    }
-}
+void flush() { drain(true); }
 
 void migrate() {
     // Import one-shot dos .txt da era pre-NVS (idempotente). Antes isso so

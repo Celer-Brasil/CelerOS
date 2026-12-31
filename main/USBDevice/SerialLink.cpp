@@ -78,6 +78,10 @@ bool chanInit() {
     // anel durante a escrita e o autorreparo da janela funciona.
     esp_err_t err = uart_driver_install(K_UART, kRxRing, 0, 0, nullptr,
                                         ESP_INTR_FLAG_IRAM);
+    // O padrao do IDF so interrompe com 120 dos 128 B do FIFO: a 460800
+    // sobravam 174 us para a ISR entrar e o Wi-Fi atrasa mais que isso
+    // (OTA na CYD, 2026-12-30: ~10% dos frames perdidos).
+    if (err == ESP_OK) uart_set_rx_full_threshold(K_UART, 48);
     return err == ESP_OK || err == ESP_ERR_INVALID_STATE;
 }
 int chanRead(uint8_t* buf, size_t len, TickType_t ticks) {

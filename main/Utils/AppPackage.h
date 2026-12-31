@@ -21,12 +21,17 @@ namespace celer::apppkg {
 // publish; aqui so impede zip bomb e disco cheio por meta-gordura).
 // Base: o pacote classico (128 codigo + 256 assets + 10 icone + folga). Os
 // tetos EFETIVOS sao escolhidos em runtime (installZip): com PSRAM a placa
-// abre a era nativa (blob CLRN de ate 512KB) — o mesmo binario atende as
+// abre a era nativa (512 KiB, ou 12 MiB na S31) — o mesmo binario atende as
 // duas familias de placa; o host test (CELER_HOST_TEST) usa a base.
 constexpr uint32_t kMaxFileUncomp = 272 * 1024;        // maior asset (256K) + folga
 constexpr uint32_t kMaxTotalUncomp = 448 * 1024;       // pacote classico + folga
 constexpr uint32_t kMaxFileUncompPsram = 560 * 1024;   // blob CLRN (512K) + folga
 constexpr uint32_t kMaxTotalUncompPsram = 1024 * 1024; // pacote nativo + folga
+
+// O Hub valida os modulos CLRN. A extracao limita a expansao do ZIP em
+// streaming, reservando espaco adicional para scripts, metadados e assets.
+constexpr uint32_t kMaxNativeS31 = 12 * 1024 * 1024;
+constexpr uint32_t kMaxTotalUncompS31 = kMaxNativeS31 + 1536 * 1024;
 
 struct Result {
     bool ok = false;

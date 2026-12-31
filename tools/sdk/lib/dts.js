@@ -12,6 +12,8 @@ const GUIDE_PT = path.resolve(__dirname, '../../../Documentation/JS_API_Guide.pt
 // Overrides de tipo onde a assinatura generica mentiria. O resto dos
 // retornos com valor vira `any` (honesto e nao trava o autocomplete).
 const RETURNS = {
+    'System.setServiceRunning': 'boolean',
+    'System.memoryInfo': '{ internalFree: number; internalLargest: number; psramFree: number; psramLargest: number; fragmentation: number; attempts: number; recovered: number; pauses: number; arenaBytes: number; services: { pkg: string; name: string; running: boolean; paused: boolean; protected: boolean; restartable: boolean; idleMs: number }[] }',
     'System.keyringList': '{ name: string; url: string }[]',
     'System.keyringEdit': 'boolean | null',
     'System.keyringRemove': 'boolean',
@@ -143,6 +145,8 @@ const RETURNS = {
 
 // Tipos de argumento por funcao (objetos de opcoes do toolkit UI)
 const PARAM_TYPES = {
+    'System.setServiceRunning.pkg': 'string',
+    'System.setServiceRunning.enable': 'boolean',
     'System.btAudio.op': '"state" | "scan" | "paired" | "connect" | "disconnect" | "forget"',
     'System.btAudio.addr': 'string',
     // keepAwake: o binding aceita numero (keepAwakeFor, ms) OU booleano

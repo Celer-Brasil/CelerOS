@@ -182,8 +182,11 @@ inline uint32_t arrayFlags(const std::string& js, const char* key,
     return fallback;
 }
 
-// Entry do app: arquivo flat .js dentro da pasta, sem caminho e sem "..".
+// Entrada local .js ou main.clrn no perfil experimental da S31.
 inline bool validEntryName(const std::string& s) {
+#if CONFIG_CELEROS_NATIVE_APPS
+    if (s == "main.clrn") return true;
+#endif
     if (s.size() < 4 || s.size() > 64) return false;  // .js no minimo
     if (s.compare(s.size() - 3, 3, ".js") != 0) return false;
     if (s[0] == '.' || s.find("..") != std::string::npos) return false;

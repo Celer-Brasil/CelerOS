@@ -1,0 +1,5 @@
+# Sobrepor aos defaults da SmartDisplay ou Guition S31 (ESP-IDF 6.2).
+# O IDF seleciona ULP RISC-V no S3 e LP Core no S31.
+CONFIG_ULP_COPROC_ENABLED=y
+CONFIG_ULP_COPROC_RESERVE_MEM=6144
+CONFIG_CELEROS_LP_MIX=y

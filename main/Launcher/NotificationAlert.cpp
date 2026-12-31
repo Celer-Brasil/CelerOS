@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string>
 #include <vector>
+#include <cstring>
 
 namespace {
 
@@ -77,7 +78,7 @@ public:
         const lgfx::IFont* fc = kui::type::body();
         const lgfx::IFont* ft = kui::type::title();
 
-        const std::string title = m_title.empty() ? m_msg : m_title;
+        const std::string& title = m_title.empty() ? m_msg : m_title;
         const std::vector<std::string> titleLines =
             c.wrapText(title, ft, w, kTitleLines);
         std::vector<std::string> bodyLines;
@@ -98,8 +99,7 @@ public:
                         1, THEME_ACCENT);
 
         int y = card.y + UI::sy(12);
-        std::string src = m_src.empty() ? "Aviso" : m_src;
-        c.text(c.ellipsize(src, fc, w - UI::sx(70)), x, y, fc, THEME_ACCENT, ML_DATUM);
+        c.text(c.ellipsize(m_src, fc, w - UI::sx(70)), x, y, fc, THEME_ACCENT, ML_DATUM);
         c.text(when(), card.x + card.w - UI::sx(14), y, fc, THEME_TEXT_DIM, MR_DATUM);
         y += UI::sy(26);
 
@@ -160,22 +160,20 @@ private:
         return b;
     }
 
-    void load() {
+    [[gnu::noinline]] void load() {
         m_title.clear();
         m_msg.clear();
-        m_src.clear();
+        m_src = "Aviso";
         m_epoch = 0;
         m_unread = 0;
-        for (const Notifications::Note& n : Notifications::list()) {
-            if (n.read) continue;
-            if (m_unread == 0) {
-                m_title = n.title;
-                m_msg = n.msg;
-                m_src = n.src.rfind("phone:", 0) == 0 && n.src.size() > 6 ? n.src.substr(6)
-                                                                         : std::string(n.src);
-                m_epoch = n.epoch;
-            }
-            m_unread++;
+        Notifications::Snapshot latest;
+        if (latest.load(Notifications::Snapshot::Mode::LatestUnread) && latest.size()) {
+            const auto& n = latest[0];
+            m_title = n.title;
+            m_msg = n.msg;
+            if (*n.src) m_src = strncmp(n.src, "phone:", 6) == 0 && n.src[6] ? n.src + 6 : n.src;
+            m_epoch = n.epoch;
+            m_unread = latest.unreadCount();
         }
     }
 
@@ -223,12 +221,9 @@ void service(bool inApp) {
             portENTER_CRITICAL(&s_reqMux);
             s_req = false;
             portEXIT_CRITICAL(&s_reqMux);
-            for (const Notifications::Note& n : Notifications::list()) {
-                if (!n.read) {
-                    kui::Navigator::toast(n.title, THEME_ACCENT, 3000);
-                    break;
-                }
-            }
+            Notifications::Snapshot latest;
+            if (latest.load(Notifications::Snapshot::Mode::LatestUnread) && latest.size())
+                kui::Navigator::toast(latest[0].title, THEME_ACCENT, 3000);
             return;
         }
         LauncherUI::requestAppExit();

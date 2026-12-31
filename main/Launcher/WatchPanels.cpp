@@ -23,11 +23,8 @@
 #include <atomic>
 namespace launcher {
 static std::atomic<Destination> pending{Destination::None};
-static std::atomic_bool gestures{true};
 void navigate(Destination to) { pending.store(to); }
 Destination takeDestination() { return pending.exchange(Destination::None); }
-bool gesturesEnabled() { return gestures.load(); }
-void enableGestures(bool enabled) { gestures.store(enabled); }
 }  // namespace launcher
 #endif
 #include <stdio.h>
@@ -47,7 +44,6 @@ bool tapped(const kui::TouchEvent& ev, kui::Rect r) {
 #endif
 
 // Borda de inicio do gesto (px fisicos derivados do design 240x320)
-int edgeTop() { return UI::sy(18); }
 int edgeLeft() { return UI::sx(14); }
 
 bool s_returnHome = false;          // painel aberto a partir do app casa
@@ -61,6 +57,13 @@ void closePanel() {
     if (s_returnHome && kui::Navigator::depth() <= 1) LauncherUI::launchHome();
     s_returnHome = false;
 }
+
+#if !CONFIG_CELEROS_LAUNCHER_HOME
+// Ajustes rapidos abertos POR CIMA da central: voltar so recolhe para ela.
+// Os dois sao definidos depois das classes (a central vem depois dos Ajustes).
+bool collapseToNotifications();
+void pushPanel(WatchPanels::Panel panel, bool home);
+#endif
 
 // Moldura comum: margem lateral que respeita os cantos do vidro
 #if !CONFIG_CELEROS_LAUNCHER_HOME
@@ -342,7 +345,7 @@ public:
         m_vol.draw(c);
         // tiles 2 colunas x N linhas
         for (int i = 0; i < tileCount(); i++) drawTile(c, i);
-        c.text("arraste para cima para fechar", UI::cx(), UI::H - UI::sy(8) - UI::inset / 3,
+        c.text("arraste para cima para ver notificações", UI::cx(), UI::H - UI::sy(8) - UI::inset / 3,
                kui::type::caption(), THEME_STROKE, MC_DATUM);
     }
 
@@ -350,8 +353,13 @@ public:
         if (m_bright.onTouch(ev, m_bright.rect)) return true;
         if (m_vol.onTouch(ev, m_vol.rect)) return true;
         if (ev.type != kui::TouchEvent::Release) return true;
-        if (ev.swipe() == kui::TouchEvent::SwipeUp ||
-            (ev.swipe() == kui::TouchEvent::SwipeRight && ev.startX < edgeLeft())) {
+        // Como no Android: arrastar para cima recolhe para a central que ficou
+        // por baixo; da borda esquerda fecha tudo.
+        if (ev.swipe() == kui::TouchEvent::SwipeUp) {
+            if (!collapseToNotifications()) closePanel();
+            return true;
+        }
+        if (ev.swipe() == kui::TouchEvent::SwipeRight && ev.startX < edgeLeft()) {
             closePanel();
             return true;
         }
@@ -601,7 +609,8 @@ public:
 
     bool onTouch(const kui::TouchEvent& ev) override {
         const auto g = layout();
-        if (ev.type == kui::TouchEvent::Press) m_atTop = m_scroll == 0;
+        // Posicao no PRESS (veja panels::vertical): o arrasto ja mudou o scroll.
+        if (ev.type == kui::TouchEvent::Press) m_atTop = m_scroll == 0, m_atBottom = m_scroll >= maxScroll();
         if (s_quick.meterTouch(ev, m_region)) return true;
         const bool list = !s_quick.expanded && listRect().contains(ev.startX, ev.startY);
         if (ev.type == kui::TouchEvent::Drag) {
@@ -621,7 +630,7 @@ public:
         }
         if (sw == kui::TouchEvent::SwipeUp || sw == kui::TouchEvent::SwipeDown) {
             const auto act = panels::vertical(s_quick.expanded, sw == kui::TouchEvent::SwipeDown,
-                                              list, m_atTop, totalH() > listRect().h);
+                                              list, m_atTop, totalH() > listRect().h, m_atBottom);
             if (act == panels::Action::Close) closePanel();
             else if (act != panels::Action::None) show(act == panels::Action::Expand);
             return true;
@@ -641,7 +650,7 @@ public:
     }
 
 private:
-    bool m_loaded = false, m_atTop = true, m_full = true;
+    bool m_loaded = false, m_full = true;
     uint32_t m_check = 0;
     kui::Rect m_region{};
     int headerH() const { return layout().listTop(); }
@@ -649,21 +658,31 @@ private:
     kui::Rect listRect() const { return {0, headerH(), UI::W, listBottom() - headerH()}; }
 
     void loadRows() {
-        m_loaded = true;
+        m_loaded = false;
 #else
     void onEnter() override {
 #endif
         m_rows.clear();
-        m_rows.reserve(20);
-        for (const Notifications::Note& n : Notifications::list()) {
-            Row r;
-            r.n = n;
+        Notifications::Snapshot notes;
+        if (!notes.load(Notifications::Snapshot::Mode::OpenCenter)) return;
+#if CONFIG_CELEROS_LAUNCHER_HOME
+        m_loaded = true;
+#endif
+        m_rows.reserve(notes.size());
+        for (int i = 0; i < notes.size(); ++i) {
+            const auto& n = notes[i];
+            Row& r = m_rows.emplace_back();
+            r.epoch = n.epoch;
+            r.id = n.id;
+            r.read = n.read;
+            r.title = n.title;
             formatWhen(n.epoch, r.whenBuf, sizeof(r.whenBuf));
-            if (n.src.rfind("phone:", 0) == 0) r.line = n.src.substr(6) + ": " + n.msg;
-            else r.line = n.msg;
-            m_rows.push_back(std::move(r));
+            if (strncmp(n.src, "phone:", 6) == 0) {
+                r.line = n.src + 6;
+                r.line += ": ";
+            }
+            r.line += n.msg;
         }
-        Notifications::markAllRead();
         m_scroll = 0;
         m_expanded = -1;
     }
@@ -712,6 +731,8 @@ private:
 
     bool onTouch(const kui::TouchEvent& ev) override {
         const kui::Rect xr = closeRect();
+        // Posicao no PRESS (veja panels::vertical): o arrasto ja mudou o scroll.
+        if (ev.type == kui::TouchEvent::Press) m_atTop = m_scroll == 0, m_atBottom = m_scroll >= maxScroll();
         if (ev.type == kui::TouchEvent::Drag) {
             // arrasto que nasce no X nao rola a lista (e chrome)
             if (!xr.contains(ev.startX, ev.startY) && abs(ev.dy()) > abs(ev.dx())) {
@@ -726,10 +747,20 @@ private:
             return true;
         }
         const kui::TouchEvent::Swipe sw = ev.swipe();
-        // fechar: arrastar para baixo a partir do topo da lista / borda esquerda
-        if ((sw == kui::TouchEvent::SwipeDown && (m_scroll == 0 || ev.startY < headerH())) ||
-            (sw == kui::TouchEvent::SwipeRight && ev.startX < edgeLeft())) {
+        // fechar: borda esquerda (voltar)
+        if (sw == kui::TouchEvent::SwipeRight && ev.startX < edgeLeft()) {
             closePanel();
+            return true;
+        }
+        if (sw == kui::TouchEvent::SwipeDown || sw == kui::TouchEvent::SwipeUp) {
+            // Bandeira do Android: puxar para baixo no topo expande os Ajustes
+            // rapidos; arrastar para cima fora da lista, com ela cabendo na
+            // tela ou ja no fim, fecha.
+            const bool inList = ev.startY >= headerH();
+            const auto act = panels::vertical(false, sw == kui::TouchEvent::SwipeDown, inList, m_atTop,
+                                              totalH() > listBottom() - headerH(), m_atBottom);
+            if (act == panels::Action::Expand) pushPanel(WatchPanels::Panel::Quick, s_returnHome);
+            else if (act == panels::Action::Close) closePanel();
             return true;
         }
         if (!m_rows.empty() && ev.isTap() && clearRect().contains(ev.x, ev.y)) {
@@ -747,21 +778,9 @@ private:
         int idx = rowAt(ev.startY);
         if (idx < 0) return true;
         if (sw == kui::TouchEvent::SwipeLeft || sw == kui::TouchEvent::SwipeRight) {
-            // m_rows e o retrato da ENTRADA: uma notificacao nova (task do
-            // BLE) desloca list() e o removeAt(idx) apagava OUTRA nota (o
-            // indice de list() deixava de casar com a linha). Casa a linha
-            // pela identidade antes de remover.
-            const Notifications::Note& want = m_rows[idx].n;
-            const std::vector<Notifications::Note> all = Notifications::list();
-            for (int i = 0; i < (int)all.size(); i++) {
-                const bool same = want.id != 0
-                                      ? all[i].id == want.id
-                                      : (all[i].epoch == want.epoch && all[i].title == want.title);
-                if (same) {
-                    Notifications::removeAt(i);
-                    break;
-                }
-            }
+            // O BLE pode ter deslocado os indices desde a abertura da central.
+            const Row& row = m_rows[idx];
+            Notifications::removeMatching(row.id, row.epoch, row.title);
             m_rows.erase(m_rows.begin() + idx);
             m_expanded = -1;
             clampScroll();
@@ -783,7 +802,10 @@ private:
     // Linha pronta na entrada: o redraw em faixas (CYD, ~dezena de passadas
     // por quadro) nao remonta "origem: msg" nem reformata a hora a cada faixa.
     struct Row {
-        Notifications::Note n;
+        int64_t epoch;
+        uint32_t id;
+        bool read;
+        std::string title;
         char whenBuf[8];
         std::string line;
         std::string titleShown;
@@ -794,6 +816,9 @@ private:
     std::vector<Row> m_rows;
     int m_scroll = 0;
     int m_expanded = -1;
+    // Posicao da lista no PRESS: panels::vertical decide expandir/fechar por
+    // ela, nao pelo scroll que o proprio arrasto ja mudou.
+    bool m_atTop = true, m_atBottom = false;
 
 #if !CONFIG_CELEROS_LAUNCHER_HOME
     int headerH() const { return UI::sy(40) + UI::inset / 3; }
@@ -841,10 +866,12 @@ private:
         return -1;
     }
 
+    int maxScroll() const {
+        const int maxS = totalH() - (listBottom() - headerH());
+        return maxS < 0 ? 0 : maxS;
+    }
     void clampScroll() {
-        int maxS = totalH() - (listBottom() - headerH());
-        if (maxS < 0) maxS = 0;
-        if (m_scroll > maxS) m_scroll = maxS;
+        if (m_scroll > maxScroll()) m_scroll = maxScroll();
         if (m_scroll < 0) m_scroll = 0;
     }
 
@@ -876,7 +903,7 @@ private:
 #if CONFIG_CELEROS_LAUNCHER_HOME
         const int pad = layout().sy(12);
         c.fillRoundRect(r, pad, i == m_expanded ? THEME_RAISED : THEME_CARD);
-        if (!row.n.read) c.fillCircle(r.x + pad/2, r.y + UI::sy(14), UI::sy(2), THEME_ACCENT);
+        if (!row.read) c.fillCircle(r.x + pad/2, r.y + UI::sy(14), UI::sy(2), THEME_ACCENT);
 #else
         c.fillRoundRect(r, UI::sx(10), THEME_CARD);
         const int pad = UI::sx(10);
@@ -896,7 +923,7 @@ private:
         const int step = UI::sy(16);
 #endif
         if (!row.titleReady) {
-            row.titleShown = c.ellipsize(row.n.title, fb, r.w - 3 * pad - ww);
+            row.titleShown = c.ellipsize(row.title, fb, r.w - 3 * pad - ww);
             row.titleReady = true;
         }
         c.text(row.titleShown, r.x + pad, ty, fb, THEME_TEXT, ML_DATUM);
@@ -932,17 +959,32 @@ void pushPanel(WatchPanels::Panel panel, bool home) {
     kui::Navigator::bringToFront(target);
 }
 
+#if !CONFIG_CELEROS_LAUNCHER_HOME
+bool collapseToNotifications() {
+    // So recolhe quando a central esta logo abaixo; sem ela o chamador fecha.
+    if (kui::Navigator::depth() < 2) return false;
+    kui::Navigator::pop();
+    if (kui::Navigator::top() != (kui::Screen*)&s_notif) {
+        if (s_returnHome && kui::Navigator::depth() <= 1) LauncherUI::launchHome();
+        s_returnHome = false;
+    }
+    return true;
+}
+#endif
+
 bool edgeGestureHook(const kui::TouchEvent& ev) {
 #if CONFIG_CELEROS_LAUNCHER_HOME
+    // Borda de baixo e navegacao, nunca painel. Soltar rapido deixa o arrasto
+    // com a tela (no Inicio: gaveta de apps); segurar depois de subir abre
+    // Recentes, como o gesto do Android. Resolver ao soltar.
     static launcher::BottomGesture gesture;
     if (ev.type == kui::TouchEvent::Press) gesture = {};
-    if (WatchPanels::edgeAt(ev.startX, ev.startY) == 4) {
+    if (WatchPanels::edgeAt(ev.startX, ev.startY) == 2) {
         if (ev.type == kui::TouchEvent::Drag) gesture.move(ev.dx(), ev.dy(), UI::sy(60), ev.holdMs);
         if (ev.type != kui::TouchEvent::Release) return false;
-        const auto to = gesture.release(ev.holdMs);
-        if (to == launcher::Destination::None) return false;
+        if (gesture.release(ev.holdMs) != launcher::Destination::Recent) return false;
         s_returnHome = false;
-        launcher::navigate(to);
+        launcher::navigate(launcher::Destination::Recent);
         kui::Navigator::home();
         return true;
     }
@@ -951,14 +993,9 @@ bool edgeGestureHook(const kui::TouchEvent& ev) {
     const kui::TouchEvent::Swipe sw = ev.swipe();
     kui::Screen* top = kui::Navigator::top();
     if (top == &s_quick || top == &s_notif || top == &s_flash) return false;
-    const int edge = WatchPanels::edgeAt(ev.startX, ev.startY);
-    if (edge == 1 && sw == kui::TouchEvent::SwipeDown) {
-        const int third = WatchPanels::topThirdAt(ev.startX);
-        if (third == 2) return false;  // terco direito: so o app (topbar retratil)
-        pushPanel(third == 0 ? WatchPanels::Panel::Quick : WatchPanels::Panel::Notifications, false);
-        return true;
-    }
-    if (edge == 2 && sw == kui::TouchEvent::SwipeUp) {
+    // Borda de cima na largura inteira: a bandeja (o app em tela cheia com a
+    // faixa oculta fica com o gesto la no pollAppChrome).
+    if (WatchPanels::edgeAt(ev.startX, ev.startY) == 1 && sw == kui::TouchEvent::SwipeDown) {
         pushPanel(WatchPanels::Panel::Notifications, false);
         return true;
     }
@@ -977,21 +1014,14 @@ void init() {
 }
 
 int edgeAt(int x, int y) {
-    if (y < edgeTop()) return 1;
-    if (y >= UI::H - edgeTop()) {
-#if CONFIG_CELEROS_LAUNCHER_HOME
-        if (topThirdAt(x) == 1 && launcher::gesturesEnabled()) return 4;
-#endif
-        return 2;
-    }
+    const int edge = edgeZone();
+    if (y < edge) return 1;
+    if (y >= UI::H - edge) return 2;
     if (x < edgeLeft()) return 3;
     return 0;
 }
 
-int topThirdAt(int x) {
-    if (x < UI::sx(80)) return 0;
-    return x < UI::sx(160) ? 1 : 2;
-}
+int edgeZone() { return UI::sy(18); }
 
 void request(Panel p, bool returnHome) {
     portENTER_CRITICAL(&s_reqMux);

@@ -12,19 +12,34 @@
 
 #include <stdint.h>
 #include <string>
-#include <vector>
 
 namespace Notifications {
 
 constexpr int MAX = 20;
 
-struct Note {
-    int64_t epoch = 0;
-    std::string title;
-    std::string msg;
-    std::string src;     // "" = app local; "phone:<app>" = celular
-    uint32_t id = 0;     // id externo (Gadgetbridge); 0 = nenhum
-    bool read = false;
+/// Copia independente do historico. Um bloco para cabecalhos e textos.
+/// Valida ate a proxima load ou a destruicao. Indice zero = mais recente.
+class Snapshot {
+public:
+    enum class Mode { All, OpenCenter, LatestUnread };
+    struct View {
+        int64_t epoch;
+        const char *title, *msg, *src;
+        uint32_t id;
+        bool read;
+    };
+    Snapshot() = default;
+    ~Snapshot();
+    Snapshot(const Snapshot&) = delete;
+    Snapshot& operator=(const Snapshot&) = delete;
+    /// Falha sem marcar nada como lido. OpenCenter marca so as entradas copiadas.
+    bool load(Mode mode = Mode::All);
+    int size() const { return count; }
+    int unreadCount() const { return unread; }
+    const View& operator[](int i) const { return entries[i]; }
+private:
+    View* entries = nullptr;
+    int count = 0, unread = 0;
 };
 
 // Nova notificacao: grava; no watch acorda a tela com o alerta em tela cheia
@@ -39,12 +54,12 @@ void push(const std::string& title, const std::string& msg, const std::string& s
 // BLE (ate 1 escrita/s).
 void tick();
 
-std::vector<Note> list();       // mais recente primeiro
-bool removeAt(int index);       // indice de list()
+/// Busca e dispensa sob o mesmo lock, mesmo se chegou outro aviso.
+bool removeMatching(uint32_t id, int64_t epoch, const std::string& title);
+bool removeAt(int index);
 bool removeById(uint32_t extId);
 void clear();
 int unread();
-void markAllRead();
 
 // Usuario dispensou no relogio (removeAt/clear) uma notificacao que veio
 // de fora com id (celular): o Phone Link avisa o Gadgetbridge para sumir

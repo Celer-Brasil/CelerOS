@@ -7,8 +7,10 @@ namespace launcher {
 
 enum class Destination : uint8_t { None, Home, Recent };
 
-// Reconhecedor compartilhado pelo TouchPump e pelo chrome JS. Contar a
-// pausa depois de subir evita confundir um toque longo com Recentes.
+// Reconhecedor do arrasto que nasce na borda inferior das telas nativas
+// (hook de gestos): soltar rapido fica com a tela, segurar depois de subir
+// abre Recentes. Contar a pausa depois de subir evita confundir um toque
+// longo com Recentes.
 struct BottomGesture {
     uint32_t crossed = 0;
     bool armed = false;
@@ -55,7 +57,5 @@ struct RecentLayout {
 // A UI consome o destino somente quando o launcher voltou a ser o topo.
 void navigate(Destination to);
 Destination takeDestination();
-bool gesturesEnabled();
-void enableGestures(bool enabled);
 
 }  // namespace launcher

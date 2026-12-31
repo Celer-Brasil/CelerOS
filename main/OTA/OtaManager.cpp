@@ -1,7 +1,10 @@
 #include "OtaManager.h"
+#include "OtaDelta.h"
 #include "OtaPublicKey.h"
 #include <string>
 #include <cstdio>
+#include <cstring>
+#include <new>
 #include <atomic>
 #include <Arduino.h>
 #include "esp_http_client.h"
@@ -422,6 +425,128 @@ static void feedWatchdog() {
     if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
 }
 
+namespace {
+
+// Destino da atualizacao: o slot inativo e o SHA-256 do que foi gravado nele.
+// O slot so vira o de boot em finish(), depois do hash e do esp_ota_end; ate
+// la, qualquer desistencia deixa o sistema atual como estava.
+struct OtaSlot {
+    const esp_partition_t* part = nullptr;
+    const std::string& expectedSha;  // vazio: HTTP de bancada sem hash
+    esp_ota_handle_t ota = 0;
+    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
+    size_t written = 0;
+    esp_err_t err = ESP_OK;
+
+    explicit OtaSlot(const std::string& expected) : expectedSha(expected) {}
+    ~OtaSlot() {
+        psa_hash_abort(&sha);
+        if (ota != 0) esp_ota_abort(ota);
+    }
+
+    bool begin() {
+        part = esp_ota_get_next_update_partition(nullptr);
+        err = part == nullptr ? ESP_ERR_NOT_FOUND : esp_ota_begin(part, OTA_SIZE_UNKNOWN, &ota);
+        // IDF 6.1 usa mbedTLS 4/TF-PSA (nao ha mbedtls/sha256.h)
+        if (err == ESP_OK && (psa_crypto_init() != PSA_SUCCESS ||
+                              psa_hash_setup(&sha, PSA_ALG_SHA_256) != PSA_SUCCESS))
+            err = ESP_FAIL;
+        return err == ESP_OK;
+    }
+
+    bool write(const void* data, size_t n) {
+        err = psa_hash_update(&sha, (const uint8_t*)data, n) == PSA_SUCCESS
+                  ? esp_ota_write(ota, data, n)
+                  : ESP_FAIL;
+        written += n;
+        return err == ESP_OK;
+    }
+
+    bool finish() {
+        uint8_t want[32], got[32];
+        size_t len = 0;
+        if (psa_hash_finish(&sha, got, sizeof(got), &len) != PSA_SUCCESS ||
+            (!expectedSha.empty() && (!hexToBytes(expectedSha, want, sizeof(want)) ||
+                                      memcmp(want, got, sizeof(got)) != 0))) {
+            OtaManager::lastError = "OTA failed: firmware_sha256 nao confere";
+            ESP_LOGE("celer.ota", "%s", OtaManager::lastError.c_str());
+            return false;
+        }
+        err = esp_ota_end(ota);  // valida a imagem inteira
+        ota = 0;
+        if (err == ESP_OK) err = esp_ota_set_boot_partition(part);
+        if (err == ESP_OK) return true;
+        setOtaError("finish", err);
+        return false;
+    }
+};
+
+// Memoria do delta: ~11 KB do tinfl + 4 KB de janela + ~1,2 KB de estado, em
+// blocos separados por causa do heap fragmentado da CYD. Com PSRAM, tudo la: na
+// RAM interna o TLS chegou a 7 KB livres na SmartDisplay. A excecao e o estado
+// (~1 KB), origem das gravacoes: da PSRAM o IDF grava em pedacos de 32 B.
+void* deltaAlloc(size_t n, mem::Want want = mem::Want::Psram) {
+    void* p = mem::alloc(n, want, mem::Want::Internal);
+#if CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY
+    if (p == nullptr) p = heap_caps_malloc(n, MALLOC_CAP_IRAM_8BIT);  // mais lenta, mas livre
+#endif
+    return p;
+}
+
+struct DeltaJob {
+    OtaSlot& slot;
+    const esp_partition_t* base;
+    uint8_t baseId[32];
+    void* inflater = deltaAlloc(sizeof(lgfx_tinfl_decompressor));
+    void* window = deltaAlloc(OtaDelta::kWindow);
+    void* state = deltaAlloc(sizeof(OtaDelta), mem::Want::Internal);
+    OtaDelta* delta = nullptr;
+
+    // O hash da imagem em execucao e RECALCULADO pelo IDF aqui: alem de dizer
+    // qual delta pedir, garante que a base lida da flash esta integra.
+    explicit DeltaJob(OtaSlot& s) : slot(s), base(esp_ota_get_running_partition()) {
+        if (inflater == nullptr || window == nullptr || state == nullptr || base == nullptr ||
+            esp_partition_get_sha256(base, baseId) != ESP_OK)
+            return;
+        const OtaDelta::Io io = {this, onBegin, onRead, onWrite};
+        delta = new (state) OtaDelta(io, (lgfx_tinfl_decompressor*)inflater, (uint8_t*)window);
+    }
+    ~DeltaJob() {
+        free(state);
+        free(window);
+        free(inflater);
+    }
+
+    // So aqui o slot inativo e apagado: delta ausente ou de outra versao nao
+    // custa ciclo de flash.
+    static bool onBegin(void* ctx, const OtaDeltaHeader& h) {
+        DeltaJob& j = *(DeltaJob*)ctx;
+        uint8_t want[32];
+        return memcmp(h.baseId, j.baseId, sizeof(h.baseId)) == 0 && h.baseLen <= j.base->size &&
+               hexToBytes(j.slot.expectedSha, want, sizeof(want)) &&
+               memcmp(h.target, want, sizeof(want)) == 0 &&
+               j.slot.begin();
+    }
+    static bool onRead(void* ctx, uint32_t off, void* dst, size_t n) {
+        DeltaJob& j = *(DeltaJob*)ctx;
+        j.slot.err = esp_partition_read(j.base, off, dst, n);
+        return j.slot.err == ESP_OK;
+    }
+    static bool onWrite(void* ctx, const void* src, size_t n) {
+        return ((DeltaJob*)ctx)->slot.write(src, n);
+    }
+
+    // <pasta do firmware>/delta/<base>-<alvo>.bin, 16 hex de cada hash. O
+    // cabecalho traz os hashes inteiros; o nome so localiza o arquivo.
+    std::string url(const std::string& firmwareUrl) const {
+        char name[48];
+        size_t k = snprintf(name, sizeof(name), "delta/");
+        for (int i = 0; i < 8; i++) k += snprintf(name + k, sizeof(name) - k, "%02x", baseId[i]);
+        snprintf(name + k, sizeof(name) - k, "-%.16s.bin", slot.expectedSha.c_str());
+        return firmwareUrl.substr(0, firmwareUrl.rfind('/') + 1) + name;
+    }
+};
+
 // Download RETOMAVEL direto na particao OTA (bloqueante). Era um unico
 // esp_https_ota sem retentativa: ~2,5 MB pelo WiFi — que divide o radio com
 // o BLE (malha, Phone Link) — e qualquer soluco no meio jogava fora o que ja
@@ -436,83 +561,16 @@ static void feedWatchdog() {
 // bundle de CAs; o esp_ota_end confere a imagem inteira (checksum/SHA/chip)
 // antes de marcar o boot — falha em qualquer etapa deixa o slot atual
 // intacto.
-bool OtaManager::performUpdate(const std::string& firmwareUrl, void (*onProgress)(int percent)) {
-    // Mesma guarda do check: instalar com um check em voo briga pelo TLS/RAM
-    bool freeSlot = false;
-    if (!s_busy.compare_exchange_strong(freeSlot, true)) {
-        lastError = "OTA failed: verificacao/instalacao em curso";
-        ESP_LOGE("celer.ota", "%s", lastError.c_str());
-        return false;
-    }
-    const bool ok = runUpdate(firmwareUrl, onProgress);
-    s_busy = false;
-    return ok;
-}
-
-bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(int percent)) {
-    lastError = "";
-
-    // Hash do manifesto so vale para a URL que o check ofertou; um
-    // performUpdate direto (sem check) nao herda hash de outro firmware.
-    const std::string expectedSha =
-        (firmwareUrl == info.firmwareUrl) ? info.firmwareSha256 : std::string();
-    if (expectedSha.empty() && kstr::startsWith(firmwareUrl, "https://")) {
-        lastError = "OTA failed: firmware_sha256 ausente no manifesto";
-        ESP_LOGE("celer.ota", "%s", lastError.c_str());
-        return false;
-    }
-    // A assinatura so vale para a URL que o check verificou; HTTPS direto
-    // (sem check) ja cai no hash ausente acima. Rejeitar aqui fecha o
-    // caminho de um manifesto com hash valido e assinatura ruim.
-    if (firmwareUrl == info.firmwareUrl &&
-        (info.rejected ||
-         (kstr::startsWith(firmwareUrl, "https://") && !info.manifestVerified))) {
-        lastError = "OTA failed: manifesto sem assinatura valida";
-        ESP_LOGE("celer.ota", "%s", lastError.c_str());
-        return false;
-    }
-
-    if (!urlSchemeAllowed(firmwareUrl)) {
-        lastError = HTTP_BLOCKED_MSG;
-        ESP_LOGE("celer.ota", "%s (url: %s)", HTTP_BLOCKED_MSG, firmwareUrl.c_str());
-        return false;
-    }
-    if (!OtaGuard::acquire()) {  // celerctl/upload web gravando o slot agora
-        lastError = "OTA failed: outra gravacao OTA em curso (celerctl/web?)";
-        ESP_LOGE("celer.ota", "%s", lastError.c_str());
-        return false;
-    }
-    const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
-    esp_ota_handle_t ota = 0;
-    esp_err_t err = part == nullptr ? ESP_ERR_NOT_FOUND : esp_ota_begin(part, OTA_SIZE_UNKNOWN, &ota);
-    if (err != ESP_OK) {
-        OtaGuard::release();
-        setOtaError("begin", err);
-        return false;
-    }
-
-    constexpr size_t kBuf = 8192;
+//
+// Baixa a URL para o slot: direto (imagem completa) ou pelo delta. Os bytes
+// contados aqui (Range, progresso) sao os do arquivo BAIXADO.
+bool download(const std::string& firmwareUrl, OtaSlot& slot, OtaDelta* delta,
+              void (*onProgress)(int percent)) {
+    // O delta ja ocupa ~16 KB e e pequeno: buffer menor para a CYD.
+    const size_t kBuf = delta != nullptr ? 2048 : 8192;
     char* buf = (char*)mem::alloc(kBuf, mem::Want::Psram);
     if (buf == nullptr) {
-        esp_ota_abort(ota);
-        OtaGuard::release();
         setOtaError("buffer", ESP_ERR_NO_MEM);
-        return false;
-    }
-
-    // SHA-256 do stream gravado. O contexto atravessa as reconexoes Range:
-    // bytes ja gravados/hasheados nao entram de novo (skip). IDF 6.1 usa
-    // mbedTLS 4/TF-PSA (nao ha mbedtls/sha256.h).
-    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
-    const bool shaOn = !expectedSha.empty();
-    if (shaOn &&
-        (psa_crypto_init() != PSA_SUCCESS ||
-         psa_hash_setup(&sha, PSA_ALG_SHA_256) != PSA_SUCCESS)) {
-        free(buf);
-        esp_ota_abort(ota);
-        OtaGuard::release();
-        lastError = "OTA failed: SHA-256 indisponivel";
-        ESP_LOGE("celer.ota", "%s", lastError.c_str());
         return false;
     }
 
@@ -522,8 +580,11 @@ bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(in
     int64_t total = -1;
     int fails = 0, conns = 0, lastPct = -1;
     bool done = false, fatal = false;  // fatal: flash/imagem — repetir nao ajuda
-    err = ESP_FAIL;
-    while (!done && !fatal && fails < kMaxFails && conns < kMaxConns) {
+    esp_err_t err = ESP_FAIL;
+    // Delta que nem comecou desiste cedo: pode faltar RAM para o TLS com os
+    // buffers dele alocados, e a imagem completa vem com esse espaco livre.
+    while (!done && !fatal && conns < kMaxConns &&
+           fails < (delta != nullptr && written == 0 ? 2 : kMaxFails)) {
         conns++;
         feedWatchdog();  // TWDT: open/fetch_headers bloqueiam por conta do timeout
         if (fails > 0) {
@@ -559,6 +620,9 @@ bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(in
         if (err != ESP_OK || (status != 200 && status != 206 && !rangeDone)) {
             if (err == ESP_OK) err = ESP_ERR_INVALID_RESPONSE;
             esp_http_client_cleanup(cli);
+            // Sem delta para esta base (404) ou hub com problema: a imagem
+            // completa resolve, insistir so atrasaria.
+            if (delta != nullptr && status != 0) break;
             fails++;
             continue;
         }
@@ -605,14 +669,13 @@ bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(in
                 n -= (int)k;
                 if (n == 0) continue;
             }
-            if (shaOn &&
-                psa_hash_update(&sha, (const uint8_t*)data, (size_t)n) != PSA_SUCCESS) {
+            const bool taken = delta != nullptr ? delta->feed((const uint8_t*)data, (size_t)n)
+                                                : slot.write(data, (size_t)n);
+            if (!taken) {
                 fatal = true;
-                err = ESP_FAIL;
+                err = slot.err != ESP_OK ? slot.err : ESP_ERR_INVALID_RESPONSE;
                 break;
             }
-            err = esp_ota_write(ota, data, (size_t)n);
-            if (err != ESP_OK) { fatal = true; break; }
             written += (size_t)n;
             progressed = true;
             if (total > 0 && onProgress != nullptr) {
@@ -629,56 +692,84 @@ bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(in
         if (!done && !fatal) fails = progressed ? 1 : fails + 1;
     }
     free(buf);
-    if (!done) {
-        if (shaOn) psa_hash_abort(&sha);
-        esp_ota_abort(ota);
-        OtaGuard::release();
-        if (conns >= kMaxConns)
-            ESP_LOGE("celer.ota", "download nao fecha apos %d conexoes "
-                     "(servidor entregando migalhas com progresso?)", conns);
-        setOtaError("download", err);
+    if (done && (delta == nullptr || delta->finished())) {
+        ESP_LOGI("celer.ota", "%u bytes baixados, %u gravados", (unsigned)written, (unsigned)slot.written);
+        return true;
+    }
+    if (conns >= kMaxConns)
+        ESP_LOGE("celer.ota", "download nao fecha apos %d conexoes "
+                 "(servidor entregando migalhas com progresso?)", conns);
+    setOtaError("download", err);
+    return false;
+}
+
+}  // namespace
+
+bool OtaManager::performUpdate(const std::string& firmwareUrl, void (*onProgress)(int percent)) {
+    // Mesma guarda do check: instalar com um check em voo briga pelo TLS/RAM
+    bool freeSlot = false;
+    if (!s_busy.compare_exchange_strong(freeSlot, true)) {
+        lastError = "OTA failed: verificacao/instalacao em curso";
+        ESP_LOGE("celer.ota", "%s", lastError.c_str());
+        return false;
+    }
+    const bool ok = runUpdate(firmwareUrl, onProgress);
+    s_busy = false;
+    return ok;
+}
+
+bool OtaManager::runUpdate(const std::string& firmwareUrl, void (*onProgress)(int percent)) {
+    lastError = "";
+
+    // Hash do manifesto so vale para a URL que o check ofertou; um
+    // performUpdate direto (sem check) nao herda hash de outro firmware.
+    const std::string expectedSha =
+        (firmwareUrl == info.firmwareUrl) ? info.firmwareSha256 : std::string();
+    if (expectedSha.empty() && kstr::startsWith(firmwareUrl, "https://")) {
+        lastError = "OTA failed: firmware_sha256 ausente no manifesto";
+        ESP_LOGE("celer.ota", "%s", lastError.c_str());
+        return false;
+    }
+    // A assinatura so vale para a URL que o check verificou; HTTPS direto
+    // (sem check) ja cai no hash ausente acima. Rejeitar aqui fecha o
+    // caminho de um manifesto com hash valido e assinatura ruim.
+    if (firmwareUrl == info.firmwareUrl &&
+        (info.rejected ||
+         (kstr::startsWith(firmwareUrl, "https://") && !info.manifestVerified))) {
+        lastError = "OTA failed: manifesto sem assinatura valida";
+        ESP_LOGE("celer.ota", "%s", lastError.c_str());
         return false;
     }
 
-    if (shaOn) {
-        unsigned char digest[32];
-        size_t digestLen = 0;
-        if (psa_hash_finish(&sha, digest, sizeof(digest), &digestLen) != PSA_SUCCESS ||
-            digestLen != 32) {
-            psa_hash_abort(&sha);
-            esp_ota_abort(ota);
-            OtaGuard::release();
-            lastError = "OTA failed: SHA-256 do firmware";
-            ESP_LOGE("celer.ota", "%s", lastError.c_str());
-            return false;
-        }
-        static const char* kHex = "0123456789abcdef";
-        char got[65];
-        for (int i = 0; i < 32; i++) {
-            got[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
-            got[i * 2 + 1] = kHex[digest[i] & 0x0F];
-        }
-        got[64] = '\0';
-        if (expectedSha != got) {
-            esp_ota_abort(ota);
-            OtaGuard::release();
-            lastError = "OTA failed: firmware_sha256 nao confere";
-            ESP_LOGE("celer.ota", "%s (esperado %s, recebido %s)",
-                     lastError.c_str(), expectedSha.c_str(), got);
-            return false;
-        }
-        ESP_LOGI("celer.ota", "firmware_sha256 confere (%s)", got);
+    if (!urlSchemeAllowed(firmwareUrl)) {
+        lastError = HTTP_BLOCKED_MSG;
+        ESP_LOGE("celer.ota", "%s (url: %s)", HTTP_BLOCKED_MSG, firmwareUrl.c_str());
+        return false;
     }
-
-    err = esp_ota_end(ota);  // valida a imagem inteira
-    if (err == ESP_OK) err = esp_ota_set_boot_partition(part);
+    if (!OtaGuard::acquire()) {  // celerctl/upload web gravando o slot agora
+        lastError = "OTA failed: outra gravacao OTA em curso (celerctl/web?)";
+        ESP_LOGE("celer.ota", "%s", lastError.c_str());
+        return false;
+    }
+    // 1a tentativa: so a diferenca para a imagem em execucao. Exige o hash do
+    // manifesto (assinado no hub), que decide se o resultado pode dar boot.
+    // Qualquer problema cai na imagem completa, o caminho de sempre.
+    bool ok = false;
+    if (!expectedSha.empty()) {
+        OtaSlot slot(expectedSha);
+        DeltaJob job(slot);
+        ok = job.delta != nullptr &&
+             download(job.url(firmwareUrl), slot, job.delta, onProgress) && slot.finish();
+        if (!ok) ESP_LOGW("celer.ota", "sem delta utilizavel: baixando a imagem completa");
+    }
+    if (!ok) {
+        lastError = "";
+        OtaSlot slot(expectedSha);
+        if (!slot.begin()) setOtaError("begin", slot.err);
+        else ok = download(firmwareUrl, slot, nullptr, onProgress) && slot.finish();
+    }
     OtaGuard::release();
-    if (err != ESP_OK) {
-        setOtaError("finish", err);
-        return false;
-    }
-    ESP_LOGI("celer.ota", "OTA ok: %u bytes em %s", (unsigned)written, part->label);
-    return true;
+    return ok;
 }
 
 // ========================= Verificacao automatica ==========================

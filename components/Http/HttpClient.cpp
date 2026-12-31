@@ -145,7 +145,7 @@ HttpResponse HttpClient::get(const std::string& url) {
 }
 
 HttpResponse HttpClient::post(const std::string& url,
-                               const std::string& body,
+                               std::string_view body,
                                const std::string& contentType) {
     setHeader("Content-Type", contentType);
     return request(HttpMethod::POST, url, body);
@@ -157,7 +157,7 @@ HttpResponse HttpClient::postJson(const std::string& url, std::string_view json)
 }
 
 HttpResponse HttpClient::put(const std::string& url,
-                              const std::string& body,
+                              std::string_view body,
                               const std::string& contentType) {
     setHeader("Content-Type", contentType);
     return request(HttpMethod::PUT, url, body);
@@ -172,7 +172,7 @@ HttpResponse HttpClient::head(const std::string& url) {
 }
 
 HttpResponse HttpClient::patch(const std::string& url,
-                                const std::string& body,
+                                std::string_view body,
                                 const std::string& contentType) {
     setHeader("Content-Type", contentType);
     return request(HttpMethod::PATCH, url, body);
@@ -180,7 +180,7 @@ HttpResponse HttpClient::patch(const std::string& url,
 
 HttpResponse HttpClient::request(HttpMethod method, 
                                   const std::string& url,
-                                  const std::string& body) {
+                                  std::string_view body) {
     return performRequest(method, url, body);
 }
 

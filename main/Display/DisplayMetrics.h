@@ -100,8 +100,11 @@ struct HomeLayout {
 template<class Rect>
 struct AppearanceLayout {
     const DisplayMetrics& m;
+    // Uma linha por preferencia de "Tela inicial" (o rodape da borda inferior
+    // nao e mais opcao: a borda de baixo e sempre navegacao).
+    enum { rows = 3 };
     int top() const { return std::max(m.target + 24, m.h / 6); }
-    int rowH() const { return (m.h - top() - 12) / 4; }
+    int rowH() const { return (m.h - top() - 12) / rows; }
     int left() const { return m.wide ? m.w * 2 / 5 : m.margin(); }
     Rect done() const { return {m.w - m.margin() - 116, (top() - m.target)/2, 116, m.target}; }
     Rect choice(int row, int col) const {

@@ -22,6 +22,7 @@
 #include "../../Utils/I18n.h"
 #include "../../Utils/Mem.h"
 #include "../DeviceStats.h"
+#include "../MemoryManager.h"
 #include <vector>
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
@@ -79,6 +80,9 @@ void* CelerKernel::heapRealloc(void* udata, void* ptr, duk_size_t size) {
     return my_realloc(udata, ptr, size);
 }
 void CelerKernel::heapFree(void* udata, void* ptr) { my_free(udata, ptr); }
+
+extern "C" uintptr_t celer_stack_base;  // duktape.c (celeros_patch.py)
+void CelerKernel::guardStack() { celer_stack_base = (uintptr_t)pxTaskGetStackStart(nullptr); }
 
 extern "C" duk_bool_t celer_exec_timeout_check(void* udata) {
     esp_task_wdt_reset();
@@ -340,9 +344,17 @@ char* CelerKernel::loadSource(const char* path, size_t& len, bool& oom, size_t e
     FILE* f = fopen(path, "rb");
     if (!f) return nullptr;
     const bool psram = Board::profile().hasPsram;
-    char* src = celer::readJsSource(f, psram, expected, len, oom, [psram](size_t n, bool raw) {
+    char* src = celer::readJsSource(f, psram, expected, len, oom, [psram, expected](size_t n, bool raw) {
         // O arquivo bruto nao disputa a RAM interna com o sistema. Sem
         // PSRAM, prefira a IRAM acessivel a byte para o fonte enxuto.
+#if CONFIG_SPIRAM
+        // So depois de tentar o fonte bruto e medir o enxuto. O svchost
+        // fornece expected e nunca reentra no seu proprio coletor.
+        if (psram && !raw && !expected)
+            return MemoryManager::retry("fonte", n, 4, [n] {
+                return (char*)mem::alloc(n, mem::Want::Psram);
+            });
+#endif
         if (psram) return (char*)mem::alloc(n, mem::Want::Psram,
                                             raw ? mem::Want::Psram : mem::Want::Any);
         char* buf = (char*)heap_caps_malloc(n, MALLOC_CAP_IRAM_8BIT);
@@ -374,16 +386,42 @@ static void trackBlock(void* udata, bool add) {
     else s_appMemory.released();
 }
 
+// Ultimo recurso antes do OOM: o bloco guardado para o TLS. O Duktape roda o
+// GC e repete o pedido a cada recusa, entao a 1a recusa seguida so pede GC; se
+// a 2a ainda falhar, o bloco vale mais como RAM do app do que como reserva (o
+// https seguinte tenta o proprio bloco e, no pior caso, devolve erro).
+static uint8_t s_refused = 0;
+static bool lastResort(void* p) {
+    if (p) {
+        s_refused = 0;
+        return false;
+    }
+    if (s_refused == 0) {
+        s_refused = 1;
+        return false;
+    }
+    return TlsReserve::yield();
+}
+
+// O transbordo para a DRAM para antes do fim: sem este piso o app deixava 200 B
+// livres e o primeiro new do Wi-Fi, do lwIP ou de um binding abortava a placa.
+// Negado aqui, o app recebe um erro que pode tratar. Com PSRAM o total livre de
+// MALLOC_CAP_8BIT fica longe do piso.
+static constexpr size_t kSystemFloor = 6 * 1024;
+static bool underFloor(size_t grow, uint32_t caps) {
+    return caps == MALLOC_CAP_8BIT && heap_caps_get_free_size(caps) < grow + kSystemFloor;
+}
+
 static void *my_alloc(void *udata, duk_size_t size) {
     if (size == 0) return nullptr;
-    // NOTA: sem piso AQUI de proposito — negar alocacao no meio do run
-    // derruba o Duktape no caminho de erro (intern -> throw error object ->
-    // malloc -> spinlock corrupto, LoadStoreError medido no device). O piso
-    // age so no duk_create_heap (dukHeapBudgetOk no runFile).
+    // Um piso aqui ja foi retirado: negar no meio do run derrubava a placa no
+    // caminho de erro. Esse caminho agora roda protegido (setupApp, errorText,
+    // closeHeap antes da tela) e com guarda de pilha.
     uint32_t first, second;
     duk_caps(udata, size, &first, &second);
     void *p = heap_caps_malloc(size, first);
-    if (!p && second != first) p = heap_caps_malloc(size, second);
+    if (!p && second != first && !underFloor(size, second)) p = heap_caps_malloc(size, second);
+    if (lastResort(p)) p = heap_caps_malloc(size, MALLOC_CAP_IRAM_8BIT);
     if (!p) noteOom(udata, size);
     else trackBlock(udata, true);
     return p;
@@ -398,7 +436,12 @@ static void *my_realloc(void *udata, void *ptr, duk_size_t size) {
     uint32_t first, second;
     duk_caps(udata, size, &first, &second);
     void *p = heap_caps_realloc(ptr, size, first);
-    if (!p && second != first) p = heap_caps_realloc(ptr, size, second);
+    if (!p && second != first) {
+        const size_t had = ptr ? heap_caps_get_allocated_size(ptr) : 0;
+        // encolher passa sempre; crescer pode copiar, entao conta o bloco inteiro
+        if (size <= had || !underFloor(size, second)) p = heap_caps_realloc(ptr, size, second);
+    }
+    if (lastResort(p)) p = heap_caps_realloc(ptr, size, MALLOC_CAP_IRAM_8BIT);
     if (!p) noteOom(udata, size);
     else if (!ptr) trackBlock(udata, true);
     // realloc de bloco existente: contagem viva nao muda
@@ -451,9 +494,8 @@ static const char* K_LAST_CRASH = "/local/lastcrash.txt";
 
 void CelerKernel::recordCrash(const char* kind, const char* detail) {
     // header em buffer de stack; detail escrito DIRETO do ponteiro do
-    // chamador (truncado): zero malloc aqui — no OOM o heap Duktape ainda
-    // esta vivo (duk_destroy_heap vem depois do checkJSError) e um pedido
-    // de bloco grande falha justo quando o erro e o mais valioso
+    // chamador (truncado): nenhum bloco grande aqui, o erro de falta de RAM
+    // e o mais valioso
     char when[32] = "sem relogio valido (NTP fora)";
     time_t now = time(nullptr);
     if (now > 1600000000) {  // epoch setado (NTP/manual): hora real
@@ -560,41 +602,56 @@ static void logAppSession(const char* appPkg, uint32_t startMs, size_t heapStart
     LogPersist::app((appPkg != nullptr && appPkg[0] != '\0') ? appPkg : "run", msg);
 }
 
+// [err] -> [texto]; *clean = saida pedida pelo app. Roda sob duk_safe_call:
+// ler as propriedades e montar a stack alocam (nomes, getter de "stack"), e no
+// OOM a recusa fora de chamada protegida ia ao my_fatal, que reinicia a placa.
+static duk_ret_t errorText(duk_context* ctx, void* clean) {
+    if (duk_is_error(ctx, -1)) {
+        // Marcado por throwAppExit do JSBindings
+        duk_get_prop_string(ctx, -1, "celerExit");
+        *(bool*)clean = duk_is_boolean(ctx, -1) && duk_get_boolean(ctx, -1);
+        duk_pop(ctx);
+        if (*(bool*)clean) return 1;
+        duk_get_prop_string(ctx, -1, "stack");
+        // sem stack (o app apagou e.stack): vale a mensagem do erro
+        if (!duk_is_string(ctx, -1)) duk_pop(ctx);
+    } else if (duk_is_string(ctx, -1) && strcmp(duk_get_string(ctx, -1), "OS_EXIT") == 0) {
+        // String exata lancada por apps legados (o Terminal relanca a que
+        // recebe). Comparar substring fechava o app em silencio.
+        *(bool*)clean = true;
+        return 1;
+    }
+    duk_safe_to_string(ctx, -1);
+    return 1;
+}
+
+// Fim do heap do app (idempotente)
+static void closeHeap() {
+    if (!CelerKernel::ctx) return;
+    JsDebugger::detach(CelerKernel::ctx);
+    JSBindings::heapDetaching();
+    duk_destroy_heap(CelerKernel::ctx);
+    CelerKernel::ctx = nullptr;
+}
+
+// Com erro, destroi o heap do app antes de gravar e desenhar: as duas coisas
+// pedem RAM (arquivo, std::string da tela) e no OOM quem a ocupava era o app —
+// o new sem excecao abortava e a placa reiniciava no lugar da tela de erro.
 void CelerKernel::checkJSError(duk_context *ctx, duk_int_t result) {
     if (result != 0) {
-        // Saida limpa: erro marcado com a propriedade celerExit (throwAppExit
-        // do JSBindings) ou a string "OS_EXIT" exata lancada por apps legado
-        // (ex. Terminal relanca a que recebe). Antes comparava substring:
-        // qualquer erro contendo "OS_EXIT" fechava o app em silencio.
-        if (duk_is_error(ctx, -1)) {
-            duk_get_prop_string(ctx, -1, "celerExit");
-            bool marked = duk_is_boolean(ctx, -1) && duk_get_boolean(ctx, -1);
-            duk_pop(ctx);
-            if (marked) {
-                duk_pop(ctx);
-                s_exitReason = "exitApp";
-                return;
-            }
-        } else if (duk_is_string(ctx, -1) &&
-                   strcmp(duk_safe_to_string(ctx, -1), "OS_EXIT") == 0) {
+        bool clean = false;
+        const bool read = duk_safe_call(ctx, errorText, &clean, 1, 1) == DUK_EXEC_SUCCESS;
+        if (read && clean) {
             duk_pop(ctx);
             s_exitReason = "exitApp";
             return;
         }
-
-        // Texto do erro direto do value stack (vivo ate o duk_pop abaixo):
-        // sem std::string — no OOM o heap do sistema pode nao ter o bloco
-        // para copiar uma stack longa e o new sem excecao abortava o
-        // aparelho justamente no caminho que devia mostrar o erro
-        if (duk_is_error(ctx, -1)) {
-            duk_get_prop_string(ctx, -1, "stack");
-            if (duk_is_string(ctx, -1)) {
-                duk_replace(ctx, -2);  // a stack substitui o objeto de erro
-            } else {
-                duk_pop(ctx);  // sem stack (app apagou e.stack): a mensagem do erro vale
-            }
-        }
-        const char* errorMsg = duk_safe_to_string(ctx, -1);
+        const char* text = read ? duk_get_string(ctx, -1) : nullptr;
+        // Sem RAM ate para montar o erro, o Duktape lanca um "Error" sem texto
+        if (!text || (s_appMemory.failures && strcmp(text, "Error") == 0)) text = "alloc failed";
+        char errorMsg[1024];  // na pilha: sobrevive ao heap (tela e log mostram menos)
+        strlcpy(errorMsg, text, sizeof(errorMsg));
+        closeHeap();
 
         // Intercept OOM signals
         if (strstr(errorMsg, "alloc") != nullptr || strstr(errorMsg, "out of memory") != nullptr) {
@@ -603,7 +660,6 @@ void CelerKernel::checkJSError(duk_context *ctx, duk_int_t result) {
             s_exitReason = "oom";
             recordCrash("OOM (sem memoria)", errorMsg);
             showRuntimeError(i18n::TR("Sem memória", "Out of memory"), kOomHint);
-            duk_pop(ctx);
             // This is a soft-error (not Duktape fatal), so we can just return safely to Launcher
             return;
         }
@@ -616,10 +672,10 @@ void CelerKernel::checkJSError(duk_context *ctx, duk_int_t result) {
         recordCrash("Erro no app", errorMsg);
 
         showRuntimeError(i18n::TR("Erro no app", "App error"), errorMsg);
-    } else {
-        s_exitReason = "ok";
+        return;
     }
-    duk_pop(ctx); // pop result or error
+    s_exitReason = "ok";
+    duk_pop(ctx);
 }
 
 void CelerKernel::executeJS(const char* jsCode) {
@@ -627,6 +683,23 @@ void CelerKernel::executeJS(const char* jsCode) {
     
     duk_int_t rc = duk_peval_string(ctx, jsCode);
     checkJSError(ctx, rc);
+}
+
+// Objetos da API e nome do arquivo (devolvido para o compile). Alocam no heap
+// do app: sob duk_safe_call, faltar RAM aqui e a tela "Sem memoria", nao o
+// my_fatal com reinicio.
+struct AppSetup {
+    const char *file, *title, *pkg, *version;
+    uint32_t perms;
+    int api;
+    bool topbar;
+};
+static duk_ret_t setupApp(duk_context* ctx, void* udata) {
+    const AppSetup* a = (const AppSetup*)udata;
+    JSBindings::init(ctx, CelerKernel::tftInstance, a->title, a->topbar, a->pkg, a->perms, a->api,
+                     a->version);
+    duk_push_string(ctx, a->file);
+    return 1;
 }
 
 void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topbarFixed,
@@ -663,6 +736,23 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     // heap que o app pode usar: DRAM + IRAM de transbordo (duk_caps)
     appLaunchFreeHeap = heap_caps_get_free_size(MALLOC_CAP_8BIT) + heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
 
+#if CONFIG_CELEROS_NATIVE_APPS
+    const char* base = strrchr(filePath, '/');
+    if (base && strcmp(base, "/main.clrn") == 0) {
+        extern std::string s_appDir;
+        s_appDir.assign(filePath, size_t(base - filePath));
+        s_appWindow = {};
+        TlsReserve::release();
+        JSBindings::init(nullptr, tftInstance, appTitle, topbarFixed, appPkg, perms, appApi, appVersion);
+        if (!FileSystem::exists((s_appDir + "/app.json").c_str()) ||
+            !JSBindings::runNativeApp(filePath)) {
+            s_exitReason = "native";
+            celer_log_printf("[APP1] failed: %s\n", filePath);
+        }
+        finishApp(appPkg, appVersion, 0);
+        return;
+    }
+#endif
     const uint32_t t0 = millis();
     // Fonte PRIMEIRO: o bloco contiguo sai do heap ainda pouco fragmentado
     // (antes do heap Duktape espalhar alocacoes pequenas)
@@ -700,7 +790,14 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     else TlsReserve::release();
     const size_t freeBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     s_capsCalls = kCapsRefresh;  // descarta a estimativa do app anterior ou do svchost
+    guardStack();
+#if CONFIG_SPIRAM
+    ctx = MemoryManager::retry("heap-js", kDukBase, 4, [] {
+        return duk_create_heap(my_alloc, my_realloc, my_free, nullptr, my_fatal);
+    });
+#else
     ctx = duk_create_heap(my_alloc, my_realloc, my_free, nullptr, my_fatal);
+#endif
     if (!ctx) {
         free(src);
         TlsReserve::hold();
@@ -738,16 +835,16 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
         jsLoadAppDeps(s_appDir.c_str());
     }
 
-    JSBindings::init(ctx, tftInstance, appTitle, topbarFixed, appPkg, perms, appApi,
-                     appVersion);
+    AppSetup setup{filePath, appTitle, appPkg, appVersion, perms, appApi, topbarFixed};
+    duk_int_t rc = duk_safe_call(ctx, setupApp, &setup, 0, 1);
     celer_log_printf("[duk] heap base+API: %u B (livre %u, iram %u)\n",
                      (unsigned)(freeBefore - heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT));
     
     {
-        duk_push_string(ctx, filePath);
-        duk_int_t rc = duk_pcompile_lstring_filename(ctx, 0, src, srcLen);
+        // consome o nome do arquivo que o setupApp deixou no topo
+        if (rc == DUK_EXEC_SUCCESS) rc = duk_pcompile_lstring_filename(ctx, 0, src, srcLen);
         free(src);  // o bytecode ja esta no heap: o fonte volta antes do app rodar
         // Com o fonte grande nao coube antes; o bloco que ele libera serve
         if (perms & celer::PERM_NET) TlsReserve::hold();
@@ -765,17 +862,18 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
             // no staging para sempre — boot estavel nao reverte (recover).
             extern std::string s_appDir;  // Runtime/JsInternal.h (vazio em .js avulso)
             if (!s_appDir.empty()) celer::apppkg::revertTrial(s_appDir.c_str());
-            JsDebugger::detach(ctx);
-            JSBindings::heapDetaching();
-            duk_destroy_heap(ctx);
-            ctx = nullptr;
+            closeHeap();
             TlsReserve::hold();
             s_crashMagic = 0;  // o app nem rodou: sem atribuicao de crash
             return;
         }
     }
 
-    duk_int_t rc = duk_pcall(ctx, 0);
+    rc = duk_pcall(ctx, 0);
+    finishApp(appPkg, appVersion, rc);
+}
+
+void CelerKernel::finishApp(const char* appPkg, const char* appVersion, duk_int_t rc) {
     TlsReserve::release();  // a tela de erro precisa de RAM
     s_appWindow = {};
     // o recorte do display e do app (faixa/System.setClip): o launcher e as
@@ -786,7 +884,8 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
     BoardIO::servosOff();  // servo sem dono nao segura forca (esquenta/gasta bateria)
     celerAnalogWriteReset();  // canais LEDC 0..2 do analogWrite idem (vazavam entre apps)
     JSBindings::appExitCleanup();  // keepAwake + brilho/volume/tela de app comum
-    checkJSError(ctx, rc);
+    if (ctx) checkJSError(ctx, rc);
+    closeHeap();  // o que vem abaixo (trial, log) usa std::string: RAM de volta antes
 
     // Update de app de sistema em trial: abrir/sair limpo confirma a versao
     // nova; erro (inclusive OOM/timeout) devolve o .old na hora. Sem isto a
@@ -820,12 +919,6 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
         }
     }
 
-    JsDebugger::detach(ctx);
-
-    // Destroy heap after app exits to free RAM
-    JSBindings::heapDetaching();  // antes do destroy: nem um tick de servico
-    duk_destroy_heap(ctx);
-    ctx = nullptr;
     TlsReserve::hold();  // antes de os servicos voltarem
 
     logAppSession(appPkg, s_sessionStart, appLaunchFreeHeap);

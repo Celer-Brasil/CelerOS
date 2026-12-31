@@ -1,4 +1,5 @@
 #include "JSBindings.h"
+#include "../Kernel/MemoryManager.h"
 #include "../USBDevice/LogSink.h"
 #include "../Display/Layout.h"
 #include "../FileSystem/FileSystem.h"
@@ -128,7 +129,12 @@ duk_ret_t JSBindings::js_createSprite(duk_context *ctx) {
     // so com folga contigua no heap interno
     if (Board::profile().hasPsram || ESP.getMaxAllocHeap() > (uint32_t)(pw * ph * 2 + 10000)) {
         spr->setColorDepth(16);
+#if CONFIG_SPIRAM
+        ptr = MemoryManager::retry("sprite", (size_t)pw * ph * 2, 4,
+                                   [&] { return spr->createSprite(pw, ph); });
+#else
         ptr = spr->createSprite(pw, ph);
+#endif
     }
 
     // Fallback to 8-bit color if 16-bit failed or wasn't attempted

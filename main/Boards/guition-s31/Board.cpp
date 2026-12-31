@@ -173,7 +173,34 @@ bool BoardDisplay::Panel::init(bool reset) {
     return Panel_FrameBufferBase::init(reset);
 }
 
+#if CONFIG_CELEROS_NATIVE_JOBS
+namespace {
+// A tarefa RGB le backBuffer ao receber a notificacao. Nao trocar esse
+// ponteiro ate a confirmacao, mesmo que a tarefa ainda nao tenha acordado.
+// Toda aquisicao do buffer pelo compositor passa por esta barreira.
+void* pendingRelease = nullptr;
+void finishSwap() {
+    if (!pendingRelease) return;
+    xSemaphoreTake(presented, portMAX_DELAY);
+    backBuffer = pendingRelease;
+    pendingRelease = nullptr;
+}
+}
+void BoardDisplay::Panel::submit() {
+    auto* next = static_cast<uint8_t*>(backBuffer);
+    pendingRelease = framebuffer();
+    xTaskNotify(scanner, present, eSetBits);
+    // Leituras do painel ja podem observar o ultimo quadro completo.
+    for (int row = 0; row < 600; ++row) lines[row] = next + row * 2048;
+}
+void BoardDisplay::submitBackFb() { panel.submit(); }
+void BoardDisplay::finishBackFb() { finishSwap(); }
+#endif
+
 uint16_t* BoardDisplay::backFb() {
+#if CONFIG_CELEROS_NATIVE_JOBS
+    finishSwap();
+#endif
     return getRotation() == 0 ? static_cast<uint16_t*>(backBuffer) : nullptr;
 }
 
@@ -190,6 +217,9 @@ void BoardDisplay::Panel::swapBuffers() {
 
 void BoardDisplay::Panel::writeImage(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w,
                                      uint_fast16_t h, lgfx::pixelcopy_t* src, bool dma) {
+#if CONFIG_CELEROS_NATIVE_JOBS
+    finishSwap();
+#endif
     // Quadros e faixas largas (arrasto): compor fora da varredura. O recorte
     // do LGFX so garante pixels de origem dentro da faixa, preservar o resto.
     if (!_internal_rotation && x == 0 && w == 1024 && h >= 300 && y + h <= 600 &&

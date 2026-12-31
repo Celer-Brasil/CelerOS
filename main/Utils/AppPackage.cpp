@@ -5,6 +5,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <strings.h>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -45,17 +46,19 @@ bool existsPath(const char* p) {
     return stat(p, &st) == 0;
 }
 
-// Tetos efetivos desta placa (runtime): PSRAM abre a era nativa (pacote com
-// blob CLRN de ate 512KB); sem PSRAM ficam os tetos classicos. Host test usa
-// a base (heap_caps nao existe la).
+// No host, o teste S31 simula PSRAM. Os demais testes usam a base.
 struct Caps { uint32_t file; uint32_t total; };
 Caps effectiveCaps() {
-#if defined(CELER_HOST_TEST)
+#ifndef CELER_HOST_TEST
+    if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) == 0)
+        return {kMaxFileUncomp, kMaxTotalUncomp};
+#endif
+#if CONFIG_IDF_TARGET_ESP32S31
+    return {kMaxFileUncompPsram, kMaxTotalUncompS31};
+#elif defined(CELER_HOST_TEST)
     return {kMaxFileUncomp, kMaxTotalUncomp};
 #else
-    if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0)
-        return {kMaxFileUncompPsram, kMaxTotalUncompPsram};
-    return {kMaxFileUncomp, kMaxTotalUncomp};
+    return {kMaxFileUncompPsram, kMaxTotalUncompPsram};
 #endif
 }
 
@@ -362,7 +365,14 @@ bool installZip(const char* zipPath, const char* destDir, Result* out) {
         appzip::Entry e;
         if (!z.stat(i, &e)) { ok = false; break; }
         if (e.isDir) continue;
-        if (e.uncompSize > caps.file) { ok = false; break; }
+        uint32_t fileLimit = caps.file;
+#if CONFIG_IDF_TARGET_ESP32S31
+        const char* ext = strrchr(e.name, '.');
+        if (caps.total == kMaxTotalUncompS31 &&
+            ((ext && strcasecmp(ext, ".bin") == 0) || strcmp(e.name, "main.clrn") == 0))
+            fileLimit = kMaxNativeS31;
+#endif
+        if (e.uncompSize > fileLimit) { ok = false; break; }
         total += e.uncompSize;
         if (total > caps.total) { ok = false; break; }
         if (strcmp(e.name, "app.json") == 0) hasAppJson = true;

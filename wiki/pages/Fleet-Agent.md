@@ -5,8 +5,8 @@
 `celeros.agent` is the optional system app that turns a CelerOS board into a
 managed node: it runs `service.js` in the background (API 50), reports a
 heartbeat to a control plane and applies signed OTA, app updates, a reboot or
-a diagnostic request. It ships in the factory image of every board and is
-disabled until a `/local/celercloud.json` exists.
+a diagnostic request. Install it separately on managed boards. It stays
+disabled until `/local/celercloud.json` exists.
 
 The agent is public (the [CelerOS repository](https://github.com/Celer-Brasil/CelerOS/blob/main/data/apps/Celer%20Agent));
 the control plane is a separate service. The contract is the `celeros.cloud`
@@ -65,7 +65,8 @@ block an explicit update.
 
 ## Setup
 
-1. Flash a CelerOS image that includes `Celer Agent` (1.11.0+; API 50).
+1. On a board with API 50 or later, run
+   `python3 tools/celerctl.py apps install "data/apps/Celer Agent"`.
 2. Grant the app: `celerctl shell "grant Celer Agent"`.
 3. Write `/local/celercloud.json` from the control plane enrollment:
 

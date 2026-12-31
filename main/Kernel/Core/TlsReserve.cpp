@@ -36,6 +36,14 @@ void TlsReserve::release() {
     heap_caps_free(s_block.exchange(nullptr));
 }
 
+// A intencao de guardar continua: o proximo hold() ou o fim de uma sessao TLS
+// tenta refazer o bloco.
+bool TlsReserve::yield() {
+    void* p = s_block.exchange(nullptr);
+    heap_caps_free(p);
+    return p != nullptr;
+}
+
 namespace {
 // Politica do CONFIG_MBEDTLS_IRAM_8BIT_MEM_ALLOC (esp_mem.c): buffers grandes
 // na IRAM, o resto na DRAM. A reserva entra ANTES da DRAM, que o handshake usa.

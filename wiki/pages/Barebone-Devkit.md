@@ -40,12 +40,11 @@ slots); OTA updates come from the `updates/devkit/` channel.
   longer acts as "home" inside an app: short presses surface through
   `System.button()` (`0` none, `1` short, `2` held ~1.2 s — and holding
   **does** exit the app). On the launcher, a short press relaunches the
-  `homeApp`, so the device never gets stuck in the invisible launcher.
-* **The app IS the device** — set `/local/autostart.txt` (e.g.
-  `celeros.barebone`, via `celerctl push` or the web file manager) or
-  build a `homeApp` into the profile. The stock **Barebone** app
-  (`data/apps/Barebone`) is the reference: LED patterns switched by BOOT,
-  pattern persisted in `Storage`.
+  configured home app.
+* **Autostart** — install the optional reference app with
+  `python3 tools/celerctl.py apps install data/apps/Barebone`, then write
+  `celeros.barebone` to `/local/autostart.txt` via `celerctl push` or the web
+  file manager. BOOT cycles LED patterns, saved in `Storage`.
 * **Runtime errors are dismissible without touch** — the error screen
   waits for a touch *or* a button press.
 * **Feature-detect the glass** — `System.getInfo().hasDisplay` is `false`
@@ -72,8 +71,6 @@ works as usual (file manager, `/update` OTA upload, app installs).
 * `/screen` and screenshots serve an **empty image** — the stub panel
   keeps no framebuffer (a 240x320x2 buffer does not fit the ~70 KB of
   boot heap on a PSRAM-less ESP32).
-* Display-centric apps are excluded from the factory image
-  (`boards/devkit/data-exclude.txt`); anything that only draws is dead
-  weight here.
+* The devkit factory image contains no preinstalled apps.
 * Apps must still yield (`System.delay`/`System.button` in the loop) —
   same watchdog rules as every board.

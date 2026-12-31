@@ -3,6 +3,7 @@
 #include <cstdio>
 #include "nvs.h"
 #include "AppPerms.h"
+#include "AppStore.h"
 
 namespace {
 
@@ -51,6 +52,7 @@ bool lookup(const std::string& pkg, const std::string& path, uint32_t* mask) {
 }
 
 bool grant(const std::string& pkg, const std::string& path, uint32_t mask) {
+    AppStore::makeRoom();  // NVS lotada por dados de apps recusava o "Permitir"
     nvs_handle_t h;
     if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return false;
     char key[12];

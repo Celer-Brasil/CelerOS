@@ -5,8 +5,8 @@
 O `celeros.agent` é o app de sistema opcional que transforma uma placa CelerOS
 em nó gerenciado: roda `service.js` em background (API 50), manda heartbeat
 para um plano de controle e aplica OTA assinado, atualização de apps, reboot ou
-diagnóstico. Vem na imagem de fábrica de todas as placas e fica inativo até
-existir um `/local/celercloud.json`.
+diagnóstico. Instale o agente separadamente nas placas gerenciadas. Ele
+fica inativo até existir um `/local/celercloud.json`.
 
 O agente é público (o [repositório CelerOS](https://github.com/Celer-Brasil/CelerOS/blob/main/data/apps/Celer%20Agent));
 o plano de controle é um serviço separado. O contrato é a dependência
@@ -65,7 +65,8 @@ um update explícito.
 
 ## Setup
 
-1. Grave uma imagem CelerOS que inclua o `Celer Agent` (1.11.0+; API 50).
+1. Em uma placa com API 50 ou superior, execute
+   `python3 tools/celerctl.py apps install "data/apps/Celer Agent"`.
 2. Conceda: `celerctl shell "grant Celer Agent"`.
 3. Grave `/local/celercloud.json` a partir do enrollment do plano:
 

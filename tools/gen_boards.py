@@ -33,6 +33,24 @@ def load(root=ROOT):
     return data["boards"]
 
 
+def factory_apps(root, board, cfg):
+    """Valida a lista explicita de fabrica. Placas sem tela podem ter lista vazia."""
+    apps = cfg.get("factory_apps")
+    if not isinstance(apps, list):
+        raise ValueError(f"{board}: falta a lista factory_apps")
+    sources = (root / "data", root / "boards" / board / "data")
+    for name in apps:
+        if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name:
+            raise ValueError(f"{board}: pasta invalida em factory_apps: {name!r}")
+        for file in ("app.json", "main.js"):
+            rel = Path("apps") / name / file
+            if not any((base / rel).is_file() for base in sources):
+                raise ValueError(f"{board}: falta {rel} em factory_apps")
+    if len(set(apps)) != len(apps):
+        raise ValueError(f"{board}: factory_apps com duplicatas")
+    return apps
+
+
 def read_text(path):
     """Leitura tolerante: arquivo ausente vira '' (o validador reporta)."""
     try:
@@ -162,13 +180,10 @@ def validate(root=ROOT):
                 f"{board}: data_overlay={cfg.get('data_overlay')} mas "
                 f"boards/{board}/data {'existe' if has_overlay else 'nao existe'}"
             )
-        has_exclude = (bdir / "data-exclude.txt").is_file()
-        if bool(cfg.get("data_exclude")) != has_exclude:
-            errors.append(
-                f"{board}: data_exclude={cfg.get('data_exclude')} mas "
-                f"boards/{board}/data-exclude.txt "
-                f"{'existe' if has_exclude else 'nao existe'}"
-            )
+        try:
+            factory_apps(root, board, cfg)
+        except ValueError as error:
+            errors.append(str(error))
 
     # Pastas em boards/ com defaults que nao estao no manifest.
     extras = sorted(

@@ -32,6 +32,10 @@ typedef struct CelerScreen {
 #define CELER_SWAP_V1 0x31505753u
 #define CELER_SCREEN_SWAP 8
 #define CELER_SCREEN_RETAINED 16
+/** Pedido de saida opcional do core SWP1. O painel pode concluir a troca
+ *  durante a simulacao seguinte. Novo acesso ao back buffer aguarda GDMA.
+ *  Firmwares anteriores continuam sincronizando na saida de nativeScreen. */
+#define CELER_SCREEN_PIPELINE 32
 #define CELER_VIDEO_FILL  1u
 #define CELER_VIDEO_COPY  2u
 #define CELER_VIDEO_SCALE2 4u

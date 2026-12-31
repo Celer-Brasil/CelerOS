@@ -38,6 +38,23 @@
 // ~90KB do runtime JS. Limitar payloads a dezenas de KB.
 #define NET_MAX_BODY 32768
 
+// Ler arquivo direto para a IRAM custa 8x mais na CYD (8 KB: 1,0 -> 8,8 ms),
+// por isso so quando a DRAM nao tem o bloco.
+char* jsFileBuf(size_t n) {
+    void* p = malloc(n);
+    return (char*)(p ? p : jsBigRealloc(nullptr, n));
+}
+
+void* jsBigRealloc(void* p, size_t n) {
+#if CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY
+    if (n > 4096) {
+        void* q = heap_caps_realloc(p, n, MALLOC_CAP_IRAM_8BIT);
+        if (q) return q;
+    }
+#endif
+    return realloc(p, n);
+}
+
 // URL absurda (app hostil) vira std::string dentro do HttpClient (cada copia
 // cresce sem excecoes e ABORTA no heap apertado da CYD): teto com RangeError
 // pre-formatado. 2 KB cobre qualquer URL real com query longa.
@@ -76,10 +93,10 @@ static const char* netTokenName(duk_context* ctx) {
 }
 
 static std::string netBearer(duk_context* ctx, const char* name, const char* url,
-                             int count, const std::string& type) {
+                             int count, const char* type) {
 #if CONFIG_CELEROS_KEYRING
     if (name) {
-        if (!*url || count || type.find_first_of("\r\n") != std::string::npos)
+        if (!*url || count || strpbrk(type, "\r\n"))
             duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net: headers incompativeis com token");
         auto value = Keyring::read(name, url);
         if (value.empty()) duk_error(ctx, DUK_ERR_ERROR, "Net: token ausente ou URL nao autorizada");
@@ -87,6 +104,25 @@ static std::string netBearer(duk_context* ctx, const char* name, const char* url
     }
 #endif
     return {};
+}
+
+// Mime do pedido em buffer de pilha: nada nativo fica vivo se um require/get
+// seguinte lancar (longjmp nao roda destrutor). Um mime real e curto.
+struct NetMime {
+    char v[65] = "text/plain";
+    void read(duk_context* ctx, duk_idx_t idx) {
+        if (duk_is_string(ctx, idx)) snprintf(v, sizeof(v), "%s", duk_get_string(ctx, idx));
+    }
+};
+
+// Corpo do pedido SEM copia: aponta para a string JS, que o chamador deixa
+// na pilha de valores ate a resposta. A copia em std::string dobrava o corpo
+// no heap e, sem RAM, abortava o aparelho (-fno-exceptions).
+static std::string_view netBody(duk_context* ctx, duk_idx_t idx, const char* tooBig) {
+    size_t n = 0;
+    const char* b = duk_get_lstring(ctx, idx, &n);
+    if (n > 64 * 1024) jsThrowMsg(ctx, DUK_ERR_RANGE_ERROR, tooBig);
+    return b ? std::string_view(b, n) : std::string_view();
 }
 
 // Corpo no JsBodySink do JsInternal.h (teto NET_MAX_BODY aplicado no
@@ -102,23 +138,12 @@ static bool netFetch(duk_context *ctx, bool isPost) {
     jsRequireWifi(ctx, "Net");
     const char *url = netCheckUrl(ctx, duk_require_string(ctx, 0));
 
-    std::string body;
-    std::string contentType = "text/plain";
+    std::string_view body;
+    NetMime mime;
     if (isPost) {
-        size_t blen = 0;
-        const char* b = duk_require_lstring(ctx, 1, &blen);
-        // corpo do POST e copiado para std::string (HttpClient): teto evita
-        // que um app hostil derrube o aparelho no crescimento sem excecoes
-        if (blen > 64 * 1024) {
-            duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net.post: corpo acima de 64KB");
-        }
-        body.assign(b, blen);
-        // contentType limitado na copia (std::string que cresce sem excecao
-        // aborta; um mime real e curto)
-        if (duk_is_string(ctx, 2)) {
-            const char* ct = duk_get_string(ctx, 2);
-            contentType.assign(ct ? ct : "", strnlen(ct ? ct : "", 64));
-        }
+        duk_require_string(ctx, 1);
+        body = netBody(ctx, 1, "Net.post: corpo acima de 64KB");
+        mime.read(ctx, 2);
     }
 
     // Componente Http (esp_http_client): https usa o cert bundle do sistema
@@ -132,11 +157,11 @@ static bool netFetch(duk_context *ctx, bool isPost) {
         // cada <timeout mantem a requisicao viva por MINUTOS na task do app
         // (cada leitura individual respeita o timeout, mas o total nao tem
         // teto) — sem isso o watchdog de 15 s reiniciava o aparelho.
-        http.setBodySink([&got](const char* d, size_t len) {
+        http.setBodySink([&got, &http](const char* d, size_t len) {
             esp_task_wdt_reset();
-            return got.append(d, len);
+            return got.append(d, len, http.contentLength());
         });
-        HttpResponse resp = isPost ? http.post(url, body, contentType) : http.get(url);
+        HttpResponse resp = isPost ? http.post(url, body, mime.v) : http.get(url);
         ok = resp.isOk();
         if (!ok) snprintf(failWhy, sizeof(failWhy), "%s", resp.errorMessage.c_str());  // diagnostico (log)
     }  // TLS/cliente liberados antes de copiar o corpo para o heap JS
@@ -212,23 +237,11 @@ duk_ret_t JSBindings::js_netRequest(duk_context *ctx) {
         duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net.request: method invalido (GET/POST/PUT/PATCH/DELETE)");
     duk_pop(ctx);
 
-    std::string body;
-    std::string contentType = "text/plain";
-    duk_get_prop_string(ctx, 0, "body");
-    if (duk_is_string(ctx, -1)) {
-        size_t blen = 0;
-        const char *b = duk_get_lstring(ctx, -1, &blen);
-        if (blen > 64 * 1024)
-            duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net.request: corpo acima de 64KB");
-        body.assign(b, blen);
-    }
-    duk_pop(ctx);
+    duk_get_prop_string(ctx, 0, "body");  // fica na pilha: o corpo nao e copiado
+    const std::string_view body = netBody(ctx, -1, "Net.request: corpo acima de 64KB");
     duk_get_prop_string(ctx, 0, "contentType");
-    if (duk_is_string(ctx, -1)) {
-        // mesmo teto da copia do Net.post (abort no -fno-exceptions)
-        const char* ct = duk_get_string(ctx, -1);
-        contentType.assign(ct ? ct : "", strnlen(ct ? ct : "", 64));
-    }
+    NetMime mime;
+    mime.read(ctx, -1);
     duk_pop(ctx);
 
     duk_get_prop_string(ctx, 0, "timeoutMs");
@@ -281,7 +294,7 @@ duk_ret_t JSBindings::js_netRequest(duk_context *ctx) {
     bool transportOk = false;
     int status = 0;
     {
-        const auto bearer = netBearer(ctx, tokenName, url, headerCount, contentType);
+        const auto bearer = netBearer(ctx, tokenName, url, headerCount, mime.v);
         HttpConfig config;
         config.followRedirects = !tokenName;
         HttpClient http(config);
@@ -290,14 +303,14 @@ duk_ret_t JSBindings::js_netRequest(duk_context *ctx) {
         for (int i = 0; i < headerCount; i++) http.setHeader(hNames[i], hValues[i]);
         // Gotejo do servidor alimenta o TWDT (ver comentario no netFetch):
         // o total da requisicao nao tem teto proprio.
-        http.setBodySink([&got](const char *d, size_t len) {
+        http.setBodySink([&got, &http](const char *d, size_t len) {
             esp_task_wdt_reset();
-            return got.append(d, len);
+            return got.append(d, len, http.contentLength());
         });
         HttpResponse resp;
-        if (verb == HttpMethod::POST) resp = http.post(url, body, contentType);
-        else if (verb == HttpMethod::PUT) resp = http.put(url, body, contentType);
-        else if (verb == HttpMethod::PATCH) resp = http.patch(url, body, contentType);
+        if (verb == HttpMethod::POST) resp = http.post(url, body, mime.v);
+        else if (verb == HttpMethod::PUT) resp = http.put(url, body, mime.v);
+        else if (verb == HttpMethod::PATCH) resp = http.patch(url, body, mime.v);
         else resp = http.request(verb, url, body);
         transportOk = resp.success;  // false = DNS/TCP/TLS/timeout
         status = resp.statusCode;
@@ -384,22 +397,13 @@ duk_ret_t JSBindings::js_netFetch(duk_context *ctx) {
                   "Net.fetch: method invalido (GET/POST/PUT/PATCH/DELETE)");
     duk_pop(ctx);
 
-    std::string body;
-    std::string contentType = "text/plain";
+    // Na pilha ate a resposta: sem copia, e um timer que troque opts.body
+    // durante o waitOnline nao solta a string em uso.
     duk_get_prop_string(ctx, 0, "body");
-    if (duk_is_string(ctx, -1)) {
-        size_t blen = 0;
-        const char *b = duk_get_lstring(ctx, -1, &blen);
-        if (blen > 64 * 1024)
-            duk_error(ctx, DUK_ERR_RANGE_ERROR, "Net.fetch: corpo acima de 64KB");
-        body.assign(b, blen);
-    }
-    duk_pop(ctx);
+    const std::string_view body = netBody(ctx, -1, "Net.fetch: corpo acima de 64KB");
     duk_get_prop_string(ctx, 0, "contentType");
-    if (duk_is_string(ctx, -1)) {
-        const char* ct = duk_get_string(ctx, -1);
-        contentType.assign(ct ? ct : "", strnlen(ct ? ct : "", 64));
-    }
+    NetMime mime;
+    mime.read(ctx, -1);
     duk_pop(ctx);
 
     // Mesmo contrato de headers do Net.request: ate 6, sem CR/LF/controle.
@@ -484,7 +488,7 @@ duk_ret_t JSBindings::js_netFetch(duk_context *ctx) {
         uint32_t durationMs = 0;
         char why[96] = "";
         {
-            const auto bearer = netBearer(ctx, tokenName, url, headerCount, contentType);
+            const auto bearer = netBearer(ctx, tokenName, url, headerCount, mime.v);
             HttpConfig config;
             config.followRedirects = !tokenName;
             HttpClient http(config);
@@ -492,14 +496,14 @@ duk_ret_t JSBindings::js_netFetch(duk_context *ctx) {
             http.setTimeout(timeoutMs);
             for (int i = 0; i < headerCount; i++) http.setHeader(hNames[i], hValues[i]);
             // Gotejo do servidor alimenta o TWDT (ver comentario no netFetch).
-            http.setBodySink([&got](const char *d, size_t len) {
+            http.setBodySink([&got, &http](const char *d, size_t len) {
                 esp_task_wdt_reset();
-                return got.append(d, len);
+                return got.append(d, len, http.contentLength());
             });
             HttpResponse resp;
-            if (verb == HttpMethod::POST) resp = http.post(url, body, contentType);
-            else if (verb == HttpMethod::PUT) resp = http.put(url, body, contentType);
-            else if (verb == HttpMethod::PATCH) resp = http.patch(url, body, contentType);
+            if (verb == HttpMethod::POST) resp = http.post(url, body, mime.v);
+            else if (verb == HttpMethod::PUT) resp = http.put(url, body, mime.v);
+            else if (verb == HttpMethod::PATCH) resp = http.patch(url, body, mime.v);
             else resp = http.request(verb, url, body);
             // Resposta HTTP so quando houve status mesmo: success=false com
             // 4xx/5xx parseado segue visivel ao app (bancada 2026-11-03: o
@@ -707,7 +711,7 @@ static void netAsyncTask(void* raw) {
     {
         HttpClient http;
         http.setTimeout(10000);
-        http.setBodySink([&got](const char* d, size_t len) { return got.append(d, len); });
+        http.setBodySink([&got, &http](const char* d, size_t len) { return got.append(d, len, http.contentLength()); });
         HttpResponse resp = http.get(s->url.c_str());
         ok = resp.isOk();
         status = resp.statusCode;

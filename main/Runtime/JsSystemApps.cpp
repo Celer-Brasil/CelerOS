@@ -1,4 +1,6 @@
 #include "JSBindings.h"
+#include "../Kernel/MemoryManager.h"
+#include "../Kernel/AppServices.h"
 #include "../Utils/Keyring.h"
 #include "sdkconfig.h"
 #if CONFIG_CELEROS_BLUETOOTH
@@ -450,6 +452,46 @@ duk_ret_t JSBindings::js_updateBusy(duk_context *ctx) {
     duk_push_boolean(ctx, OtaManager::checkBusy());
     return 1;
 }
+
+#if CONFIG_SPIRAM && CONFIG_CELEROS_APP_SERVICES
+duk_ret_t JSBindings::js_memoryInfo(duk_context *ctx) {
+    const auto m = MemoryManager::stats();
+    duk_push_object(ctx);
+    putInt(ctx, "internalFree", m.internal.free);
+    putInt(ctx, "internalLargest", m.internal.largest);
+    putInt(ctx, "psramFree", m.external.free);
+    putInt(ctx, "psramLargest", m.external.largest);
+    putInt(ctx, "fragmentation", m.external.fragmentation());
+    putInt(ctx, "attempts", m.attempts);
+    putInt(ctx, "recovered", m.recovered);
+    putInt(ctx, "pauses", m.pauses);
+    putInt(ctx, "arenaBytes", AppServices::arenaBytes());
+    duk_push_array(ctx);
+    AppServices::ServiceRow row;
+    for (unsigned i = 0; AppServices::readRow(i, row); ++i) {
+        duk_push_object(ctx);
+        putStr(ctx, "pkg", row.pkg);
+        putStr(ctx, "name", row.name);
+        putBool(ctx, "running", row.running);
+        putBool(ctx, "paused", row.paused);
+        putBool(ctx, "protected", row.protectedService);
+        putBool(ctx, "restartable", row.restartable);
+        duk_push_uint(ctx, row.idleMs);
+        duk_put_prop_string(ctx, -2, "idleMs");
+        duk_put_prop_index(ctx, -2, i);
+    }
+    duk_put_prop_string(ctx, -2, "services");
+    return 1;
+}
+
+duk_ret_t JSBindings::js_setServiceRunning(duk_context *ctx) {
+    duk_size_t len;
+    const char* pkg = duk_require_lstring(ctx, 0, &len);
+    const bool enable = duk_require_boolean(ctx, 1);
+    duk_push_boolean(ctx, len && len < 64 && strlen(pkg) == len && AppServices::setRunning(pkg, enable));
+    return 1;
+}
+#endif
 
 duk_ret_t JSBindings::js_shellActive(duk_context *ctx) {
     duk_push_boolean(ctx, DebugBridge::sessionActive());
@@ -1102,19 +1144,34 @@ duk_ret_t JSBindings::js_notify(duk_context *ctx) {
 
 // Notificacoes para o Settings: lista (array de {epoch,title,msg,src,read},
 // mais ANTIGA primeiro — ordem da API 12) e limpeza
-duk_ret_t JSBindings::js_notifications(duk_context *ctx) {
-    std::vector<Notifications::Note> l = Notifications::list();
-    std::reverse(l.begin(), l.end());
+static duk_ret_t pushNotifications(duk_context* ctx, void* data) {
+    const auto& notes = *static_cast<const Notifications::Snapshot*>(data);
     duk_push_array(ctx);
-    for (size_t i = 0; i < l.size(); i++) {
+    for (int i = 0; i < notes.size(); ++i) {
+        const auto& n = notes[notes.size() - i - 1];
         duk_push_object(ctx);
-        putNum(ctx, "epoch", (duk_double_t)l[i].epoch);
-        putStr(ctx, "title", l[i].title.c_str());
-        putStr(ctx, "msg", l[i].msg.c_str());
-        putStr(ctx, "src", l[i].src.c_str());
-        putBool(ctx, "read", l[i].read);
+        putNum(ctx, "epoch", (duk_double_t)n.epoch);
+        putStr(ctx, "title", n.title);
+        putStr(ctx, "msg", n.msg);
+        putStr(ctx, "src", n.src);
+        putBool(ctx, "read", n.read);
         duk_put_prop_index(ctx, -2, (duk_uarridx_t)i);
     }
+    return 1;
+}
+
+duk_ret_t JSBindings::js_notifications(duk_context *ctx) {
+    duk_int_t rc;
+    {
+        Notifications::Snapshot notes;
+        if (notes.load()) {
+            // Um erro JS (inclusive OOM) nao pode saltar o destrutor da foto.
+            rc = duk_safe_call(ctx, pushNotifications, &notes, 0, 1);
+        } else {
+            return DUK_RET_ERROR;
+        }
+    }
+    if (rc != DUK_EXEC_SUCCESS) return duk_throw(ctx);
     return 1;
 }
 

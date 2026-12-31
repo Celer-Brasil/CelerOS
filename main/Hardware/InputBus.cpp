@@ -95,21 +95,18 @@ void sysTick(bool inApp) {
 #if !CONFIG_CELEROS_UI
     (void)inApp;  // headless: sem Navigator, o contexto do pump nao decide nada
 #endif
-    const PadState p = pad();
-    const bool guide = (p.buttons & kBitGuide) != 0;
     // A borda e consumida UMA vez: os DOIS pumps chamam este tick (celerLoop
     // na task da UI e present() na task do app — servico ALWAYS). Sem o lock,
     // os dois liam s_prevGuide antes de qualquer gravar: o guide agia DUAS
     // vezes (ou no pump errado).
-    bool borda = false;
+    // Amostrar e consumir na mesma secao critica. Um snapshot anterior
+    // ao lock podia restaurar a borda velha depois do outro pump.
     portENTER_CRITICAL(&s_mux);
-    if (guide != s_prevGuide) {
-        s_prevGuide = guide;
-        borda = true;
-    }
+    const bool guide = (s_pad.buttons & kBitGuide) != 0;
+    const bool pressed = guide && !s_prevGuide;
+    s_prevGuide = guide;
     portEXIT_CRITICAL(&s_mux);
-    if (!borda) return;
-    if (!guide) return;  // so a borda de descida (apertar) age
+    if (!pressed) return;
     // botao de sistema: activity acorda (mesmo hub do toque/botoes fisicos)
     Backlight::noteActivity();
     // O flag inApp descreve O PUMP, nao o estado: o celerLoop roda com

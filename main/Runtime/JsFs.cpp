@@ -66,7 +66,7 @@ duk_ret_t JSBindings::js_readTextFile(duk_context *ctx) {
         jsThrowMsg(ctx, DUK_ERR_RANGE_ERROR, msg);
         return 0;
     }
-    char* buf = (char*)malloc((size_t)sz + 1);
+    char* buf = jsFileBuf((size_t)sz + 1);
     if (buf == nullptr) {
         fclose(f);
         jsThrowMsg(ctx, DUK_ERR_ERROR, "FS.readTextFile: sem RAM para o arquivo");
@@ -275,7 +275,7 @@ duk_ret_t JSBindings::js_readFile(duk_context *ctx) {
     sz -= (long)offset;
     if ((size_t)sz > maxLen) sz = maxLen;
 
-    char* buf = (char*)malloc(sz > 0 ? sz : 1);
+    char* buf = jsFileBuf(sz > 0 ? sz : 1);
     if (buf == nullptr) { fclose(f); duk_push_null(ctx); return 1; }
     size_t got = fread(buf, 1, sz, f);
     fclose(f);

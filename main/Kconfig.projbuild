@@ -139,6 +139,17 @@ config CELEROS_AUDIO
       analogico no GPIO26). Placas sem I2S de audio: cyd, cyd-vspi, devkit,
       esp32-cam.
 
+config CELEROS_LP_MIX
+    bool "Antecipar a sintese de playMusic no RISC-V de baixo consumo"
+    depends on CELEROS_AUDIO && !FREERTOS_UNICORE
+    depends on (IDF_TARGET_ESP32S3 && ULP_COPROC_TYPE_RISCV) || (IDF_TARGET_ESP32S31 && ULP_COPROC_TYPE_LP_CORE)
+    depends on !ULP_COPROC_RUN_FROM_HP_MEM
+    default n
+    help
+      Experimental. Requer o coprocessador livre e 6 KiB de memoria RTC.
+      O programa roda durante a trilha, em paralelo ao app e ao I2S.
+      Use sdkconfig.lp-mix na SmartDisplay ou na Guition S31.
+
 config CELEROS_MIC
     bool "Microfone (canal I2S de captura + objeto Mic para apps)"
     default n
@@ -232,7 +243,7 @@ config CELEROS_JS_AI
 
       Desligado, o objeto AI nao existe (typeof AI === "undefined") e a dep
       celeros.app.ai (com os apps que a usam) sai do ar. Na CYD o Chat IA ja
-      esta fora da imagem de dados (boards/cyd/data-exclude.txt), entao o
+      esta fora da imagem de dados (boards/boards.json), entao o
       firmware paga ~10 KB por uma feature inalcancavel na placa.
 
 config CELEROS_JS_PHYSICS
@@ -246,6 +257,26 @@ config CELEROS_JS_PHYSICS
       entradas nao sao registradas (typeof System.verletNew === "undefined")
       e a dep celeros.physics feature-detecta: P.verletFast sai do ar e o
       P.verlet interpretado da propria dep segue valendo.
+
+config CELEROS_NATIVE_APPS
+    bool "Entradas main.clrn (APP1) sem heap de script"
+    depends on CELEROS_JS_NATIVE && IDF_TARGET_ESP32S31 && CELEROS_UI
+    depends on !SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION
+    default n
+    help
+      Apenas para a bancada de jogos com codigo confiavel. Usa o mesmo
+      carregador de modulos CLRN, sem interpretador no aplicativo.
+
+config CELEROS_NATIVE_JOBS
+    bool "Trabalho paralelo sob demanda em modulos CLRN de jogos"
+    depends on CELEROS_JS_NATIVE && IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE
+    depends on !SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION
+    default n
+    help
+      Apenas para imagens de jogos. Modulos CIO1 e APP1 com JOB1 podem
+      usar forkFrame/joinFrame na chamada do modulo. A tarefa auxiliar
+      nasce na primeira solicitacao e termina com nativeFree. Desligado,
+      o modulo conserva a execucao serial sem alterar o firmware.
 
 config CELEROS_JS_NATIVE
     bool "Codigo nativo carregavel para apps (System.native*, SPIKE API 57)"

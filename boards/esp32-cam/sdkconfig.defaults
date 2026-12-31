@@ -167,7 +167,7 @@ CONFIG_CAMERA_CORE1=y
 # API 42: servicos de apps em segundo plano (svchost) LIGADOS; app em task
 # propria (F3) DESLIGADO — o Kconfig torna as duas opcoes exclusivas. Com
 # PSRAM o heap do svchost segue vivo enquanto um app esta em foreground.
-# A imagem de fabrica nao leva app com servico (ver data-exclude.txt).
+# A imagem de fabrica nao leva app com servico (ver boards/boards.json).
 CONFIG_CELEROS_APP_SERVICES=y
 # CONFIG_CELEROS_APP_TASK is not set
 

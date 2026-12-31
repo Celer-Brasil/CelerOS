@@ -20,6 +20,7 @@
 #include "esp_log.h"
 #include <Arduino.h>
 #include <stdio.h>
+#include <cstring>
 #include <stdlib.h>
 #include <string>
 #include <time.h>
@@ -100,29 +101,24 @@ void drawAod() {
                       s_tft->height() / 2 - 40 + shiftY, 6);
 
     // Notificacoes nao lidas: ponto + titulo da mais recente
-    const int unread = Notifications::unread();
-    if (unread > 0) {
-        std::string title;
-        for (const auto& n : Notifications::list()) {
-            if (!n.read) {
-                title = n.title;
-                break;
-            }
-        }
-        if (title.size() > 22) {
-            title = title.substr(0, 21);
-            // recuo UTF-8: nao cortar um acento no meio deixava um byte
-            // chumbo pendurado antes do "..."
-            while (!title.empty() && ((unsigned char)title.back() & 0xC0) == 0x80) title.pop_back();
-            if (!title.empty() && ((unsigned char)title.back() & 0x80) != 0) title.pop_back();  // lead do glifo cortado
-            title += "...";
+    Notifications::Snapshot latest;
+    if (latest.load(Notifications::Snapshot::Mode::LatestUnread) && latest.size()) {
+        const char* title = latest[0].title;
+        char shortened[21 + 3 + 1];
+        if (strlen(title) > 22) {
+            size_t end = 21;
+            // O primeiro byte excluido nao pode ser continuacao UTF-8.
+            while (end && ((unsigned char)title[end] & 0xC0) == 0x80) --end;
+            memcpy(shortened, title, end);
+            memcpy(shortened + end, "...", 4);
+            title = shortened;
         }
         s_tft->setTextColor(0x4A69);
-        int tw = s_tft->textWidth(title.c_str(), 2);
+        int tw = s_tft->textWidth(title, 2);
         int cx = s_tft->width() / 2 + shiftX;
         int y = s_tft->height() / 2 + 90 + shiftY;
         s_tft->fillCircle(cx - tw / 2 - 12, y + 7, 4, 0x033F);  // ponto azul escuro
-        s_tft->drawString(title.c_str(), cx - tw / 2, y, 2);
+        s_tft->drawString(title, cx - tw / 2, y, 2);
     }
 
     // Data por baixo da hora (cinza bem escuro; so um texto a mais no AOD)

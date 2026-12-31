@@ -56,14 +56,15 @@ família da placa do cachorro).
   estilos — digital, analógico, mínimo — trocados com toque longo, e mostra
   bateria em %, passos x meta, próximo alarme, timer rodando, não lidas e o
   clima do celular.
-* **Gestos de borda** (`BoardProfile::watchGestures`): a borda de cima é
-  dividida em terços — esquerda, puxe para baixo os **ajustes rápidos**
-  (brilho, volume, WiFi, Não perturbe, levantar o pulso, sempre ligada,
-  lanterna, ajustes, celular, achar celular); centro, a **central de
-  notificações**; o terço direito revela a topbar retrátil do app (jogos).
-  Da borda de baixo, puxe para cima também abre a **central de notificações**
-  (toque expande, deslize de lado apaga, limpar tudo, X no topo fecha); da
-  borda esquerda,
+* **Gestos de borda** (`BoardProfile::watchGestures`), uma regra por borda como
+  no Android: puxe para baixo a partir da **borda de cima**, em qualquer ponto
+  dela, para abrir a **central de notificações** (toque expande, deslize de
+  lado apaga, limpar tudo, X no topo fecha); puxe para baixo de novo dentro
+  dela para os **ajustes rápidos** (brilho, volume, WiFi, Não perturbe, levantar
+  o pulso, sempre ligada, lanterna, ajustes, celular, achar celular) e deslize
+  para cima para voltar um passo. Em app em tela cheia (jogos) com a topbar
+  retrátil oculta, o primeiro puxão só revela essa faixa e o seguinte abre a
+  central. A **borda de baixo** nunca é painel. Da borda esquerda,
   deslize para a direita para sair do app. Painel aberto a partir do
   mostrador volta para ele.
 * **Launcher** em lista vertical (`launcherList`), com bateria em % e
@@ -108,12 +109,9 @@ família da placa do cachorro).
 * **Ajustes → Relógio** expõe levantar o pulso, sensibilidade, duração do
   glance, sempre ligada, tempo de tela, volta ao mostrador, meta de passos,
   WiFi ocioso e acordar por movimento.
-* **Apps do relógio** (`boards/waveshare-watch/data/apps`): Alarmes, Timer,
-  Atividade (passos, meta, últimos 7 dias), Música e Clima.
-  `boards/waveshare-watch/data-exclude.txt` tira Terminal, HTTP Demo, Touch
-  Test e Web Server do relógio. O assistente de voz **Qwen** (segure para
-  falar; `Mic.*` + qwen omni via OpenRouter) e o **Chat IA** também rodam
-  no relógio.
+* **Apps do relógio** incluem Watchface, Celular, Alarmes, Timer e Controle BT.
+  Para adicionar Atividade, Música ou Clima, instale a pasta correspondente
+  de `boards/waveshare-watch/data/apps/` com `celerctl apps install`.
 * A hora sobrevive a reboot sem rede (PCF85063 — gravado após NTP,
   celular ou ajuste manual). O pedômetro vira o dia à meia-noite e guarda 7
   dias fechados.

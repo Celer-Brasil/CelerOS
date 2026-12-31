@@ -2,16 +2,22 @@
 #define CELEROS_WATCH_PANELS_H
 
 // Paineis de sistema (API 15), ativos com BoardProfile::watchGestures
-// (watch + placas com touch: smartdisplay, cyd):
-//   - borda de cima, arrastar para baixo, em tercos horizontais:
-//       1/3 esquerdo -> Ajustes rapidos (brilho, volume, WiFi, Nao perturbe,
-//          levantar p/ acordar*, AOD*, lanterna, Ajustes)
-//          [* so no watch, com a maquina de estados de tela];
-//       1/3 central  -> Central de notificacoes;
-//       1/3 direito  -> fica com o app: e o gesto que revela a topbar
-//          retratil (jogos); tela nativa nao abre painel nele;
-//   - borda de baixo, arrastar para cima -> notificacoes. Com Inicio e
-//     gestos ativos, o terco central abre Inicio (segurar: Recentes);
+// (watch + placas com touch: smartdisplay, cyd). Uma regra por borda, como
+// num tablet Android:
+//   - borda de cima, largura inteira, arrastar para baixo -> bandeja. No
+//     perfil com Inicio (LAUNCHER_HOME) ela ja traz os atalhos (Wi-Fi, Nao
+//     perturbe, Lanterna, Ajustes) e a lista de notificacoes; arrastar para
+//     baixo de novo expande os Ajustes rapidos (brilho, volume, AOD*,
+//     lanterna). Fora desse perfil a bandeja e a Central de notificacoes e o
+//     segundo arrasto sobe os Ajustes rapidos. Arrastar para cima recolhe
+//     e fecha. [* so no watch, com a maquina de estados de tela];
+//   - app em tela cheia com a topbar retratil OCULTA: o primeiro arrasto so
+//     revela a faixa (barra transitória, como no modo imersivo do Android);
+//     o seguinte abre a bandeja. Tela nativa nao abre painel por tap;
+//   - borda de baixo, largura inteira -> navegacao, nunca painel. Em app JS
+//     com a barra de botoes oculta, arrastar para cima a revela (AppNavigation);
+//     no Inicio, arrastar para cima abre a gaveta de apps e SEGURAR depois de
+//     subir abre Recentes;
 //   - borda esquerda, arrastar p/ direita -> sai do app JS (telas nativas ja
 //     tinham o voltar).
 //
@@ -38,12 +44,12 @@ bool enabled();
 void request(Panel p, bool returnHome);
 void service();  // loop da UI
 
-// Borda tocada (coordenadas fisicas): 1 cima, 2 baixo, 3 esquerda, 4 navegacao, 0 nada.
+// Borda tocada (coordenadas fisicas): 1 cima, 2 baixo, 3 esquerda, 0 nada.
 int edgeAt(int x, int y);
 
-// Terco horizontal da borda de cima (coordenadas fisicas): 0 esquerda,
-// 1 centro, 2 direita.
-int topThirdAt(int x);
+// Espessura das bordas de cima e de baixo (px fisicos). E tambem a zona que,
+// com a barra de navegacao oculta, revela os botoes (AppNavigation).
+int edgeZone();
 
 }  // namespace WatchPanels
 

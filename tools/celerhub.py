@@ -2,7 +2,8 @@
 """Ferramenta de publicacao no CelerOS Hub (os.celer.tec.br).
 
 Subcomandos:
-  publish      <pasta> [pasta...]      valida e publica pacotes (app.json+main.js[+icon.png])
+  publish      <pasta> [pasta...]      valida e publica pacotes (app.json+main.js[+icon.png],
+                                       ou app.json+main.clrn: jogo APP1 nativo)
   publish-dep  <arquivo.js>            publica dependencia JS no repo do hub
                                        (nome = arquivo; versao lida do modulo)
   list                               lista o catalogo do hub e compara com o repo
@@ -74,7 +75,10 @@ VALID_REQUIRES = ("psram", "native")
 # "files" {nome: {size, md5}} no publish — nunca setar a mao. Modulos contam
 # na SOMA do teto de compile; assets (nao-.js) tem tetos proprios.
 # .sh = install.sh do Installer (API 42): roda 1x por versao no sh restrito.
-ASSET_EXTS = (".js", ".png", ".wav", ".qoa", ".json", ".bin", ".sh")
+# .clrn = modulo APP1 (API 70): jogo Godot compilado pelo GDNC, sem Duktape.
+ASSET_EXTS = (".js", ".png", ".wav", ".qoa", ".json", ".bin", ".sh", ".clrn")
+CLRN_MAGIC = b"CLRN"
+CLRN_APP_V1 = 0x31505041  # marca no offset 112 de um modulo APP1 (celer_app.h)
 # \Z e nao $: "$" casa antes de um \n final — "1.0.0\n" passaria como
 # versao valida e "x\n.png" como nome de asset (app.json/hostil com
 # nome armado no meio do publish)
@@ -82,14 +86,12 @@ FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 MAX_ASSET_FILE = 128 * 1024
 MAX_ASSETS_TOTAL = 256 * 1024
 MAX_EXTRA_FILES = 16
-# Parte nativa (API 57, era CLRN): .bin com magic "CLRN" e BLOB de codigo
-# Xtensa — teto proprio, FORA do total de assets, e o app.json tem que
-# declarar requires ["native"] (Loja/Installer bloqueiam em placa sem o
-# acelerador). Alinhado com o loader (kMaxBlob 512KB, JsNative.cpp) e com o
-# installZip por PSRAM (kMaxFileUncompPsram, AppPackage.h). Mesmos tetos no
-# servidor. .bin SEM magic continua asset comum (teto de 128KB).
-MAX_NATIVE_FILE = 512 * 1024
+# CLRN fora do total de assets. O teto soma os arquivos completos
+# (cabecalhos e relocs inclusos). So o pacote exclusivo RV32 da S31
+# com native e psram recebe o teto maior, como no hub 0.15.16.
 MAX_NATIVE_TOTAL = 512 * 1024
+S31_NATIVE_TOTAL = 12 * 1024 * 1024
+MAX_NATIVE_SPAN = 4 * 1024 * 1024  # imagem + BSS por modulo (JsNative.cpp)
 REQUIRED = ("name", "packageName", "version", "author", "description")
 PKG_RE = re.compile(r"^[a-z0-9]+(\.[a-z0-9]+)+\Z")
 VER_RE = re.compile(r"^\d+\.\d+\.\d+\Z")
@@ -334,17 +336,20 @@ def http(method, url, token=None, data=None, headers=None, timeout=30):
 
 
 # --------------------------------------------------------------- validacao -
-def strip_js(path: Path, code: bytes | None = None, reserved=None, legacy=False) -> bytes:
+def strip_js(path: Path, code: bytes | None = None, reserved=None, legacy=False,
+             modulo=None) -> bytes:
     """Fonte enxuto do jeito que o aparelho compila (tools/sdk/lib/jsstrip.js).
     Sem comentarios/indentacao e, agora, MINIFICADO (jsmin: mangle de locais +
     espacamento minimo, quebras de linha preservadas — a linha do erro no
     device continua batendo com o repo). O strip do firmware e idempotente
     nessa saida, entao o custo que o hub mede e o custo real de compile.
     `code`: enxuta ESSES bytes (arquivo temporario) em vez de reler `path`.
-    `reserved`: nomes globais que OUTROS .js do pacote leem — o main.js nao
-    pode renomear esses (o topo de um main.js e o escopo global do app).
-    Modulos (qualquer arquivo != main.js) sao embrulhados pelo loader em
-    function(module,exports,require): o topo deles e local e pode manglar."""
+    `reserved`: nomes globais que OUTROS .js do pacote leem — a entrada nao
+    pode renomear esses (o topo dela e o escopo global do app).
+    Modulos sao embrulhados pelo loader em function(module,exports,require):
+    o topo deles e local e pode manglar. `modulo`: None = pelo nome
+    (arquivo != main.js); o publish passa False para uma entrada com outro
+    nome e True para os modulos."""
     tool = Path(__file__).resolve().parent / "sdk" / "lib" / "jsstrip.js"
     alvo = path
     td = None
@@ -355,7 +360,8 @@ def strip_js(path: Path, code: bytes | None = None, reserved=None, legacy=False)
     cmd = ["node", str(tool), str(alvo)]
     if not legacy:
         cmd.append("--min")
-        if path.name != "main.js":
+        eh_modulo = path.name != "main.js" if modulo is None else modulo
+        if eh_modulo:
             cmd.append("--top")
         if reserved:
             cmd.extend(["--reserved", ",".join(sorted(reserved))])
@@ -461,14 +467,15 @@ def git_dirty_files(paths) -> list:
     return sujas
 
 
-def strip_md5s(path: Path, code: bytes | None = None) -> set:
+def strip_md5s(path: Path, code: bytes | None = None, modulo=None) -> set:
     """md5 do .js nos dois modos (strip legado e minificado). O hub guarda o
     md5 do que subiu; deps publicadas antes do jsmin tem o md5 do strip
     antigo, entao a comparacao aceita os dois."""
     out = set()
     for legacy in (False, True):
         try:
-            out.add(hashlib.md5(strip_js(path, code, legacy=legacy)).hexdigest())
+            out.add(hashlib.md5(strip_js(path, code, legacy=legacy,
+                                         modulo=modulo)).hexdigest())
         except SystemExit:
             raise
         except Exception:
@@ -531,15 +538,56 @@ def run_app_lint(folder: Path):
     return [f"lint: {d['file']}:{d['line']} {d['message']}" for d in diags]
 
 
-def package_files(folder: Path):
+def entry_name(meta: dict) -> str:
+    """Arquivo de entrada declarado no app.json (API 56): main.js por padrao,
+    ou o modulo APP1 (.clrn) de um jogo nativo sem Duktape. A mesma regra do
+    hub (_entry_name) — nome fora do padrao cai em main.js."""
+    name = str(meta.get("main") or "main.js")
+    return name if FILE_NAME_RE.match(name) else "main.js"
+
+
+def clrn_header(b: bytes, app: bool = False) -> tuple:
+    """Sanity do cabecalho CLRN, igual ao loader do device (JsNative.cpp) e ao
+    hub (_clrn_header). Devolve (ok, chip, fim do BSS, rotulo do cabecalho).
+    app=True exige o perfil APP1: cabecalho v2 de 128 bytes, chip S31, marca
+    CELER_APP_V1 no offset 112 e uma unica entrada."""
+    if len(b) < 96 or b[:4] != CLRN_MAGIC:
+        return False, 0, 0, "sem a assinatura CLRN"
+    u32 = lambda off: int.from_bytes(b[off:off + 4], "little")  # noqa: E731
+    hsize, bsize, chip, bapi, cnt = u32(4), u32(8), u32(12), u32(16), u32(20)
+    label = (f"hsize={hsize} blob={bsize} chip={chip} api={bapi} entradas={cnt}; "
+             f"max api {MAX_API_LEVEL}")
+    if app and (hsize != 128 or chip != 2):
+        return False, chip, 0, "APP1 exige cabecalho v2 de 128 bytes e chip S31; " + label
+    # ESP32-S31: globais relativos ao PC, sem .bss movel (fastSize).
+    chip_ok = chip in (0, 1) or (chip == 2 and hsize == 128 and u32(76) == 0)
+    if not (hsize in (96, 128) and chip_ok and bapi <= MAX_API_LEVEL and 1 <= cnt <= 8):
+        return False, chip, 0, label
+    if hsize == 96:
+        # v1 (computacao pura): so a imagem
+        if bsize != len(b) - 96:
+            return False, chip, 0, "tamanho da imagem fora do cabecalho; " + label
+        return True, chip, 0, ""
+    # v2 (relocavel): imagem + tabela de relocs no fim do arquivo
+    bss_off, bss_size, reloc_off, reloc_n = u32(56), u32(60), u32(64), u32(68)
+    bss_end = bss_off + bss_size if bss_size else 0
+    if not (reloc_n <= 16384 and bsize == len(b) - 128 - 4 * reloc_n
+            and reloc_off == 128 + bsize and bss_off >= bsize):
+        return False, chip, bss_end, "tabela de relocs fora do lugar; " + label
+    if app and not (u32(112) == CLRN_APP_V1 and cnt == 1):
+        return False, chip, bss_end, "sem a marca APP1 (offset 112) ou com mais de uma entrada"
+    return True, chip, bss_end, ""
+
+
+def package_files(folder: Path, entry: str = "main.js"):
     """Extras do pacote (modulos .js + assets), FLAT: tudo na raiz da pasta
     que passa nome/extensao e nao e dev-only ou lixo de editor. Devolve
-    {nome: Path}. app.json/main.js/icon.png ficam de fora (tem tratamento
+    {nome: Path}. app.json/entrada/icon.png ficam de fora (tem tratamento
     proprio); o celerctl apps install e o app_lint excluem os mesmos nomes."""
     out = {}
     for p in sorted(folder.iterdir()):
         n = p.name
-        if not p.is_file() or n in ("app.json", "main.js", "icon.png", "test.js"):
+        if not p.is_file() or n in ("app.json", "icon.png", "test.js", entry):
             continue
         # artefatos do scaffold do SDK (celer.js new): dev-only
         if n in ("README.md", "jsconfig.json") or n.endswith(".d.ts"):
@@ -557,14 +605,15 @@ def validate(folder: Path, strip=True, snapshot=None):
     compila — o cru tem comentario/indentacao e bloqueava com mensagem
     errada ANTES do strip provar o contrario (main.js de 60KB cru que vira
     40KB enxuto morria com "acima de 64KB").
-    `snapshot`: {"app.json": bytes, "main.js": bytes} — quando dado, meta e
+    `snapshot`: {"app.json": bytes, <entrada>: bytes} — quando dado, meta e
     teto saem DESSES bytes e nao de uma segunda leitura do disco: o publish
     valida exatamente o conteudo que vai no zip (app.json trocado no meio
-    do publish nao valida uma versao e sobe outra)."""
+    do publish nao valida uma versao e sobe outra). A entrada e o `main` do
+    app.json (main.js, ou o modulo APP1 main.clrn)."""
     snap = snapshot or {}
     avisos = []
-    meta_path, code_path, icon_path = (folder / "app.json", folder / "main.js", folder / "icon.png")
-    if not meta_path.is_file() or not code_path.is_file():
+    meta_path, icon_path = folder / "app.json", folder / "icon.png"
+    if not meta_path.is_file():
         die(f"{folder}: precisa conter app.json e main.js")
     meta_text = snap["app.json"].decode("utf-8") if "app.json" in snap \
         else meta_path.read_text(encoding="utf-8")
@@ -588,8 +637,25 @@ def validate(folder: Path, strip=True, snapshot=None):
             f"(veio {meta.get('api')!r})")
     if api > MAX_API_LEVEL:
         die(f"{folder}: api {api} > {MAX_API_LEVEL} (device nao instala)")
-    main_src = snap["main.js"].decode("utf-8", "replace") if "main.js" in snap \
-        else code_path.read_text(encoding="utf-8", errors="replace")
+    # Entrada: main.js, ou o modulo APP1 declarado em "main" (API 70) — o
+    # jogo nativo nao leva JS: nenhuma linha passa pelo Duktape
+    entry = entry_name(meta)
+    code_path = folder / entry
+    if not code_path.is_file():
+        die(f"{folder}: precisa conter app.json e {entry}")
+    app1 = entry.endswith(".clrn")
+    if app1:
+        # O firmware so aceita esse nome literal (AppManifest.h: validEntryName)
+        if entry != "main.clrn":
+            die(f"{folder}: APP1: a entrada tem que se chamar main.clrn (veio {entry})")
+        if api < 70:
+            die(f"{folder}: APP1 ({entry}) exige api >= 70 no app.json")
+        if "main.js" in snap or (folder / "main.js").is_file():
+            die(f"{folder}: APP1 com {entry} nao leva main.js")
+    main_src = ""
+    if not app1:
+        main_src = snap[entry].decode("utf-8", "replace") if entry in snap \
+            else code_path.read_text(encoding="utf-8", errors="replace")
     if api == 5 and "keypad" not in main_src:
         avisos.append("declara api 5 mas nao usa keypad*")
 
@@ -606,18 +672,18 @@ def validate(folder: Path, strip=True, snapshot=None):
     # ocupa a RAM de compile no device. Contada pelo tamanho ENXUTO (como o
     # publish sobe e o aparelho compila) — ver docstring. Assets (nao-.js)
     # tem tetos proprios.
-    extras = package_files(folder)
+    extras = package_files(folder, entry)
     if len(extras) > MAX_EXTRA_FILES:
         die(f"{folder}: {len(extras)} arquivos extras (max {MAX_EXTRA_FILES})")
 
     def fonte_de(n, p):
         """Bytes do SNAPSHOT quando o publish os trouxe; o Path do disco caso
         contrario (validate direto, --dry sem snapshot). O publish passa os
-        EXTRAS junto com app.json/main.js: validar tetos/lint sobre bytes do
+        EXTRAS junto com app.json/entrada: validar tetos/lint sobre bytes do
         disco e subir bytes de outro instante reabria o TOCTOU pela metade."""
         return snap[n] if n in snap else p
 
-    js_fontes = [("main.js", fonte_de("main.js", code_path), code_path)]
+    js_fontes = [] if app1 else [(entry, fonte_de(entry, code_path), code_path)]
     js_fontes += [(n, fonte_de(n, p), p) for n, p in extras.items()
                   if n.endswith(".js")]
     # globais que os modulos do pacote leem: o main.js nao pode renomea-los
@@ -625,63 +691,65 @@ def validate(folder: Path, strip=True, snapshot=None):
     reserved = free_names([f for _, f, _ in js_fontes[1:]]) if strip else set()
     js_por_nome = {}
     for nome, fonte, caminho in js_fontes:
+        modulo = nome != entry  # so a entrada tem o topo no escopo global
         if isinstance(fonte, bytes):  # snapshot do publish: enxuta esses bytes
-            js_por_nome[nome] = len(strip_js(caminho, fonte, reserved=reserved)) \
+            js_por_nome[nome] = len(strip_js(caminho, fonte, reserved=reserved,
+                                             modulo=modulo)) \
                 if strip else len(fonte)
         else:
-            js_por_nome[nome] = len(strip_js(fonte, reserved=reserved)) if strip \
+            js_por_nome[nome] = len(strip_js(fonte, reserved=reserved,
+                                             modulo=modulo)) if strip \
                 else fonte.stat().st_size
-    main_enxuto = js_por_nome["main.js"]
+    main_enxuto = js_por_nome.get(entry, 0)
     js_sum = sum(js_por_nome.values())
     assets_total = 0
     native_total = 0
-    requires_ok = "native" in (meta.get("requires") or [])
+    largest_bss_end = 0
+    s31_only = "psram" in requires and meta.get("boards") == ["guition-s31"]
+    if app1:
+        # A entrada E o modulo nativo do jogo: cabecalho APP1 sao, requires
+        # native+psram e exclusivo da S31 — as mesmas regras do hub 0.15.18
+        raw_entry = snap.get(entry)
+        ok, _chip, bss_end, why = clrn_header(
+            raw_entry if raw_entry is not None else code_path.read_bytes(), app=True)
+        if not ok:
+            die(f"{folder}: {entry} e modulo APP1 invalido ({why})")
+        for need in ("native", "psram"):
+            if need not in requires:
+                die(f"{folder}: {entry} e modulo APP1 mas o app.json nao declara "
+                    'requires: ["psram", "native"]')
+        if meta.get("boards") != ["guition-s31"]:
+            die(f"{folder}: APP1 e exclusivo da Guition S31: declare "
+                'boards ["guition-s31"] no app.json')
+        s31_only = True
+        native_total = len(raw_entry) if raw_entry is not None else code_path.stat().st_size
+        largest_bss_end = bss_end
     for n, p in extras.items():
         if not FILE_NAME_RE.match(n) or p.suffix.lower() not in ASSET_EXTS:
             die(f"{folder}: arquivo extra invalido: {n} "
                 f"(nome [A-Za-z0-9._-], extensoes: {', '.join(ASSET_EXTS)})")
         raw_n = snap.get(n)
         size_n = len(raw_n) if raw_n is not None else p.stat().st_size
-        # Blob nativo (API 57): .bin com magic "CLRN" ganha teto proprio e
-        # sai do total de assets; exige requires "native" e cabecalho sao
+        # Blob nativo (API 57): .bin/.clrn com magic "CLRN" ganha teto proprio
+        # e sai do total de assets; exige requires "native" e cabecalho sao
         # (o mesmo sanity que o loader faz no device — recusar no publish
         # poupa o autor de descobrir no aparelho)
-        if n.endswith(".bin") and size_n >= 96:
-            head = raw_n[:128] if raw_n is not None else p.open("rb").read(128)
-            if head[:4] == b"CLRN":
-                hsize = int.from_bytes(head[4:8], "little")
-                bsize = int.from_bytes(head[8:12], "little")
-                chip = int.from_bytes(head[12:16], "little")
-                bapi = int.from_bytes(head[16:20], "little")
-                cnt = int.from_bytes(head[20:24], "little")
-                chip_ok = chip in (0, 1) or (chip == 2 and hsize == 128 and
-                                             int.from_bytes(head[76:80], "little") == 0)
-                ok_h = hsize in (96, 128) and chip_ok and \
-                    bapi <= MAX_API_LEVEL and 1 <= cnt <= 8
-                if ok_h and hsize == 96:
-                    # v1: so a imagem; tabela/savestate inexistentes
-                    ok_h = bsize == size_n - 96
-                elif ok_h:
-                    # v2: imagem + tabela de relocs no fim do arquivo
-                    bss_off = int.from_bytes(head[56:60], "little")
-                    reloc_off = int.from_bytes(head[64:68], "little")
-                    reloc_n = int.from_bytes(head[68:72], "little")
-                    ok_h = (reloc_n <= 16384 and
-                            bsize == size_n - 128 - 4 * reloc_n and
-                            reloc_off == 128 + bsize and
-                            bss_off >= bsize)
+        if n.lower().endswith((".bin", ".clrn")) and size_n >= 96:
+            blob_n = raw_n if raw_n is not None else p.read_bytes()
+            if blob_n[:4] == CLRN_MAGIC:
+                ok_h, chip, bss_end, why = clrn_header(blob_n)
+                if bss_end:
+                    largest_bss_end = max(largest_bss_end, bss_end)
                 if not ok_h:
-                    die(f"{folder}: {n} e blob CLRN com cabecalho invalido "
-                        f"(hsize={hsize} blob={bsize} chip={chip} api={bapi} "
-                        f"entradas={cnt}; max api {MAX_API_LEVEL})")
-                if not requires_ok:
+                    die(f"{folder}: {n} e blob CLRN com cabecalho invalido ({why})")
+                if "native" not in requires:
                     die(f"{folder}: {n} e blob nativo (CLRN) mas o app.json "
                         f"nao declara requires: [\"native\"]")
-                if size_n > MAX_NATIVE_FILE:
-                    die(f"{folder}: {n} tem {size_n}B (blob nativo max "
-                        f"{MAX_NATIVE_FILE}B)")
+                s31_only = s31_only and chip == 2
                 native_total += size_n
                 continue
+        if n.lower().endswith(".clrn"):
+            die(f"{folder}: {n} sem a assinatura CLRN")
         if size_n > MAX_ASSET_FILE:
             die(f"{folder}: {n} tem {size_n}B (max {MAX_ASSET_FILE}B)")
         if n.endswith(".js"):
@@ -692,9 +760,14 @@ def validate(folder: Path, strip=True, snapshot=None):
             assets_total += size_n
     if assets_total > MAX_ASSETS_TOTAL:
         die(f"{folder}: assets somam {assets_total}B (max {MAX_ASSETS_TOTAL}B)")
-    if native_total > MAX_NATIVE_TOTAL:
+    # Um unico modulo Xtensa em qualquer posicao restaura o teto comum.
+    native_limit = S31_NATIVE_TOTAL if s31_only else MAX_NATIVE_TOTAL
+    if native_total > native_limit:
         die(f"{folder}: blobs nativos somam {native_total}B "
-            f"(max {MAX_NATIVE_TOTAL}B)")
+            f"(max {native_limit}B)")
+    span_limit = S31_NATIVE_TOTAL if s31_only else MAX_NATIVE_SPAN
+    if largest_bss_end > span_limit:
+        die(f"{folder}: modulo excede {span_limit} B de imagem + BSS")
 
     # Dependencias compartilhadas (API 30): formato local; existencia no hub
     # e a soma das deps no teto sao checadas no cmd_publish com o indice
@@ -725,7 +798,7 @@ def validate(folder: Path, strip=True, snapshot=None):
             f"\"psram\" em requires no app.json (sem PSRAM a RAM interna "
             f"nao fecha o compile)")
     if main_enxuto > STREAM_SAFE_MAIN_JS and api < 6:
-        die(f"{folder}: main.js enxuto > {STREAM_SAFE_MAIN_JS}B exige api >= 6 no "
+        die(f"{folder}: {entry} enxuto > {STREAM_SAFE_MAIN_JS}B exige api >= 6 no "
             f"app.json (firmware antigo trunca o download em 32KB)")
     if icon_path.is_file():
         isz = icon_path.stat().st_size
@@ -833,12 +906,20 @@ def app_js_md5s(folder):
     """md5 do main.js ENXUTO nos dois modos de strip (canonico e legado) — o
     mesmo par que o deps-status usa. O hub guarda o md5 do que subiu; apps
     publicados antes do jsmin tem o md5 do strip antigo, entao a comparacao
-    aceita os dois. Set vazio = sem main.js.
+    aceita os dois. Set vazio = sem main.js. App APP1 (entrada main.clrn) sobe
+    cru: um md5 so, o do modulo.
     """
-    main = Path(folder) / "main.js"
+    entry = "main.js"
+    try:
+        entry = entry_name(json.loads((Path(folder) / "app.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    main = Path(folder) / entry
     if not main.is_file():
         return set()
-    return strip_md5s(main)
+    if entry.lower().endswith(".clrn"):
+        return {hashlib.md5(main.read_bytes()).hexdigest()}
+    return strip_md5s(main, modulo=False)
 
 
 def pending_apps(hub_apps, local_apps, md5s_of=app_js_md5s):
@@ -999,23 +1080,32 @@ def cmd_publish(args):
         chamador seguir com as demais pastas."""
         nonlocal hub_deps
         folder = Path(folder).expanduser().resolve()
-        if not (folder / "app.json").is_file() or not (folder / "main.js").is_file():
+        if not (folder / "app.json").is_file():
             # antes do read_bytes cru: sem isto era FileNotFoundError com
             # traceback em vez da mensagem do validate
             die(f"{folder}: precisa conter app.json e main.js")
-        # SNAPSHOT de app.json/main.js: UMA leitura cada, ANTES de tudo —
+        raw_meta = (folder / "app.json").read_bytes()
+        # entrada = "main" do app.json (main.js por padrao, main.clrn no APP1);
+        # app.json ilegivel cai em main.js e o validate morre com o motivo
+        try:
+            entry = entry_name(json.loads(raw_meta.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError):
+            entry = "main.js"
+        code_path = folder / entry
+        if not code_path.is_file():
+            die(f"{folder}: precisa conter app.json e {entry}")
+        # SNAPSHOT de app.json/entrada: UMA leitura cada, ANTES de tudo —
         # validate, guarda de arvore suja, tetos e zip trabalham sobre os
         # MESMOS bytes (a bancada anda em voo: app.json trocado no meio do
         # publish nao pode validar uma versao e subir outra)
-        raw_meta = (folder / "app.json").read_bytes()
-        raw_main = (folder / "main.js").read_bytes()
+        raw_main = code_path.read_bytes()
         # EXTRAS no mesmo snapshot (uma leitura cada, antes do validate):
         # tetos, free-names e zip saem dos bytes que sobem — validar sobre
         # uma leitura do disco e subir outra reabria o TOCTOU pela metade
-        raw_extras = {n: p.read_bytes() for n, p in package_files(folder).items()}
+        raw_extras = {n: p.read_bytes() for n, p in package_files(folder, entry).items()}
         meta, avisos, js_sum, extras = validate(folder, strip=not args.no_strip,
                                                 snapshot={"app.json": raw_meta,
-                                                          "main.js": raw_main,
+                                                          entry: raw_main,
                                                           **raw_extras})
         # fecha o TOCTOU: qualquer mutacao entre a leitura e aqui (bancada
         # paralela, editor salvando) aborta — o que sobe e o que foi checado.
@@ -1027,22 +1117,24 @@ def cmd_publish(args):
         except OSError:
             agora_extras = None
         if (folder / "app.json").read_bytes() != raw_meta or \
-                (folder / "main.js").read_bytes() != raw_main or \
+                code_path.read_bytes() != raw_main or \
                 agora_extras != raw_extras:
-            die(f"{folder.name}: app.json/main.js/extras mudaram durante o publish — rode de novo")
-        # enxuto sai do SNAPSHOT, nao de nova leitura do arquivo
+            die(f"{folder.name}: app.json/{entry}/extras mudaram durante o publish — rode de novo")
+        # enxuto sai do SNAPSHOT, nao de nova leitura do arquivo (modulo APP1
+        # nao tem JS: sobe cru)
         enxutos = {}
         if not args.no_strip:
-            enxutos["main.js"] = strip_js(
-                folder / "main.js", code=raw_main,
-                reserved=free_names([raw_extras[n] for n in extras
-                                     if n.endswith(".js")]))
+            if not entry.lower().endswith(".clrn"):
+                enxutos[entry] = strip_js(
+                    code_path, code=raw_main, modulo=False,
+                    reserved=free_names([raw_extras[n] for n in extras
+                                         if n.endswith(".js")]))
             for n, p in extras.items():
                 if n.endswith(".js"):
                     enxutos[n] = strip_js(p, code=raw_extras[n])
             js_sum = sum(len(b) for b in enxutos.values())
         blobs = {"app.json": raw_meta,
-                 "main.js": raw_main}
+                 entry: raw_main}
         # --private/--tenant: o app.json versionado continua publico (o repo
         # publico nao carrega visibilidade de vertical); a CLI injeta na
         # COPIA que sobe — o hub grava em content/private e exige token.
@@ -1076,7 +1168,7 @@ def cmd_publish(args):
         # guarda de arvore suja (mesma do publish-dep): so sobe conteudo
         # COMMITADO — publish de app com WIP no main.js embarcaria trabalho
         # que o autor nem terminou (quase aconteceu com o Arrasa 1.0.0)
-        sobem = [folder / "app.json", folder / "main.js"] + \
+        sobem = [folder / "app.json", code_path] + \
                 [folder / n for n in extras] + \
                 ([folder / "icon.png"] if (folder / "icon.png").is_file() else [])
         suja = git_dirty_files(sobem)
@@ -1123,8 +1215,10 @@ def cmd_publish(args):
         if args.dry:
             nextra = f" + {len(extras)} extra(s)" if extras else ""
             ndeps = f" + {len(deps)} dep(s)" if deps else ""
+            tamanho = f"{len(raw_main)}B de modulo nativo" \
+                if entry.lower().endswith(".clrn") else f"{js_sum}B de .js"
             print(f"[dry] {meta['packageName']} v{meta['version']} "
-                  f"({js_sum}B de .js{ndeps}{nextra}) ok")
+                  f"({tamanho}{ndeps}{nextra}) ok")
             return True
 
         with tempfile.TemporaryDirectory() as td:
@@ -1132,10 +1226,10 @@ def cmd_publish(args):
             with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
                 # tudo do SNAPSHOT (blobs/enxutos): nada relido da arvore
                 zf.writestr("app.json", blobs["app.json"])
-                if "main.js" in enxutos:
-                    zf.writestr("main.js", enxutos["main.js"])
+                if entry in enxutos:
+                    zf.writestr(entry, enxutos[entry])
                 else:
-                    zf.writestr("main.js", blobs["main.js"])
+                    zf.writestr(entry, blobs[entry])
                 if "icon.png" in blobs:
                     zf.writestr("icon.png", blobs["icon.png"])
                 for n in extras:
@@ -1431,7 +1525,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("publish", help="publica um ou mais pacotes")
-    p.add_argument("folders", nargs="+", help="pastas com app.json + main.js")
+    p.add_argument("folders", nargs="+",
+                   help="pastas com app.json + main.js (ou main.clrn, jogo APP1)")
     p.add_argument("--dry", action="store_true", help="so valida, nao envia")
     p.add_argument("--force", action="store_true",
                    help="republica mesmo com version <= a do hub")

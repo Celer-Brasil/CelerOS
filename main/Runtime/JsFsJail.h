@@ -140,6 +140,9 @@ inline bool fsPathAllowed(const char* path) {
         "/local/config_install_sd.txt",
         "/local/notifications.txt",
     };
+    // Valores do Storage que nao couberam na NVS (Utils/AppStore.cpp): cada
+    // app so ve os seus, e pela API Storage.
+    if (strncmp(path, "/local/storage", 14) == 0 && (path[14] == '\0' || path[14] == '/')) return false;
     for (const char* p : kProtected) {
         // tambem o ".tmp" da escrita atomica (writeTextFile escreve ao lado
         // e renomeia por cima: o app nao pode plantar o tmp)

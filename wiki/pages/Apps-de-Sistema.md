@@ -2,20 +2,22 @@
 
 [English](/Celer-Brasil/CelerOS/wiki/System-Apps) | **Português (BR)**
 
-Os apps de sistema do CelerOS são **JavaScript** (ES5, Duktape) e moram na
-partição LittleFS, montada em `/local` — o firmware carrega só o core. Isso
-cortou ~330 KB da imagem da CYD e virou o padrão da casa: os 18 apps em
-`data/apps/` são todos JS (App Store, Barebone, Celer Agent, Chat IA,
-HTTP Demo, Help, Installer, Matilha, Nucleo, Qwen, Regras, Settings,
-Snake, Terminal, Touch Test, Watchface, Web Server, WiFi) — a Matilha
-(API 27) é o painel da matilha: liga a
-malha, mostra os membros com o papel de cada um, mensagens diretas e o
-handoff da música itinerante; o WiFi (`celeros.wifi`, API 52) é o app de
-setup de WiFi que o firmware abre por `System.openWifiSetup()`. Placas
-podem acrescentar os seus por cima (overlay): Dog Face no
-dog; Alarmes, Atividade, Celular, Clima, Musica e Timer no watch;
-**Controle BT** (o driver residente de gamepad/teclado BLE, API 61) na
-SmartDisplay e no watch.
+Os apps de sistema são escritos em JavaScript (ES5, Duktape) e ficam na
+partição LittleFS, montada em `/local`. A lista `factory_apps` de cada placa
+em [boards.json](https://github.com/Celer-Brasil/CelerOS/blob/main/boards/boards.json)
+seleciona os pacotes de `data/apps/` e `boards/<placa>/data/apps/`.
+
+* Placas com tela recebem Loja, Ajustes, Wi-Fi e Núcleo. Wi-Fi e Núcleo
+  ficam dentro de Ajustes. O instalador acompanha os modelos com SD habilitado.
+* A seleção por hardware inclui os painéis de servidor web e Controle BT,
+  Dog Face no cão e Watchface, Celular, Alarmes e Timer no relógio.
+* DevKit e ESP32-CAM saem sem apps. O DevKit S3 leva só o driver USB HID.
+
+A imagem inclui as versões dos módulos indicadas em `deps.json` e os ícones
+necessários. Apps opcionais como Terminal, Celer Agent e as demonstrações
+continuam disponíveis no código-fonte. Instale um pacote pela Loja quando
+estiver no catálogo ou pelo `celerctl`. Atualizar o firmware por OTA preserva
+os apps existentes.
 
 ## Layout
 

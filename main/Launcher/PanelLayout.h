@@ -62,10 +62,13 @@ enum class Action { None, Expand, Collapse, Close };
 
 // O gesto que chega ao topo rolando a lista nao pode tambem expandir.
 // Usar a posicao no PRESS. Soltar sobre um atalho nao e clicar nele.
-inline Action vertical(bool expanded, bool down, bool inList, bool atTop, bool scrollable) {
+// Como no Android: arrastar para cima fecha a bandeja mesmo com a lista
+// rolavel, desde que o dedo pouse com ela ja no fim.
+inline Action vertical(bool expanded, bool down, bool inList, bool atTop, bool scrollable,
+                       bool atBottom = false) {
     if (expanded) return down ? Action::None : Action::Collapse;
     if (down) return !inList || atTop ? Action::Expand : Action::None;
-    return !inList || !scrollable ? Action::Close : Action::None;
+    return !inList || !scrollable || atBottom ? Action::Close : Action::None;
 }
 
 inline int reveal(int scroll, int top, int height, int viewport) {

@@ -243,6 +243,19 @@ int main() {
     for (int i = 0; i < 6; ++i) timersTick(ctx, clockMs, 8);
     eval(svc, "order.replace(/B/g,'').slice(0,7)==='0123456'");
 
+    // Doze donos possiveis: o pool dos servicos passa de 8 e para em 16, o do
+    // app segue em 8. Todos os 16 disparam.
+    timersResetSvc();
+    timersSvcHooks(nullptr, nullptr, nullptr);
+    eval(svc, "order='';var ids=0;for(var i=0;i<16;++i)"
+              "if(timeout(function(){order+='t'},10)>0)++ids;ids===16");
+    eval(ctx, "timeout(function(){},10)===0");
+    clockMs += 10;
+    for (int i = 0; i < 16; ++i) timersTick(ctx, clockMs, 8);
+    eval(svc, "order.length===16");
+    timersResetSvc();
+    timersSvcHooks(nullptr, nullptr, nullptr);
+
     // Atraso desempata, inclusive com slots reutilizados. Cancelar no
     // callback tira o outro timer da selecao ainda neste giro.
     timersClearCtx(ctx);

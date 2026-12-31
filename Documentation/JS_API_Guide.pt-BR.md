@@ -10,7 +10,7 @@ hardware do ESP32.
 ---
 ## Versão do Runtime JS do CelerOS
 ### Runtime JS: v1.0.0
-### Nível de API: 70
+### Nível de API: 71
 ---
 
 ## 1. Especificações do Motor e Compatibilidade ECMAScript
@@ -1161,6 +1161,19 @@ primeiro sucesso e, depois de 5 erros seguidos, recusa tentativas por 30 s
 (o castigo dobra a cada erro, até 15 min). `pinState()` retorna `0` (sem PIN), `1` (ativo) ou `2` (corrompido —
 flag setada sem arquivo; a UI deve pedir redefinição).
 
+#### `System.memoryInfo()` → object (API 71)
+
+Opcional em placas com PSRAM e serviços de apps. Exige `system` em primeiro plano.
+Retorna `internalFree`, `internalLargest`, `psramFree`, `psramLargest` e `arenaBytes` em bytes.
+O último valor soma as arenas reservadas para serviços, sem as alocações diretas. `fragmentation` é a porcentagem inteira da PSRAM livre fora do maior bloco alocável (zero quando cheia). Pode incluir regiões distintas. `attempts`, `recovered` e `pauses` contam novas tentativas, sucessos e pausas automáticas desde o boot.
+Cada item de `services` traz `pkg`, `name`, `running`, `paused`, `protected`, `restartable` e `idleMs` (desde a carga ou o último callback).
+
+#### `System.setServiceRunning(pkg, enable)` → bool (API 71)
+
+Mesma disponibilidade de `memoryInfo`. Solicita início ou parada manual. Devolve false para serviço protegido, pacote desconhecido, estado inalterado ou atualizador ocupado. O host aplica a mudança entre callbacks. A parada manual dura até o próximo início ou reboot.
+
+Um serviço não essencial pode declarar `"serviceRestartable": true` na raiz do app.json se puder perder todo o estado volátil entre callbacks. Sob pressão de memória, pode ser descarregado e depois iniciado do zero. O atualizador da Loja também participa. Donos de periféricos e demais serviços de sistema ficam de fora. Verifique a disponibilidade antes de chamar os dois métodos.
+
 #### `System.webAuthInfo()` / `System.webAuthSetPass(senha)`
 Credenciais do servidor web (Basic Auth desde a 1.3 — toda rota exige a
 senha). `webAuthInfo()` → `{user, pass}` para exibição ao dono do aparelho;
@@ -1386,9 +1399,11 @@ Em **Ajustes > Tela > Barra de navegação**, a escolha vale na próxima abertur
 - **Fixa** reserva espaço abaixo do conteúdo. Desenho, toque, multitoque e
   teclado acoplado compartilham a área útil. Continue usando 240×320, sem
   descontar a barra manualmente.
-- **Automática** usa a tela inteira. Deslize para cima a partir do centro
-  da borda inferior para exibir os botões. A barra se oculta após três
-  segundos sem interação. O canvas nativo usa sempre esse modo.
+- **Automática** usa a tela inteira. Deslize para cima a partir da borda
+  inferior, em qualquer ponto da largura, para exibir os botões, como no gesto
+  de navegação de um tablet Android. A barra se oculta após três segundos sem
+  interação. Com a barra oculta, o toque que nasce nessa faixa de baixo é do
+  sistema: mantenha controles acima dela. O canvas nativo usa sempre esse modo.
 
 `System.getInfo().navigationBarHeight` informa a altura física da barra nos
 aparelhos compatíveis. `appHeight` informa a altura útil em pixels, inclusive
@@ -1409,19 +1424,22 @@ não do código:
   menus/listas/formulários — Settings, App Store, Terminal.
 - **Retrátil (padrão)** — sem o campo `topbar`: o app roda em **tela cheia**
   (canvas 1:1 sobre o painel inteiro, como os apps pré-topbar). Deslizar o
-  dedo de cima para baixo no **terço direito** da borda superior revela a
-  faixa por **3 segundos**; todo o gesto de revelar é consumido pelo sistema —
-  o app nunca vê o press/release dele. Ideal para jogos (Snake, 2048, Breakout).
+  dedo de cima para baixo na **borda superior**, em qualquer ponto da largura,
+  revela a faixa por **3 segundos**; todo o gesto de revelar é consumido pelo
+  sistema — o app nunca vê o press/release dele. Ideal para jogos (Snake, 2048,
+  Breakout).
 
 Notas:
 
 - No modo fixa, toques na faixa nunca chegam ao app; no retrátil, apenas
   enquanto ela está visível (X incluído — dispara no release, com debounce).
-- Com gestos de relógio ativos (placas com touch), a borda de cima é dividida
-  em terços: a esquerda abre os **ajustes rápidos** e o centro a **central de
-  notificações** (ambos saem do app pelo caminho limpo do X); o terço direito
-  é da revelação retrátil. Jogos não devem depender de arrastos para baixo
-  que começam nos terços esquerdo/central da faixa do topo.
+- Com gestos de relógio ativos (placas com touch), a borda de cima é a bandeja
+  do sistema, como no Android: puxar para baixo abre a **central de
+  notificações** e sai do app pelo caminho limpo do X; na central, outro puxão
+  para baixo abre os **ajustes rápidos**. Com a faixa retrátil oculta, o
+  primeiro puxão só a revela (como no modo imersivo do Android) e o seguinte
+  abre a bandeja, então um jogo nunca perde um arrasto para baixo que começa no
+  topo. A borda de baixo nunca é painel: é da navegação.
 - Em placas com PSRAM a faixa é composta dentro do quadro (sem flicker; ao
   esconder, a área volta atomically no próximo push). Na CYD (desenho direto) a faixa só é
   desenhada quando muda, e o display fica recortado abaixo dela — o app não
@@ -1705,6 +1723,10 @@ setTimeout(function () {
   callback (mesma política de qualquer binding). Interval atrasado dispara
   **uma vez** na cedida seguinte (catch-up sem rajada).
 - Os timers morrem com o app — nada atravessa apps.
+- Serviços em segundo plano dividem um pool próprio de 16 timers.
+- Recursão funda demais para a pilha da placa (JSON muito aninhado, regexp
+  longa, callback que chama a si mesmo) lança `RangeError`, que o app pode
+  capturar.
 
 #### `setTimeout(fn, ms)` / `global.setTimeout(fn, ms)` -> Number
 Agenda `fn` uma vez, `ms` milissegundos depois (piso de 10 ms). Devolve o id
@@ -1738,9 +1760,11 @@ Storage.clear();                       // apaga TUDO do app
   `\0` preservados); números e booleanos são serializados (`get` devolve
   **sempre string** — `""` quando ausente e sem default; converta de volta
   com `parseInt`/`parseFloat`).
-- `set` devolve `false` quando gravar deixaria a NVS sem a folga reservada
-  ao sistema (credenciais WiFi, calibração, ajustes) — a partição é pequena
-  (~20 KB) e compartilhada.
+- A partição NVS é pequena (~20 KB) e compartilhada com o sistema
+  (credenciais WiFi, permissões concedidas, ajustes). O valor que invadiria a
+  folga do sistema vai para um arquivo protegido em `/local`; a API é a mesma.
+  `set` só devolve `false` quando `/local` também está cheio: **confira**
+  antes de dizer ao usuário que os dados foram salvos.
 - `packageName` com mais de 11 caracteres usa um namespace por hash do nome
   completo (antes o nome era cortado e `celeros.notes`/`celeros.notepad`
   dividiam dados); os dados do namespace antigo são copiados na primeira
@@ -2090,8 +2114,8 @@ para o slot `0` como alarme de uma vez, agora persistente.
 
 - **Retorna:** `Integer` — notificações não lidas (sem permissão; o conteúdo
   continua exigindo `"system"` via `System.notifications()`). Viram lidas
-  quando o usuário abre a central de notificações (relógio: arrastar para
-  cima a partir da borda de baixo).
+  quando o usuário abre a central de notificações (puxar para baixo a partir
+  da borda de cima).
 
 `System.getInfo()` também ganha `screenW` / `screenH`: o tamanho físico do
 vidro, para apps que desenham geometria (ex.: ponteiros analógicos) e
@@ -4161,14 +4185,18 @@ Formato do blob (`tools/native/build_core.py` constrói e valida):
   `uint32_t fn(void* scratch, int32_t a0, int32_t a1)` — o `scratch` é a
   região logo após o código no mesmo bloco, dona do loader.
 
-Na Guition S31, o CLRN v2 usa cabeçalho de 128 bytes. O carregador de
-bancada atualizado aceita imagens executáveis de até 1 MiB por módulo.
-Versões anteriores da S31 e o Xtensa mantêm o limite de 512 KiB por
-imagem. O bloco contíguo de PSRAM para imagem e BSS continua limitado
-a 4 MiB por módulo e é alocado sob demanda. Na instalação direta no SD,
-apps RV32 exclusivos da S31 que exigem `native` e `psram` admitem até
-1 MiB na soma dos arquivos nativos, incluindo cabeçalhos e tabelas de
-relocação. O hub mantém o limite de 512 KiB.
+Na Guition S31, o carregador atualizado aceita até 12 MiB por módulo
+CLRN v2, contando imagem, alinhamento e BSS. A alocação depende do maior
+bloco contíguo livre de PSRAM. As versões anteriores limitam a imagem a
+512 KiB ou 1 MiB e o bloco a 4 MiB. O Xtensa mantém 512 KiB e 4 MiB.
+
+O Hub 0.15.17 e o verificador local aceitam **12 MiB no total** de arquivos
+nativos quando `boards` é exatamente `["guition-s31"]`, `requires` inclui
+`native` e `psram` e todos os módulos CLRN são RV32. A soma inclui cabeçalhos
+e relocações. Os demais pacotes mantêm o limite de 512 KiB.
+Na S31 com PSRAM, `System.installZip` admite até 12 MiB por arquivo
+`.bin` ou `main.clrn` e 13,5 MiB no total após a descompactação.
+O armazenamento interno pode ser menor. Para pacotes grandes, use o SD.
 
 #### `System.nativeLoad(path[, scratchKB])` → Integer (API 57, SPIKE)
 Lê o arquivo do blob (mesma jail do `FS.readFile`), valida o cabeçalho

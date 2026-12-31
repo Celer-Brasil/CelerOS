@@ -24,6 +24,9 @@ public:
     // e desfaz brilho/volume/auto-brilho/tempo de tela que um app SEM
     // "system" mudou (so ao vivo — nao persistem nem vazam para o launcher)
     static void appExitCleanup();
+#if CONFIG_CELEROS_NATIVE_APPS
+    static bool runNativeApp(const char* path);
+#endif
     // Apaga o Storage (NVS) de um pacote — desinstalacao pelo launcher
     static bool storageClearPackage(const std::string& pkg);
     // Acesso NATIVO a Storage de um pacote (API 56): o UpdateService escreve
@@ -666,6 +669,8 @@ public:
     static duk_ret_t js_appOpen(duk_context *ctx);
     static duk_ret_t js_updateBusy(duk_context *ctx);
     static duk_ret_t js_shellActive(duk_context *ctx);
+    static duk_ret_t js_memoryInfo(duk_context *ctx);
+    static duk_ret_t js_setServiceRunning(duk_context *ctx);
     static duk_ret_t js_syncTime(duk_context *ctx);
     static duk_ret_t js_timeValid(duk_context *ctx);
     static duk_ret_t js_persistTime(duk_context *ctx);

@@ -17,6 +17,9 @@
 #include "AudioPlayer.h"
 #include "BoardIO.h"
 #include "Boards/Board.h"
+#if CONFIG_CELEROS_LP_MIX
+#include "LpMix.h"
+#endif
 
 namespace MusicSynth {
 namespace {
@@ -163,6 +166,9 @@ void taskFunc(void*) {
         int stalls = 0;  // writes sem progresso seguidos (vigia do canal)
         for (;;) {
             xSemaphoreTake(mu(), portMAX_DELAY);
+#if CONFIG_CELEROS_LP_MIX
+            const bool newSong = s_songPending;
+#endif
             if (s_songPending) {
                 s_songPending = false;
                 if (MusicEngine::compile(s_song, rate, s_compiled)) {
@@ -193,8 +199,17 @@ void taskFunc(void*) {
             const int32_t master = BoardIO::volumePct() * 200;  // = Renderer::reset
             if (musicOn) {
                 s_renderer.master = master;
+#if CONFIG_CELEROS_LP_MIX
+                static_assert(kFrames == MIX_FRAMES);
+                if (newSong) LpMix::start(rate);
+                LpMix::render(s_renderer, s_mono);
+#else
                 s_renderer.render(s_mono, kFrames);
+#endif
             } else {
+#if CONFIG_CELEROS_LP_MIX
+                LpMix::stop();
+#endif
                 for (uint32_t i = 0; i < kFrames; i++) s_mono[i] = 0;
             }
             if (s_sfx.active()) s_sfx.mix(s_mono, kFrames, master);
@@ -234,6 +249,9 @@ void taskFunc(void*) {
             }
         }
 
+#if CONFIG_CELEROS_LP_MIX
+        LpMix::stop();
+#endif
         if (!wireless && bp.audioPaPin >= 0) digitalWrite(bp.audioPaPin, LOW);
         if (hasCodec) bp.audioCodecSleep();
         if (!keep) {  // canal por musica (codec): desmonta e solta os pinos

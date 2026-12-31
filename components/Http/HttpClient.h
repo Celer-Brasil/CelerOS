@@ -210,6 +210,9 @@ public:
      */
     HttpClient& setBodySink(BodySink sink);
 
+    /** @brief Content-Length da resposta em curso (-1 = desconhecido); valido dentro do sink. */
+    int64_t contentLength() const { return _contentLength; }
+
     /**
      * @brief One-shot callback with the response status, right before the
      *        first body byte reaches the sink/body.
@@ -258,7 +261,7 @@ public:
      * @return HttpResponse with result.
      */
     HttpResponse post(const std::string& url, 
-                      const std::string& body = "",
+                      std::string_view body = "",
                       const std::string& contentType = "application/x-www-form-urlencoded");
 
     /**
@@ -277,7 +280,7 @@ public:
      * @return HttpResponse with result.
      */
     HttpResponse put(const std::string& url,
-                     const std::string& body = "",
+                     std::string_view body = "",
                      const std::string& contentType = "application/x-www-form-urlencoded");
 
     /**
@@ -302,7 +305,7 @@ public:
      * @return HttpResponse with result.
      */
     HttpResponse patch(const std::string& url,
-                       const std::string& body = "",
+                       std::string_view body = "",
                        const std::string& contentType = "application/json");
 
     /**
@@ -313,7 +316,7 @@ public:
      * @return HttpResponse with result.
      */
     HttpResponse request(HttpMethod method, const std::string& url, 
-                         const std::string& body = "");
+                         std::string_view body = "");
 
     /**
      * @brief Download a URL to a file, streaming (low memory footprint).

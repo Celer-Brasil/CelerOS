@@ -18,9 +18,54 @@ Para instalar apenas os dados adicionais, preserve o caminho a partir da raiz do
 
 O [HyperCore](https://github.com/Celer-Brasil/CelerOS-OpenApps/tree/main/tools/native/hypersomnia/original/README.md) depende do serviço de arena de um firmware de bancada separado. O [adaptador SMB](smb/README.md) usa um cartucho pessoal e gera apenas um pacote local.
 
+## Aplicativo APP1 na S31
+
+O perfil experimental `boards/guition-s31/sdkconfig.app` complementa `sdkconfig.clrn` na bancada. Requer UI, PSRAM executável e módulos confiáveis. O firmware padrão deixa `CONFIG_CELEROS_NATIVE_APPS` desligado. O aplicativo roda com privilégios do firmware.
+
+No manifesto, use `"main": "main.clrn"`, `"topbar": false` e `"requires": ["psram", "native"]`. Compile com `build_core.py --app --target esp32s31 --compact core_app`. A imagem CLRN v2 tem uma entrada, com marcador APP1 no deslocamento 112. O carregador distingue essa entrada dos módulos auxiliares de JavaScript.
+
+Implemente `extern "C" uint32_t core_app(CelerAppFrame*)` com [celer_app.h](common/celer_app.h). A cada chamada, valide a versão e o tamanho da estrutura. Desenhe no framebuffer RGB565 com o stride informado e informe a área alterada em coordenadas semiabertas. A saída 0 continua, 1 encerra e os demais valores indicam falha. O sistema trata a apresentação e a saída por dois dedos. Para persistir o registro do pacote, termine `storage` com NUL e marque `save`. A entrada APP1 dispensa a criação do heap Duktape do aplicativo.
+
+### Reservas opcionais de PSRAM no APP1 RV32
+
+O empacotador de jogos 3D da C3D pode anexar à BSS até duas reservas que o [carregador](../../main/Runtime/NativeAppArena.h) aloca separadamente. Isso permite abrir um jogo mesmo quando nenhum bloco livre comporta a imagem e a BSS juntas. O aplicativo continua sujeito ao teto combinado de 12 MiB. O total de PSRAM livre e os tamanhos dos blocos disponíveis limitam a execução.
+
+O cabeçalho v2 mantém `APP1` no byte 112 e o campo de `JOB1` no 124. Os bytes 116 a 123 contêm `RAM1` e o tamanho de uma reserva em bytes (uint32 little-endian), ou `RAM2` e dois tamanhos em unidades de 256 bytes (uint16 little-endian). Cada reserva começa em um múltiplo de 64 bytes e ocupa uma faixa consecutiva no fim da BSS. A primeira fica depois dos 4 KiB do quadro APP1 em scratch. A segunda recebe uma alocação própria. Os pedidos são feitos do maior para o menor.
+
+O empacotador acrescenta as reservas após a linkedição. Referências relativas ao PC continuam no bloco principal. Cada reserva recebe exatamente uma relocação de dados para seu endereço inicial. O ponteiro fica depois de uma marca `RAM1` e do tamanho em bytes no descritor da imagem. A verificação de integridade cobre os descritores e a tabela de relocações. O carregador recusa a divisão se os descritores não corresponderem aos tamanhos. Se faltar memória durante a reserva dos blocos, libera os pedidos parciais e tenta o layout contíguo. Firmwares anteriores que aceitam APP1 usam o layout contíguo do mesmo pacote. O log `[Native] RAM2` confirma o uso das duas reservas.
+
+### Leitura de recursos no APP1
+
+O perfil de bancada com `CONFIG_CELEROS_NATIVE_APPS` fornece o sufixo opcional `CelerAppFrameAssets` de [celer_app.h](common/celer_app.h). Verifique se `frame->bytes >= sizeof(CelerAppFrameAssets)`, se `assetAbi == CELER_APP_ASSETS_V1` e se `loadAsset` está disponível. Os campos de trabalho paralelo podem ser nulos. A leitura independe de `JOB1`.
+
+Chame `loadAsset(assetCtx, offset, length, crc)` somente da tarefa principal do aplicativo. O primeiro intervalo de 128 KiB corresponde a `assets.bin` na pasta do módulo e o seguinte a `assets1.bin`. Uma leitura pode cruzar o limite. O CRC é o CRC32 de zlib dos bytes gravados. A função devolve um ponteiro de leitura temporário em PSRAM, válido até a próxima leitura ou o fim da chamada de quadro. Arquivo ausente, dados incompletos, faixa inválida, memória insuficiente ou CRC divergente resultam em ponteiro nulo. O aplicativo não deve reter nem liberar esse ponteiro.
+
 ## Interface CIO1
 
 No CelerOS 1.20.0, `build_core.py --io` marca o cabeçalho CLRN v2 no byte 112. Confira o marcador e o tamanho da [tabela CelerIO](common/celer_io.h) no início da memória de trabalho antes de usá-la. Cada módulo pode abrir um arquivo para leitura por posição nas mesmas pastas permitidas a `nativeLoadFile`. Durante `nativeScreen`, se `forkFrame` devolver zero, desenhe no núcleo atual. Caso contrário, chame `joinFrame` antes de reutilizar os dados do quadro.
+
+### Saída PCM e banco AUD1 no APP1
+
+Com `CONFIG_CELEROS_AUDIO`, confira `frame->bytes >= sizeof(CelerAppFrameAudio)`, `audioAbi == CELER_APP_AUDIO_V1` e os dois callbacks em [celer_app.h](common/celer_app.h). Use apenas na tarefa do tick. O sufixo é opcional e mantém as posições de JOB1, AST1 e multitoque.
+
+A função `soundBank(audioCtx, bytes, crc)` lê de um a seis arquivos contíguos de `sound0.bin` a `sound5.bin` na pasta do módulo. Cada parte anterior à última contém exatamente 128 KiB. Os primeiros quatro bytes do conjunto são `AUD1`. Forneça o tamanho e o CRC32 do conjunto inteiro, incluindo o cabeçalho. O conteúdo após o cabeçalho é interpretado pelo módulo. O sistema guarda a cópia na PSRAM e devolve um ponteiro emprestado somente até o fim do tick. Uma falha devolve nulo. O banco que excede a cota de recursos da Loja requer instalação local no SD.
+
+Use `pcm(audioCtx, samples, count)` com até 4.096 amostras PCM16 mono por chamada a 11.025 Hz. O sistema copia o bloco antes de retornar e informa quantos milissegundos estão na fila. Passe nulo e zero para consultar a fila, ou nulo e -1 para interromper e liberar a saída. O retorno -1 indica falha. O sistema também libera a fila e o banco ao sair do aplicativo.
+
+### Trabalho paralelo opcional na S31
+
+O perfil de bancada `sdkconfig.jobs` habilita `CONFIG_CELEROS_NATIVE_JOBS` somente em builds CLRN da S31. A opção fica desligada por padrão. Aplique o perfil CLRN por último, em um diretório novo. Use apenas módulos confiáveis na bancada, conforme o [aviso sobre PSRAM executável](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs).
+
+```sh
+idf.py -B build-dynamics-game -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/guition-s31/sdkconfig.defaults;boards/guition-s31/sdkconfig.jobs;boards/guition-s31/sdkconfig.clrn" build
+grep -qx 'CONFIG_CELEROS_NATIVE_JOBS=y' build-dynamics-game/sdkconfig
+```
+
+Um módulo CLRN v2 de cálculo solicita a extensão com `CIO1` no deslocamento 112 e `JOB1` no 124, sem `VID1`. O contrato de `forkFrame` e `joinFrame` passa a valer também durante `nativeCall`. A primeira solicitação cria uma tarefa com 12 KiB de pilha no outro núcleo. No perfil JOB1, as pilhas auxiliares de cálculo e vídeo (4 KiB) exigem RAM interna de 8 bits com capacidade DMA. Isso evita a RAM LP na S31. Se faltar memória adequada, o módulo deve executar o trabalho localmente. O proprietário libera a pilha com `vTaskDeleteWithCaps` após a última notificação. `nativeFree` e a saída do app liberam a tarefa. O carregador aguarda o fim do trabalho antes de retornar ao JS. O módulo deve aguardar explicitamente antes de ler resultados ou liberar dados locais.
+
+O callback fica dentro da imagem do módulo, opera sem chamadas ao sistema e não deve compartilhar alocadores ou estado mutável com a tarefa principal. Confira o tamanho de `CelerIO` antes de acessar os ponteiros. Quando `forkFrame` retorna zero, execute a operação localmente. Esse caminho também funciona com as imagens CLRN anteriores.
+
 
 ## Video direto VID1
 
@@ -72,6 +117,15 @@ A estrutura de vídeo mantém o mesmo tamanho. Com `CELER_SCREEN_SWAP` em
 inativo. O firmware aguarda o fim do trabalho no outro núcleo e a confirmação
 de troca da lista GDMA antes de liberar o buffer anterior. Uma cópia DMA2D
 com `celer_video_rows(screen, 0, 0)` também participa da troca.
+
+Na imagem de jogos da S31, com `CONFIG_CELEROS_NATIVE_JOBS`, um módulo
+SWP1 pode definir `screen->flags |= CELER_SCREEN_PIPELINE` no fim de um
+quadro bem-sucedido. O app volta à simulação enquanto a troca está em curso.
+Há somente uma apresentação pendente. O próximo acesso ao buffer inativo,
+a composição de outra imagem, a liberação do módulo ou a saída do app
+aguardam a confirmação da GDMA. O módulo não pode guardar ponteiros do
+quadro. O tempo de `nativeScreen` pode incluir a espera do quadro anterior.
+Sem o pedido ou em firmware antigo, a espera ocorre na própria apresentação.
 
 Repinte todo o retângulo a menos que receba `CELER_SCREEN_RETAINED`.
 Esse bit indica que o alvo contém a cena de **duas** chamadas atrás.

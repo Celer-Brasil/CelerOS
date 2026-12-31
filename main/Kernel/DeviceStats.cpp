@@ -1,9 +1,10 @@
 #include "DeviceStats.h"
 
 // Coleta de uma foto (take) e instrumentacao viva (note*) do profiling do
-// celerctl. Os contadores sao atomics relaxed: chamados de qualquer task
-// (main/launcher, app JS na celerapp, duk allocators) sem lock — diagnostico
-// nao paga sincronizacao.
+// celerctl. No ESP32 cada atomico de 64 bits requer sincronizacao por
+// software. Agrupa os contadores de cada quadro em uma secao critica curta,
+// sem chamadas ao heap, ao relogio ou aos drivers. JS e servicos continuam
+// independentes dos quadros.
 //
 // Nota: toJson fica inline no header (host-testavel); aqui so o que depende
 // de ESP-IDF.
@@ -30,21 +31,12 @@ static_assert(kTaskNameLen >= configMAX_TASK_NAME_LEN,
 
 static std::atomic<uint32_t> s_jsAlive{0};
 static std::atomic<uint32_t> s_jsPeak{0};
-static std::atomic<uint64_t> s_loopBusyUs{0};
-static std::atomic<uint64_t> s_loopTotalUs{0};
-static std::atomic<uint64_t> s_uiFrames{0};
-static std::atomic<uint64_t> s_uiPresents{0};
-static std::atomic<uint64_t> s_uiFrameUs{0};
-// Cada amostra de notePresent ja e uint32_t. So a soma precisa de 64 bits.
-static std::atomic<uint32_t> s_uiFrameUsMax{0};
-static std::atomic<uint64_t> s_kuiPresents{0};
-static std::atomic<uint64_t> s_kuiComposeUs{0};
-static std::atomic<uint64_t> s_kuiPushUs{0};
-static std::atomic<uint64_t> s_kuiMaxUs{0};
-static std::atomic<uint64_t> s_kuiPartial{0};
-static std::atomic<uint64_t> s_kuiFull{0};
-static std::atomic<uint64_t> s_kuiPartComposeUs{0};
-static std::atomic<uint64_t> s_kuiPartPushUs{0};
+static portMUX_TYPE s_frameMux = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t s_loopBusyUs, s_loopTotalUs;
+static uint64_t s_uiFrames, s_uiPresents, s_uiFrameUs;
+static uint32_t s_uiFrameUsMax;
+static uint64_t s_kuiPresents, s_kuiComposeUs, s_kuiPushUs, s_kuiMaxUs;
+static uint64_t s_kuiPartial, s_kuiPartComposeUs, s_kuiPartPushUs;
 static std::atomic<uint32_t> s_svcTicks{0};
 static std::atomic<uint32_t> s_svcOverruns{0};
 static std::atomic<uint32_t> s_svcBusyMsMax{0};
@@ -63,34 +55,34 @@ void noteJsFree() {
 }
 
 void noteLoopIter(uint32_t busyUs, uint32_t totalUs) {
-    s_loopBusyUs.fetch_add(busyUs, std::memory_order_relaxed);
-    s_loopTotalUs.fetch_add(totalUs, std::memory_order_relaxed);
+    portENTER_CRITICAL(&s_frameMux);
+    s_loopBusyUs += busyUs;
+    s_loopTotalUs += totalUs;
+    portEXIT_CRITICAL(&s_frameMux);
 }
 
 void notePresent(uint32_t us, bool pushedFrame) {
-    s_uiPresents.fetch_add(1, std::memory_order_relaxed);
-    s_uiFrameUs.fetch_add(us, std::memory_order_relaxed);
-    uint32_t m = s_uiFrameUsMax.load(std::memory_order_relaxed);
-    while (us > m && !s_uiFrameUsMax.compare_exchange_weak(m, us, std::memory_order_relaxed)) {
-    }
-    if (pushedFrame) s_uiFrames.fetch_add(1, std::memory_order_relaxed);
+    portENTER_CRITICAL(&s_frameMux);
+    ++s_uiPresents;
+    s_uiFrameUs += us;
+    if (us > s_uiFrameUsMax) s_uiFrameUsMax = us;
+    if (pushedFrame) ++s_uiFrames;
+    portEXIT_CRITICAL(&s_frameMux);
 }
 
 void noteKuiFrame(uint32_t composeUs, uint32_t pushUs, bool fullFrame) {
-    s_kuiPresents.fetch_add(1, std::memory_order_relaxed);
-    s_kuiComposeUs.fetch_add(composeUs, std::memory_order_relaxed);
-    s_kuiPushUs.fetch_add(pushUs, std::memory_order_relaxed);
     const uint64_t total = (uint64_t)composeUs + pushUs;
-    uint64_t m = s_kuiMaxUs.load(std::memory_order_relaxed);
-    while (total > m && !s_kuiMaxUs.compare_exchange_weak(m, total, std::memory_order_relaxed)) {
+    portENTER_CRITICAL(&s_frameMux);
+    ++s_kuiPresents;
+    s_kuiComposeUs += composeUs;
+    s_kuiPushUs += pushUs;
+    if (total > s_kuiMaxUs) s_kuiMaxUs = total;
+    if (!fullFrame) {
+        ++s_kuiPartial;
+        s_kuiPartComposeUs += composeUs;
+        s_kuiPartPushUs += pushUs;
     }
-    if (fullFrame) {
-        s_kuiFull.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        s_kuiPartial.fetch_add(1, std::memory_order_relaxed);
-        s_kuiPartComposeUs.fetch_add(composeUs, std::memory_order_relaxed);
-        s_kuiPartPushUs.fetch_add(pushUs, std::memory_order_relaxed);
-    }
+    portEXIT_CRITICAL(&s_frameMux);
 }
 
 void noteSvcTick(uint32_t busyMs, uint32_t budgetMs) {
@@ -152,20 +144,22 @@ bool take(Snapshot& out) {
     out.jsAllocs = s_jsAlive.load(std::memory_order_relaxed);
     out.jsAllocsPeak = s_jsPeak.load(std::memory_order_relaxed);
 
-    out.loopBusyUs = s_loopBusyUs.load(std::memory_order_relaxed);
-    out.loopTotalUs = s_loopTotalUs.load(std::memory_order_relaxed);
-    out.uiFrames = s_uiFrames.load(std::memory_order_relaxed);
-    out.uiPresents = s_uiPresents.load(std::memory_order_relaxed);
-    out.uiFrameUs = s_uiFrameUs.load(std::memory_order_relaxed);
-    out.uiFrameUsMax = s_uiFrameUsMax.load(std::memory_order_relaxed);
-    out.kuiPresents = s_kuiPresents.load(std::memory_order_relaxed);
-    out.kuiComposeUs = s_kuiComposeUs.load(std::memory_order_relaxed);
-    out.kuiPushUs = s_kuiPushUs.load(std::memory_order_relaxed);
-    out.kuiMaxUs = s_kuiMaxUs.load(std::memory_order_relaxed);
-    out.kuiPartial = s_kuiPartial.load(std::memory_order_relaxed);
-    out.kuiFull = s_kuiFull.load(std::memory_order_relaxed);
-    out.kuiPartComposeUs = s_kuiPartComposeUs.load(std::memory_order_relaxed);
-    out.kuiPartPushUs = s_kuiPartPushUs.load(std::memory_order_relaxed);
+    portENTER_CRITICAL(&s_frameMux);
+    out.loopBusyUs = s_loopBusyUs;
+    out.loopTotalUs = s_loopTotalUs;
+    out.uiFrames = s_uiFrames;
+    out.uiPresents = s_uiPresents;
+    out.uiFrameUs = s_uiFrameUs;
+    out.uiFrameUsMax = s_uiFrameUsMax;
+    out.kuiPresents = s_kuiPresents;
+    out.kuiComposeUs = s_kuiComposeUs;
+    out.kuiPushUs = s_kuiPushUs;
+    out.kuiMaxUs = s_kuiMaxUs;
+    out.kuiPartial = s_kuiPartial;
+    out.kuiPartComposeUs = s_kuiPartComposeUs;
+    out.kuiPartPushUs = s_kuiPartPushUs;
+    portEXIT_CRITICAL(&s_frameMux);
+    out.kuiFull = out.kuiPresents - out.kuiPartial;
 
     out.svcTicks = s_svcTicks.load(std::memory_order_relaxed);
     out.svcOverruns = s_svcOverruns.load(std::memory_order_relaxed);

@@ -11,7 +11,7 @@
 // modulo e o JsStripper preserva quebras — o "line N" do Duktape bate com a
 // linha N do arquivo do modulo.
 //
-// Cache por app-run no heap stash (morre com o heap): a entrada e gravada
+// Cache no global stash de cada execucao do app ou servico. A entrada e gravada
 // ANTES do eval (ciclo recebe exports parciais, padrao CommonJS) e
 // atualizada DEPOIS (module.exports pode ter sido trocado). Falha de
 // compile/eval remove a entrada — retry recarrega do disco.
@@ -237,6 +237,23 @@ void jsDepsSvcEnd() {
     }
 }
 
+// Prepara a pilha do modulo: [name stash cache] -> module, exports, path.
+// Toda alocacao do Duktape entre a leitura do fonte e o compile mora aqui,
+// sob duk_safe_call: sem RAM ela lanca, e o buffer nativo do fonte vazava ate
+// o reboot. A entrada no cache e a ultima operacao: falha nao deixa rastro.
+struct ModulePrep { const char* path; const char* key; };
+static duk_ret_t modulePrepare(duk_context* ctx, void* udata) {
+    const ModulePrep* p = (const ModulePrep*)udata;
+    duk_push_object(ctx);                  // 3: module
+    duk_push_object(ctx);                  // 4: exports (alias de module.exports)
+    duk_push_string(ctx, p->path);         // 5: nome do arquivo para o compile
+    duk_dup(ctx, 4);
+    duk_put_prop_string(ctx, 3, "exports");
+    duk_dup(ctx, 4);
+    duk_put_prop_string(ctx, 2, p->key);   // cache parcial (ciclo CommonJS)
+    return 3;
+}
+
 duk_ret_t JSBindings::js_require(duk_context* ctx) {
     duk_size_t nlen;
     const char* name = duk_require_lstring(ctx, 0, &nlen);
@@ -253,9 +270,7 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
                   "require: sem pasta de app (so funciona dentro de um app)");
     }
 
-    // Cache no heap stash, chaveado pela PASTA + nome: no svchost o heap e
-    // UNICO para todos os servicos — sem a pasta na chave, dois apps dando
-    // require("utils") compartilhariam a instancia (e a pasta) do primeiro.
+    // A chave preserva a pasta do app e o nome normalizado do modulo.
     char path[192];
     char cacheKey[sizeof(path) - 3];  // deixa espaco para ".js" no caminho
     const size_t dirLen = s_appDir.size();
@@ -269,8 +284,10 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
     memcpy(cacheKey + dirLen + 1, name, nlen);
     cacheKey[keyLen] = '\0';
 
-    // Cache no heap stash do app corrente: [.. name(0) stash(1) cache(2)]
-    duk_push_heap_stash(ctx);
+    // Cada thread de servico tem seu proprio ambiente global. O heap
+    // compartilhado sobreviveria ao stop e reteria os exports e closures
+    // antigos na recarga. Pilha: [.. name(0) stash(1) cache(2)].
+    duk_push_global_stash(ctx);
     duk_get_prop_string(ctx, -1, "modules");
     if (!duk_is_object(ctx, -1)) {
         duk_pop(ctx);
@@ -281,6 +298,13 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
     // O retorno indica presenca mesmo se o modulo exportou undefined.
     if (duk_get_prop_lstring(ctx, 2, cacheKey, keyLen)) return 1;
     duk_pop(ctx);  // undefined da consulta sem resultado
+
+    // Antes de ler e de gravar o cache: recusar depois deixava o exports
+    // parcial memoizado, e o require seguinte devolvia o modulo vazio.
+    if (g_depth >= kMaxRequireDepth) {
+        duk_error(ctx, DUK_ERR_ERROR,
+                  "require: profundidade maxima (ciclo sem caso base?)");
+    }
 
     char err[160];
     memcpy(path, cacheKey, keyLen);
@@ -354,22 +378,20 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
         if (shrunk != nullptr) src = shrunk;
     }
 
-    // module/exports: objetos irmãos — exports e o valor inicial de
-    // module.exports (alias, como no CommonJS)
-    duk_push_object(ctx);                     // 3: module
-    duk_push_object(ctx);                     // 4: exports
-    duk_dup(ctx, 4);
-    duk_put_prop_string(ctx, 3, "exports");
-    duk_get_prop_string(ctx, 3, "exports");   // 5: exports (cache parcial)
-    duk_put_prop_string(ctx, 2, cacheKey);    // cache[<pasta>/<mod>] = exports
+    ModulePrep prep{path, cacheKey};
+    duk_int_t rc = duk_safe_call(ctx, modulePrepare, &prep, 0, 3);
+    if (rc != DUK_EXEC_SUCCESS) {
+        free(src);
+        duk_pop_2(ctx);          // os dois undefined que completam os 3 retornos
+        return duk_throw(ctx);
+    }
 
-    // compile: [name stash cache module(3) exports(4)] -> fn no topo.
+    // compile: [name stash cache module(3) exports(4) path(5)] -> fn no topo.
     // DUK_COMPILE_FUNCTION: o fonte E uma expressao de funcao. Com flags 0
     // (programa) o Duktape le "function(" como DECLARACAO sem nome e lanca
     // "SyntaxError: function name required" — todo require falhava no
     // aparelho (o harness Node nao compila com o Duktape e nao via isso).
-    duk_push_string(ctx, path);
-    duk_int_t rc = duk_pcompile_lstring_filename(ctx, DUK_COMPILE_FUNCTION, src, srcLen);
+    rc = duk_pcompile_lstring_filename(ctx, DUK_COMPILE_FUNCTION, src, srcLen);
     free(src);  // bytecode no heap: o fonte sai antes do eval
     if (rc != 0) {
         // a entrada parcial foi gravada sob cacheKey (pasta + nome): apagar
@@ -385,10 +407,6 @@ duk_ret_t JSBindings::js_require(duk_context* ctx) {
     duk_dup(ctx, 4);      // module ref
     duk_insert(ctx, 3);   // [module(3) fn(4) module(5) exports(6) require(7)]
 
-    if (g_depth >= kMaxRequireDepth) {
-        duk_error(ctx, DUK_ERR_ERROR,
-                  "require: profundidade maxima (ciclo sem caso base?)");
-    }
     g_depth++;
     CelerKernel::noteAppYield();  // eval do modulo = bytecode: renova a janela
     rc = duk_pcall(ctx, 3);

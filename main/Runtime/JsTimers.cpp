@@ -18,7 +18,8 @@
 // O present() e sempre a 1a linha dos bindings que o chamam, então o
 // longjmp nao atravessa recurso C alocado (convencao do runtime).
 //
-// Estado: tabela C fixa (8 slots) + referencias das funcoes num array do
+// Estado: tabela C fixa (app: 8 slots; servicos: 16, um pool para ate 12
+// donos: com 8 o ultimo servico recebia id 0 e nascia morto) + referencias das funcoes num array do
 // heap stash "_tmr" (morre com o heap do app — nada atravessa apps).
 //
 // API 42: o host virou instancia (TimerHost) com DUAS vivas — a do app
@@ -36,15 +37,20 @@ struct TimerSlot {
     int id = 0;              // handle unico do app (>= 1); slot reusado ganha id novo
 };
 
-constexpr int kTimerSlots = 8;
-static_assert(kTimerSlots <= 8, "timer mask capacity");
+constexpr int kAppSlots = 8;   // contrato da API (setTimeout devolve 0 sem vaga)
+constexpr int kSvcSlots = 16;
+using SlotMask = uint16_t;     // um bit por slot
+TimerSlot s_appSlots[kAppSlots];
+TimerSlot s_svcSlots[kSvcSlots];
 
 struct TimerHost {
-    TimerSlot slots[kTimerSlots];
-    uint8_t active = 0;  // um bit por slot ocupado
-    uint8_t served = 0;  // slots dos servicos ja atendidos na rodada
+    TimerSlot* const slots;
+    const int count;
+    TimerHost(TimerSlot* s, int n) : slots(s), count(n) {}
+    SlotMask active = 0;  // um bit por slot ocupado
+    SlotMask served = 0;  // slots dos servicos ja atendidos na rodada
     bool inTick = false;   // callback chamou present(): adia o proximo disparo
-    uint8_t first = 0;     // bit do menor prazo futuro, 0 se desconhecido
+    SlotMask first = 0;    // bit do menor prazo futuro, 0 se desconhecido
     int nextId = 0;
     // svchost (API 42): identidade do DONO do slot durante o dispatch e o
     // destino do erro de callback (o ofensor para; o aparelho e os outros
@@ -54,8 +60,8 @@ struct TimerHost {
     void (*slotCrash)(duk_context* tctx, const char* err) = nullptr;  // consome
 };
 
-TimerHost s_appHost;   // o app em foreground (present())
-TimerHost s_svcHost;   // servicos em segundo plano (AppServices::tick)
+TimerHost s_appHost{s_appSlots, kAppSlots};   // o app em foreground (present())
+TimerHost s_svcHost{s_svcSlots, kSvcSlots};   // servicos em segundo plano (AppServices::tick)
 TimerHost* s_cur = &s_appHost;  // host que os bindings js_setTimeout... enxergam
 // Profundidade do host de servicos: o dispatch roda DENTRO do present (o
 // appsvc e ALWAYS), e um binding de servico que chama present de novo (FS
@@ -66,7 +72,7 @@ TimerHost* s_cur = &s_appHost;  // host que os bindings js_setTimeout... enxerga
 int s_svcDepth = 0;
 
 void timerHostReset(TimerHost& h) {
-    for (auto& t : h.slots) t = TimerSlot{};
+    for (int i = 0; i < h.count; ++i) h.slots[i] = TimerSlot{};
     h.active = 0;
     h.first = 0;
     h.served = 0;
@@ -85,7 +91,7 @@ bool timersWaiting(TimerHost& h, uint32_t now) {
         return false;
     }
     int32_t nearest = INT32_MIN;
-    uint8_t first = 0;
+    SlotMask first = 0;
     for (unsigned bits = h.active; bits; bits &= bits - 1) {
         const int i = __builtin_ctz(bits);
         const int32_t late = (int32_t)(now - h.slots[i].nextFire);
@@ -102,7 +108,7 @@ bool timersWaiting(TimerHost& h, uint32_t now) {
 // Um callback por dono antes de repetir. Entre donos na mesma condicao,
 // ganha o prazo mais atrasado. A rodada sobrevive ao fim da fatia de 8 ms.
 // Apenas bits entre giros: nenhuma referencia a uma thread ja encerrada.
-int nextServiceTimer(TimerHost& h, uint8_t pending, uint32_t now) {
+int nextServiceTimer(TimerHost& h, SlotMask pending, uint32_t now) {
     int best = -1;
     int32_t oldest = -1;
     bool bestServed = true;
@@ -140,7 +146,7 @@ void timerStashArray(duk_context* ctx) {
     }
     duk_pop(ctx);
     duk_push_array(ctx);
-    for (int i = 0; i < kTimerSlots; i++) {
+    for (int i = 0; i < s_cur->count; i++) {
         duk_push_undefined(ctx);
         duk_put_prop_index(ctx, -2, i);
     }
@@ -164,8 +170,8 @@ void JSBindings::timersTick(duk_context* ctx, uint32_t startMs, uint32_t budgetM
     if (ctx == nullptr || h.active == 0 || h.inTick) return;
     uint32_t now = millis();
     if (timersWaiting(h, now)) return;
-    uint8_t pending = h.active;
-    for (int step = 0; step < kTimerSlots; ++step) {
+    SlotMask pending = h.active;
+    for (int step = 0; step < h.count; ++step) {
         int i = step;  // foreground preserva a ordem de registro por slot
         if (budgetMs) {
             if (now - startMs >= budgetMs) return;
@@ -241,7 +247,7 @@ static duk_ret_t timerStart(duk_context *ctx, bool repeat) {
     TimerHost& h = *s_cur;
 
     int slot = -1;
-    for (int i = 0; i < kTimerSlots; i++)
+    for (int i = 0; i < h.count; i++)
         if (!(h.active & (1u << i))) { slot = i; break; }
     if (slot < 0) { duk_push_int(ctx, 0); return 1; }  // sem slot
 
@@ -266,7 +272,7 @@ static duk_ret_t timerStart(duk_context *ctx, bool repeat) {
     do {
         h.nextId = h.nextId == INT32_MAX ? 1 : h.nextId + 1;
         inUse = false;
-        for (int i = 0; i < kTimerSlots; ++i) {
+        for (int i = 0; i < h.count; ++i) {
             if ((h.active & (1u << i)) && h.slots[i].id == h.nextId) inUse = true;
         }
     } while (inUse);
@@ -293,7 +299,7 @@ static duk_ret_t timerClear(duk_context *ctx) {
     // esse id (id de timer ja disparado/cancelado nao acha nada)
     int id = duk_is_number(ctx, 0) ? duk_require_int(ctx, 0) : 0;
     if (id < 1) return 0;
-    for (int i = 0; i < kTimerSlots; i++) {
+    for (int i = 0; i < h.count; i++) {
         if (!(h.active & (1u << i)) || h.slots[i].id != id) continue;
         // ids sao POR HOST (no svchost o nextId e unico): um servico nao pode
         // cancelar o timer de OUTRO — slot de outro ctx fica de fora
@@ -322,7 +328,7 @@ void JSBindings::timersResetAll() {
 
 int JSBindings::timersSvcDelayMs(int limit) {
     if (!s_svcHost.active) return limit;
-    const uint8_t mask = s_svcHost.first ? s_svcHost.first : s_svcHost.active;
+    const SlotMask mask = s_svcHost.first ? s_svcHost.first : s_svcHost.active;
     return celer::timerDelayMs(s_svcHost.slots, mask, millis(), limit);
 }
 
@@ -356,7 +362,7 @@ void JSBindings::timersSvcHooks(void (*begin)(duk_context*), void (*end)(duk_con
 void JSBindings::timersClearCtx(duk_context* ctx) {
     if (ctx == nullptr) return;
     TimerHost& h = s_svcHost;
-    for (int i = 0; i < kTimerSlots; i++) {
+    for (int i = 0; i < h.count; i++) {
         if (!(h.active & (1u << i)) || h.slots[i].ctx != ctx) continue;
         h.first = 0;
         h.active &= ~(1u << i);

@@ -1,7 +1,7 @@
 // celer.d.ts — tipos da API JS do CelerOS para o editor (IntelliSense).
 // ARTEFATO GERADO por `node tools/sdk/celer.js types` (manifest do firmware
 // + guia pt-BR). Nao editar a mao; o `celer.js check` acusa drift.
-// API level 70 — 421 funcoes.
+// API level 71 — 423 funcoes.
 
 interface CelerTheme {
     bg: number; card: number; raised: number; stroke: number;
@@ -309,6 +309,10 @@ declare const System: {
     updateBusy(): any;
     /** @permission "system" */
     shellActive(): any;
+    /** @permission "system" */
+    memoryInfo(): { internalFree: number; internalLargest: number; psramFree: number; psramLargest: number; fragmentation: number; attempts: number; recovered: number; pauses: number; arenaBytes: number; services: { pkg: string; name: string; running: boolean; paused: boolean; protected: boolean; restartable: boolean; idleMs: number }[] };
+    /** @permission "system" */
+    setServiceRunning(pkg: string, enable: boolean): boolean;
     /** @permission "system" */
     syncTime(): any;
     /** @permission "system" */

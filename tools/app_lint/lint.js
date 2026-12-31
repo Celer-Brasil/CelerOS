@@ -58,10 +58,9 @@ const MAX_EXTRA_FILES = _hubLimit('MAX_EXTRA_FILES', 16);
 // Parte nativa (API 57, era CLRN): mesmos tetos do celerhub.py (fonte unica
 // via _hubLimit) — .bin com magic "CLRN" e blob de codigo nativo, com teto
 // proprio FORA do total de assets e requires ["native"] obrigatorio
-const MAX_NATIVE_FILE = _hubLimit('MAX_NATIVE_FILE', 512 * 1024);
 const MAX_NATIVE_TOTAL = _hubLimit('MAX_NATIVE_TOTAL', 512 * 1024);
-// Direct SD installation only. The Hub independently checks its own limits.
-const S31_NATIVE_TOTAL = 1024 * 1024;
+const S31_NATIVE_TOTAL = _hubLimit('S31_NATIVE_TOTAL', 12 * 1024 * 1024);
+const MAX_NATIVE_SPAN = _hubLimit('MAX_NATIVE_SPAN', 4 * 1024 * 1024);
 // install.sh (API 42): script de instalacao — roda 1x por versao no sh
 // restrito do device (ver data/AGENTS.md); publica no pacote como asset.
 const ASSET_EXTS = ['.js', '.png', '.wav', '.qoa', '.json', '.bin', '.sh'];
@@ -1101,16 +1100,22 @@ function lintAppJson(dir, manifest) {
   // modulos .js SOMAM no teto de compile (e a soma que ocupa a RAM); assets
   // (nao-.js) tem tetos proprios. test.js e dev-only/junk de editor ficam
   // fora do pacote (o publish do celerhub tbm exclui).
+  const soundParts = [];
+  let soundHeader = false;
   let jsSum = 0, jsCount = 0, assetsTotal = 0, nativeTotal = 0, extras = 0;
-  let localS31 = psramDecl && app.requires.includes('native') &&
+  let s31Only = psramDecl && app.requires.includes('native') &&
       Array.isArray(app.boards) && app.boards.length === 1 && app.boards[0] === 'guition-s31';
-  let largestNative = 0, largestImage = 0;
+  let largestImage = 0, largestBssEnd = 0;
+  let arenaHint = null;
   const jsApiLow = typeof app.api !== 'number' || app.api < 6;
   const entryPath = path.join(dir, entry);
   let entrySt = null;
   try { entrySt = fs.statSync(entryPath); } catch (e) { /* abaixo */ }
   if (!entrySt) d('erro', 'appjson', 'arquivo de entrada ausente: ' + entry);
-  else {
+  else if (entry === 'main.clrn') {
+    if (!entrySt.isFile()) d('erro', 'appjson', 'main.clrn deve ser arquivo');
+    if (app.topbar !== false) d('erro', 'appjson', 'main.clrn exige topbar false');
+  } else {
     const entryEnxuto = jsSize(entryPath);
     jsSum += entryEnxuto; jsCount++;
     if (entryEnxuto > STREAM_SAFE_MAIN_JS && jsApiLow)
@@ -1122,7 +1127,7 @@ function lintAppJson(dir, manifest) {
     // dev-only / artefatos de ferramenta ficam fora do pacote (o publish do
     // celerhub exclui os mesmos): test.js e wire do harness; README.md,
     // jsconfig.json e *.d.ts vêm do scaffold do SDK (celer.js new)
-    if (name === 'app.json' || name === entry || name === 'icon.png' || name === 'test.js') continue;
+    if (name === 'app.json' || (name === entry && entry !== 'main.clrn') || name === 'icon.png' || name === 'test.js') continue;
     if (name === 'README.md' || name === 'jsconfig.json' || name.endsWith('.d.ts')) continue;
     if (name.startsWith('.') || /\.(dev|part|new|swp|~)$/i.test(name)) continue;
     let st;
@@ -1134,7 +1139,8 @@ function lintAppJson(dir, manifest) {
       continue;
     }
     const ext = path.extname(name).toLowerCase();
-    if (ASSET_EXTS.indexOf(ext) < 0) {
+    const app1 = name === 'main.clrn' && entry === name;
+    if (!app1 && ASSET_EXTS.indexOf(ext) < 0) {
       d('erro', 'appjson', 'extensao nao publicavel: ' + name + ' (permitidas: ' + ASSET_EXTS.join(', ') + ')');
       continue;
     }
@@ -1150,7 +1156,7 @@ function lintAppJson(dir, manifest) {
       // .bin sem magic segue asset comum. Cabecalho v1=96 B (computacao
       // pura) ou v2=128 B (relocavel: imagem + tabela de relocs no fim).
       let isNative = false;
-      if (ext === '.bin' && st.size >= 96) {
+      if ((ext === '.bin' || app1) && st.size >= 96) {
         let head = null;
         try {
           const fd = fs.openSync(path.join(dir, name), 'r');
@@ -1169,6 +1175,7 @@ function lintAppJson(dir, manifest) {
               head.length >= 128 && head.readUInt32LE(76) === 0);
           let hdrOk = (hsize === 96 || hsize === 128) && head.length >= hsize &&
               validChip && cnt >= 1 && cnt <= 8;
+          if (app1) hdrOk = hdrOk && chip === 2 && cnt === 1 && head.toString('latin1', 112, 116) === 'APP1';
           if (hdrOk && hsize === 96) {
             hdrOk = bsize === st.size - 96;
           } else if (hdrOk) {
@@ -1185,38 +1192,68 @@ function lintAppJson(dir, manifest) {
           }
           if (!(Array.isArray(app.requires) && app.requires.indexOf('native') >= 0))
             d('erro', 'appjson', name + ' e blob nativo (CLRN): declare requires: ["native"] no app.json');
-          localS31 = localS31 && hdrOk && chip === 2;
-          largestNative = Math.max(largestNative, st.size);
+          s31Only = s31Only && hdrOk && chip === 2;
           largestImage = Math.max(largestImage, bsize);
-          if (chip === 2 && hdrOk) {
+          if (hsize === 128 && hdrOk) {
             const bssSize = head.readUInt32LE(60);
-            if (bssSize && head.readUInt32LE(56) + bssSize > 4 * 1024 * 1024)
-              d('erro', 'appjson', name + ' excede 4 MiB de imagem + BSS');
+            const end = head.readUInt32LE(56) + bssSize;
+            if (bssSize) largestBssEnd = Math.max(largestBssEnd, end);
+            // RAM1/RAM2 keep the entire BSS in the legacy span and size gate.
+            // Only report the smaller individual allocations as a firmware option.
+            const tag = head.toString('latin1', 116, 120);
+            if (app1 && (tag === 'RAM1' || tag === 'RAM2')) {
+              const a = tag === 'RAM1' ? head.readUInt32LE(120) : head.readUInt16LE(120) * 256;
+              const b = tag === 'RAM2' ? head.readUInt16LE(122) * 256 : 0;
+              if (!a || (tag === 'RAM2' && !b) || a % 64 || end % 64 || a + b > bssSize ||
+                  head.readUInt32LE(72) !== 1 || head.readUInt32LE(68) < (b ? 2 : 1)) {
+                d('erro', 'appjson', 'main.clrn: reservas ' + tag + ' incompatíveis com a BSS ou as relocações');
+              } else {
+                arenaHint = {tag, end, largest: Math.max(end - a - b, 4096 + a, b)};
+              }
+            }
           }
           nativeTotal += st.size;
         }
       }
+      if (app1 && !isNative) d('erro', 'appjson', 'main.clrn exige CLRN APP1');
       if (!isNative) {
+        if (/^sound[0-5]\.bin$/.test(name) && st.size > 0 && st.size <= 128 * 1024) {
+          soundParts[Number(name[5])] = st.size;
+          if (name === 'sound0.bin' && st.size > 4) {
+            try {
+              soundHeader = fs.readFileSync(path.join(dir, name)).toString('latin1', 0, 4) === 'AUD1';
+            } catch (e) { /* sem cabecalho legivel, contabilizar como asset comum */ }
+          }
+        }
         assetsTotal += st.size;
         if (st.size > MAX_ASSET_FILE) dsize(name + ' tem ' + kbFmt(st.size) + ' (max ' + (MAX_ASSET_FILE / 1024) + 'KB por arquivo)');
       }
     }
   }
   if (extras > MAX_EXTRA_FILES) dsize(extras + ' arquivos extras (max ' + MAX_EXTRA_FILES + ')');
+  // Optional AUD1 bank for local S31 APP1 packages. The Store still checks its asset quota.
+  const fullParts = Array.from(soundParts).slice(0, -1).every(size => size === 128 * 1024);
+  if (s31Only && entry === 'main.clrn' && nativeTotal && soundHeader && fullParts && assetsTotal > MAX_ASSETS_TOTAL) {
+    assetsTotal -= soundParts.reduce((total, size) => total + size, 0);
+    d('aviso', 'appjson', 'Banco AUD1 acima da cota de assets da Loja. Instale diretamente no SD da S31.');
+  }
   if (assetsTotal > MAX_ASSETS_TOTAL) dsize('assets somam ' + kbFmt(assetsTotal) + ' (max ' + (MAX_ASSETS_TOTAL / 1024) + 'KB)');
-  // Decide after scanning all files so a mixed-architecture package never
-  // receives the S31 allowance, regardless of directory iteration order.
-  if (localS31) {
+  // Um unico modulo Xtensa em qualquer posicao restaura o teto comum.
+  const spanLimit = s31Only ? S31_NATIVE_TOTAL : MAX_NATIVE_SPAN;
+  if (largestBssEnd > spanLimit)
+    d('erro', 'appjson', 'modulo excede ' + kbFmt(spanLimit) + ' de imagem + BSS');
+  if (s31Only) {
     if (nativeTotal > S31_NATIVE_TOTAL)
-      d('erro', 'appjson', 'blobs nativos somam ' + nativeTotal + ' B (max 1 MiB na S31)');
-    else if (nativeTotal > MAX_NATIVE_TOTAL || largestNative > MAX_NATIVE_FILE)
-      d('aviso', 'appjson', 'CLRN acima do limite do hub. Use instalacao direta no SD da S31.' +
-        (largestImage > 512 * 1024 ? ' Requer firmware S31 com imagem CLRN de 1 MiB.' : ''));
-  } else {
-    if (largestNative > MAX_NATIVE_FILE)
-      dsize('maior blob nativo tem ' + kbFmt(largestNative) + ' (max ' + (MAX_NATIVE_FILE / 1024) + 'KB)');
-    if (nativeTotal > MAX_NATIVE_TOTAL)
-      dsize('blobs nativos somam ' + kbFmt(nativeTotal) + ' (max ' + (MAX_NATIVE_TOTAL / 1024) + 'KB)');
+      d('erro', 'appjson', 'blobs nativos somam ' + nativeTotal + ' B (max 12 MiB na S31)');
+    else if (largestBssEnd <= spanLimit && (largestImage > 1024 * 1024 || largestBssEnd > MAX_NATIVE_SPAN))
+      d('aviso', 'appjson', arenaHint && arenaHint.end === largestBssEnd
+        ? 'S31 com carregador de 12 MiB. Com ' + arenaHint.tag + ', o maior bloco pedido por main.clrn é de ' +
+          arenaHint.largest + ' B. Sem essa extensão, são necessários ' + arenaHint.end + ' B contíguos.'
+        : 'Este modulo exige o carregador de 12 MiB da S31 e PSRAM contigua livre.');
+    else if (largestImage > 512 * 1024 && largestBssEnd <= spanLimit)
+      d('aviso', 'appjson', 'Imagem CLRN acima de 512 KiB exige o carregador atualizado da S31.');
+  } else if (nativeTotal > MAX_NATIVE_TOTAL) {
+    dsize('blobs nativos somam ' + kbFmt(nativeTotal) + ' (max ' + (MAX_NATIVE_TOTAL / 1024) + 'KB)');
   }
   // Teto em 2 niveis (o celerhub.py e o servidor reforcam no publish) pela
   // SOMA dos .js ENXUTOS: 64KB em qualquer placa; "psram" em requires sobe
@@ -1298,7 +1335,7 @@ function lintApp(manifest, target) {
 
   let src = null;
   try {
-    src = fs.readFileSync(entryAbs, 'utf8');
+    if (!appInfo || appInfo.main !== 'main.clrn') src = fs.readFileSync(entryAbs, 'utf8');
   } catch (e) {
     diagnostics.push({ file: entryRel, line: 0, col: 0, severity: 'erro', rule: 'appjson', message: 'nao consegui ler ' + entryRel + ': ' + e.message });
   }

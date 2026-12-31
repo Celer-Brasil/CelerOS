@@ -195,8 +195,8 @@ for (const c of CASES) {
     fs.rmSync(tmp, {recursive: true, force: true});
   }
 
-  // Direct S31 packages allow 1 MiB on SD. Hub limits still apply to
-  // portable apps and distributed packages, including mixed architectures.
+  // Hub e SD admitem 12 MiB na S31. O aviso de firmware depende da
+  // imagem individual, nao da soma dos arquivos.
   const nativeS31 = {api: 62, boards: ['guition-s31'], requires: ['psram', 'native']};
   function moduleBytes(bytes, chip = 2, bss = 8) {
     const blob = Buffer.alloc(bytes);
@@ -208,19 +208,71 @@ for (const c of CASES) {
     return blob;
   }
   for (const [title, meta, files, errors, warnings] of [
-    ['two modules', {}, [moduleBytes(515544), moduleBytes(45108)], 0, 1],
+    ['two modules', {}, [moduleBytes(515544), moduleBytes(45108)], 0, 0],
     ['1 MiB', {}, [moduleBytes(1048576)], 0, 1],
-    ['one over', {}, [moduleBytes(524288), moduleBytes(524289)], 1, 0],
+    ['12 MiB', {}, [moduleBytes(12582912, 2, 128)], 0, 1],
+    ['one over', {}, [moduleBytes(6291456), moduleBytes(6291457)], 1, 0],
     ['portable', {boards: []}, [moduleBytes(300000), moduleBytes(300000)], 1, 0],
     ['no PSRAM', {requires: ['native']}, [moduleBytes(300000), moduleBytes(300000)], 1, 0],
     ['mixed', {}, [moduleBytes(300000), moduleBytes(300000, 1)], 1, 0],
-    ['BSS overflow', {}, [moduleBytes(132, 2, 4194304)], 1, 0],
+    ['BSS >4 MiB', {}, [moduleBytes(132, 2, 4194304)], 0, 1],
+    ['BSS mixed', {}, [moduleBytes(132, 2, 4194304), moduleBytes(132, 1)], 1, 0],
+    ['BSS overflow', {}, [moduleBytes(132, 2, 12582909)], 1, 0],
   ]) {
     const extra = Object.fromEntries(files.map((blob, i) => ['part' + i + '.bin', blob]));
     const tmp = tmpApp(os.tmpdir(), {...nativeS31, ...meta}, 20, undefined, extra);
     const counts = countsOf(tmp);
     check('CLRN S31 ' + title, (counts['erro:appjson'] || 0) === errors &&
       (counts['aviso:appjson'] || 0) === warnings, fmt(counts));
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+
+  // Two arenas can split PSRAM requests, but cannot bypass the 12 MiB limit.
+  for (const [size, second, errors] of [[4328976, 7169, 0], [4328976, 0, 1],
+                                      [4328976, 20000, 1], [12582928, 7169, 1]]) {
+    const blob = Buffer.alloc(128 + 518052 + 8);
+    blob.write('CLRN');
+    [128, 518052, 2, 70, 1].forEach((n, i) => blob.writeUInt32LE(n, 4 + i * 4));
+    [518064, size, 128 + 518052, 2, 1].forEach((n, i) => blob.writeUInt32LE(n, 56 + i * 4));
+    blob.write('APP1RAM2', 112);
+    blob.writeUInt16LE(6144, 120);
+    blob.writeUInt16LE(second, 122);
+    const tmp = tmpApp(os.tmpdir(), {...nativeS31, api: 70, main: 'main.clrn', topbar: false},
+                       0, '', {'main.clrn': blob});
+    fs.unlinkSync(path.join(tmp, 'main.js'));
+    const diagnostics = linter.lintApp(linter.buildManifest(), {dir: tmp}).diagnostics;
+    check('APP1 RAM2 ' + size + '/' + second, (ruleCounts(diagnostics)['erro:appjson'] || 0) === errors &&
+          (errors || /1835264 B.*4847040 B/.test(JSON.stringify(diagnostics))), JSON.stringify(diagnostics));
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+
+  // Uma entrada APP1 aceita apenas um modulo CLRN v2 proprio para a S31.
+  for (const [tag, count, bytes, errors] of [
+    ['APP1', 1, 132, 0], ['CIO1', 1, 132, 1], ['APP1', 2, 132, 1], ['APP1', 1, 64, 1],
+  ]) {
+    const blob = Buffer.alloc(132);
+    blob.write('CLRN');
+    [128, 4, 2, 58, count].forEach((n, i) => blob.writeUInt32LE(n, 4 + i * 4));
+    blob.writeUInt32LE(4, 56);
+    blob.writeUInt32LE(132, 64);
+    blob.write(tag, 112);
+    const tmp = tmpApp(os.tmpdir(), {api: 70, requires: ['native', 'psram'],
+      main: 'main.clrn', topbar: false, boards: ['guition-s31']}, 0, '', {'main.clrn': blob.subarray(0, bytes)});
+    fs.unlinkSync(path.join(tmp, 'main.js'));
+    const counts = countsOf(tmp);
+    check('main.clrn ' + [tag, count, bytes].join('/'), (counts['erro:appjson'] || 0) === errors, fmt(counts));
+    if (!errors) {
+      const part = Buffer.alloc(128 * 1024);
+      for (const file of ['assets.bin', 'sound0.bin', 'sound2.bin'])
+        fs.writeFileSync(path.join(tmp, file), part);
+      check('AUD1 sem cabecalho conta como asset', countsOf(tmp)['erro:appjson'] === 1);
+      part.write('AUD1');
+      fs.writeFileSync(path.join(tmp, 'sound0.bin'), part);
+      check('AUD1 com lacuna conta como asset', countsOf(tmp)['erro:appjson'] === 1);
+      fs.renameSync(path.join(tmp, 'sound2.bin'), path.join(tmp, 'sound1.bin'));
+      const bank = countsOf(tmp);
+      check('AUD1 completo no SD', !bank['erro:appjson'] && bank['aviso:appjson'] === 1, fmt(bank));
+    }
     fs.rmSync(tmp, {recursive: true, force: true});
   }
 

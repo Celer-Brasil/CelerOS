@@ -1,0 +1,2 @@
+# Opcional, somente para jogos de bancada. Aplicar antes de sdkconfig.clrn.
+CONFIG_CELEROS_NATIVE_JOBS=y

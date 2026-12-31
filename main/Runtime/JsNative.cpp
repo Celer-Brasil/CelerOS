@@ -20,6 +20,18 @@
 
 #include "JsInternal.h"
 #include "NativeVideo.h"
+#include "NativeAppArena.h"
+#include "../Kernel/MemoryManager.h"
+#include "../../tools/native/common/celer_app.h"
+#if CONFIG_CELEROS_NATIVE_APPS
+#include "../UI/Kui.h"
+#include "NativeTouch.h"
+#include "../../tools/native/common/celer_asset_reader.h"
+#include "../../tools/native/common/celer_audio_bank.h"
+#include "esp_rom_crc.h"
+#include "../Display/ScreenPower.h"
+#include "../Kernel/DeviceStats.h"
+#endif
 #include "../../tools/native/common/celer_io.h"
 #include "../Kernel/CrashRecord.h"
 #include "JsFsJail.h"
@@ -32,6 +44,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#if CONFIG_CELEROS_NATIVE_JOBS
+#include "freertos/idf_additions.h"
+#endif
 #include "esp_heap_caps.h"
 #include "esp_cache.h"
 #include "esp_memory_utils.h"
@@ -52,7 +67,11 @@ constexpr uint32_t kHeaderSizeV2 = 128;   // v2: data/bss/relocacao
 // Teto da IMAGEM+BSS mapeada (v2): bssOff/bssSize vem do cabecalho como u32
 // soltos — sem teto, bssOff+bssSize enrola em 32 bits e vira alocacao
 // pequena com memset/fread de GB (corrupcao de heap) ou um pedido absurdo.
+#if CONFIG_IDF_TARGET_ESP32S31
+constexpr uint32_t kMaxImgSpan = 12 * 1024 * 1024;
+#else
 constexpr uint32_t kMaxImgSpan = 4 * 1024 * 1024;
+#endif
 constexpr uint32_t kMaxRelocs = 16384;     // teto de sanidade da tabela (64 KB)
 constexpr uint32_t kRelocChunk = 64;       // sites por leitura de pilha (256 B)
 constexpr uint32_t kMaxEntries = 8;
@@ -72,9 +91,9 @@ constexpr uint32_t kChip = 0;  // esp32 (nao deve existir: sem PSRAM nao ha rota
 #endif
 
 // Limite por imagem executavel, sem cabecalho ou tabela. A S31 carrega
-// da PSRAM sob demanda. Preservar o limite do mapeamento Xtensa e o
-// teto de 4 MiB por bloco (imagem + BSS) em todos os alvos.
-constexpr uint32_t kMaxBlob = (kChip == 2 ? 1024u : 512u) * 1024u;
+// da PSRAM sob demanda. A alocacao tambem depende do maior bloco livre.
+// Preservar a janela de instrucoes menor no mapeamento Xtensa.
+constexpr uint32_t kMaxBlob = kChip == 2 ? kMaxImgSpan : 512u * 1024u;
 
 // Assinatura unica de entrada do formato (builder e blob de teste casam):
 //   uint32_t fn(void* scratch, int32_t a0, int32_t a1);
@@ -90,7 +109,7 @@ struct NativeModule {
     uint8_t* scratch;    // dados do core em PSRAM (bloco separado)
     uint8_t* data;       // alias de DADOS da imagem (bloco PSRAM do mmap)
     void* mmap_vaddr;    // base mapeada (para esp_mmu_unmap)
-    uint8_t* fast;       // regiao fast do .bss na RAM interna (nullptr = ficou no .bss)
+    uint8_t* fast;       // Xtensa fast section or second RV32 APP1 arena
     void* videoWork;
     size_t videoBytes;
     size_t blobSize;
@@ -102,6 +121,9 @@ struct NativeModule {
     TaskHandle_t frameOwner;
     bool directVideo;
     bool swapVideo;
+#if CONFIG_CELEROS_NATIVE_JOBS
+    bool jobs;
+#endif
     const VideoTarget* target;
     void (*paint)(void*);
     void* paintArg;
@@ -121,7 +143,7 @@ NativeModule* moduleAt(int id) {
     return m->code != nullptr ? m : nullptr;
 }
 
-// Um trabalho por vez, limitado a duracao de nativeScreen. O semaforo
+// Um trabalho por vez, limitado a duracao da chamada nativa. O semaforo
 // protege o tempo de vida do painel, da pilha do chamador e da imagem.
 void frameWorker(void* arg) {
     auto* m = static_cast<NativeModule*>(arg);
@@ -132,7 +154,13 @@ void frameWorker(void* arg) {
         xSemaphoreGive(m->painted);
         if (!fn) break;
     }
+#if CONFIG_CELEROS_NATIVE_JOBS
+    // The owner deletes the suspended task and frees its capability stack.
+    // Self-deletion with vTaskDeleteWithCaps would require a temporary task.
+    for (;;) vTaskSuspend(nullptr);
+#else
     vTaskDelete(nullptr);
+#endif
 }
 
 int forkFrame(void* ctx, void (*fn)(void*), void* arg) {
@@ -143,8 +171,19 @@ int forkFrame(void* ctx, void (*fn)(void*), void* arg) {
     if (!m->painter) {
         m->painted = xSemaphoreCreateBinary();
         if (!m->painted) return 0;
-        if (xTaskCreatePinnedToCore(frameWorker, "clrn-video", 4096, m, 2,
+        // Only an explicitly opted-in job module needs the larger stack.
+        unsigned bytes = 4096;
+#if CONFIG_CELEROS_NATIVE_JOBS
+        if (m->jobs) bytes = 12 * 1024;
+        // INTERNAL alone can select LP RAM on S31. Keep the stack on HP
+        // SRAM even for the scalar half. If unavailable, let CLRN run inline.
+        constexpr unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
+        if (xTaskCreatePinnedToCoreWithCaps(frameWorker, "clrn-video", bytes, m, 2,
+                &m->painter, 1 - xPortGetCoreID(), caps) != pdPASS) {
+#else
+        if (xTaskCreatePinnedToCore(frameWorker, "clrn-video", bytes, m, 2,
                                     &m->painter, 1 - xPortGetCoreID()) != pdPASS) {
+#endif
             vSemaphoreDelete(m->painted);
             m->painted = nullptr;
             m->painter = nullptr;
@@ -176,6 +215,10 @@ void releaseWorker(NativeModule* m) {
     joinFrame(m);
     xTaskNotifyGive(m->painter);  // paint nulo encerra a tarefa
     xSemaphoreTake(m->painted, portMAX_DELAY);
+#if CONFIG_CELEROS_NATIVE_JOBS
+    while (eTaskGetState(m->painter) != eSuspended) vTaskDelay(1);
+    vTaskDeleteWithCaps(m->painter);
+#endif
     vSemaphoreDelete(m->painted);
     m->painter = nullptr;
     m->painted = nullptr;
@@ -236,6 +279,9 @@ void dmaFree();
 }  // namespace
 
 void jsNativeReset() {
+#ifdef CELER_PANEL_PIPELINE
+    if (s_swapOwner) CelerDisplay::finishBackFb();
+#endif
     s_swapOwner = nullptr;
     // JSBindings::init do proximo app: blobs do anterior saem (malloc
     // incluso) e o PCM do modulo e encerrado. Roda tambem no boot.
@@ -273,6 +319,8 @@ void jsNativeReset() {
     CrashRecord::setNativeExec(0);
 }
 
+static int loadClrn(const char* path, int32_t scratchKB, bool app);
+
 duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     const char* path = duk_require_string(ctx, 0);
     if (!fsPathAllowed(path)) {
@@ -289,11 +337,15 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
 
     if (!inService()) present();  // leitura de arquivo: quadro antes
     else esp_task_wdt_reset();    // svchost: present() reentraria o pump
+    duk_push_int(ctx, loadClrn(path, scratchKB, false));
+    return 1;
+}
+
+static int loadClrn(const char* path, int32_t scratchKB, bool app) {
     FILE* f = fopen(path, "rb");
     if (f == nullptr) {
         celer_log_printf("[Native] load: fopen falhou (%s)", path);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     // Cabecalho v1 (96 B) ou v2 (128 B, relocavel): le 128 e aceita os dois
     // (hsize menor = campos v2 ausentes/zero).
@@ -301,24 +353,21 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     if (fread(hdr, 1, kHeaderSize, f) != kHeaderSize) {
         fclose(f);
         celer_log_printf("[Native] load: cabecalho curto");
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     uint32_t hsize = rd32(hdr + 4);
     if (rd32(hdr) != kMagic || (hsize != kHeaderSize && hsize != kHeaderSizeV2)) {
         fclose(f);
         celer_log_printf("[Native] load: magic/versao invalidos (magic=%08x hsize=%u)",
                          (unsigned)rd32(hdr), (unsigned)hsize);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     if (hsize == kHeaderSizeV2 && fread(hdr + kHeaderSize, 1,
                                         kHeaderSizeV2 - kHeaderSize, f) !=
                                      kHeaderSizeV2 - kHeaderSize) {
         fclose(f);
         celer_log_printf("[Native] load: cabecalho v2 curto");
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     uint32_t blobSize = rd32(hdr + 8);
     uint32_t chip = rd32(hdr + 12);
@@ -332,15 +381,15 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     uint32_t fastSize = hsize == kHeaderSizeV2 ? rd32(hdr + 76) : 0;
     // valida TUDO antes de alocar; recusa e silenciosa (-1) — o app ve o
     // resultado e decide (o motivo real fica no log)
-    if (chip != kChip || (kChip == 2 && hsize != kHeaderSizeV2) ||
+    const bool isApp = hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_APP_V1;
+    if (isApp != app || (isApp && entryCount != 1) || chip != kChip || (kChip == 2 && hsize != kHeaderSizeV2) ||
         api > (uint32_t)CELEROS_API_LEVEL ||
         entryCount < 1 || entryCount > kMaxEntries ||
         blobSize < 4 || blobSize > kMaxBlob) {
         fclose(f);
         celer_log_printf("[Native] load: cabecalho invalido (chip=%u api=%u blob=%u)",
                          (unsigned)chip, (unsigned)api, (unsigned)blobSize);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     // No RV32 os acessos a globais sao relativos ao PC. Mover parte do
     // .bss quebraria o acesso ao mesmo objeto por ponteiro e por simbolo.
@@ -348,15 +397,13 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         fclose(f);
         celer_log_printf("[Native] load: regiao fast invalida (%u de bss %u)",
                          (unsigned)fastSize, (unsigned)bssSize);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     if (relocCount > kMaxRelocs) {
         fclose(f);
         celer_log_printf("[Native] load: %u relocs (max %u)",
                          (unsigned)relocCount, (unsigned)kMaxRelocs);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     // A tabela vem LOGO APOS a imagem no formato v2 (build_core.py escreve
     // header + imagem + tabela). Em qualquer outro offset ela alias o
@@ -367,8 +414,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         celer_log_printf("[Native] load: tabela de relocs fora de lugar "
                          "(off %u, esperado %u)",
                          (unsigned)relocOff, (unsigned)(hsize + blobSize));
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     for (uint32_t i = 0; i < entryCount; i++) {
         // entrada tem que cair dentro do blob ALINHADA (offset relativo ao
@@ -380,8 +426,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
             fclose(f);
             celer_log_printf("[Native] load: entrada %u invalida (%u de %u)",
                              (unsigned)i, (unsigned)eo, (unsigned)blobSize);
-            duk_push_int(ctx, -1);
-            return 1;
+            return -1;
         }
     }
 
@@ -390,7 +435,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     for (int i = 0; i < kMaxModules; i++) {
         if (s_modules[i].code == nullptr) { slot = i; break; }
     }
-    if (slot < 0) { fclose(f); duk_push_int(ctx, -1); return 1; }
+    if (slot < 0) { fclose(f); return -1; }
 
     // EXECUCAO (bancada 2026-11-05): o S3 nao busca instrucao pela janela
     // de DADOS da PSRAM (InstructionFetchError). Dois caminhos, nesta ordem:
@@ -408,8 +453,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
             fclose(f);
             celer_log_printf("[Native] load: bss sobrepoe a imagem (%u+%u)",
                              (unsigned)bssOff, (unsigned)bssSize);
-            duk_push_int(ctx, -1);
-            return 1;
+            return -1;
         }
         // wrap de u32 ou pedido absurdo (ex.: 0x80000000+0x80000000 = 0 ->
         // alocacao pequena com fread/memset de GB): teto antes da soma
@@ -418,14 +462,40 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
             celer_log_printf("[Native] load: imagem+bss absurda (%u+%u, max %u)",
                              (unsigned)bssOff, (unsigned)bssSize,
                              (unsigned)kMaxImgSpan);
-            duk_push_int(ctx, -1);
-            return 1;
+            return -1;
         }
         imgSpan = (size_t)bssOff + bssSize;
     }
     imgSpan = (imgSpan + 63u) & ~size_t(63u);
-    uint8_t* baseData = (uint8_t*)heap_caps_aligned_alloc(
-        64, imgSpan, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const char* stage = "arena";
+    bool retried = false;
+    const auto psram = [&](size_t bytes) {
+        auto allocate = [bytes] {
+            return (uint8_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        };
+        // Medir antes de devolver os blocos anteriores. No maximo uma
+        // recuperacao por load, mesmo com fallback RAM2 -> imagem unica.
+        if (retried) return allocate();
+        return MemoryManager::retry(stage, bytes, 64, [&] {
+            auto* p = allocate();
+            if (!p) retried = true;
+            return p;
+        });
+    };
+    // RV32 has no internal fast section. Use its ownership slot for the
+    // second APP1 arena, with the same cleanup on failure and unload.
+    uint8_t *baseData = nullptr, *scratch = nullptr, *fast = nullptr;
+    NativeAppArena arena, extra;
+    const size_t frameBytes = scratchSize;
+    if (kChip == 2 && isApp && rd32(hdr + 72) == 1 && relocCount &&
+        arena.layout(extra, rd32(hdr + 116), rd32(hdr + 120), bssOff, bssSize) &&
+        arena.reserve(extra, frameBytes, baseData, scratch, fast, psram, heap_caps_free)) {
+        scratchSize += arena.bytes;
+    } else {
+        arena = extra = {};
+        stage = "imagem";
+        baseData = psram(imgSpan);
+    }
     uint8_t* base = baseData;
     void* mmapRoot = nullptr;
     bool mapped = false;
@@ -462,30 +532,20 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
 #endif
     if (base == nullptr) {
         fclose(f);
-        celer_log_printf("[Native] load: sem memoria para imagem+bss (%u B)", (unsigned)imgSpan);
-        duk_push_int(ctx, -1);
-        return 1;
+        celer_log_printf("[Native] load: sem memoria para imagem+bss (%u B, maior bloco PSRAM %u B)",
+                         (unsigned)imgSpan,
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        return -1;
     }
-    uint8_t* scratch = (uint8_t*)heap_caps_aligned_alloc(
-        64, scratchSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    stage = "scratch";
+    if (!scratch) scratch = psram(scratchSize);
     if (scratch == nullptr) {
         fclose(f);
         if (mapped) esp_mmu_unmap(mmapRoot);
         heap_caps_free(baseData);
         celer_log_printf("[Native] load: PSRAM cheia (%u KB)", (unsigned)scratchKB);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
-    if (fread(baseData, 1, blobSize, f) != blobSize) {
-        fclose(f);
-        if (mapped) esp_mmu_unmap(mmapRoot);
-        heap_caps_free(baseData);
-        heap_caps_free(scratch);
-        celer_log_printf("[Native] load: blob curto");
-        duk_push_int(ctx, -1);
-        return 1;
-    }
-
     // Integridade ANTES de qualquer execucao: o digest do cabecalho cobre a
     // imagem + a tabela CRUA (v2, como o build_core.py computa; digest em
     // hdr+80) ou so a imagem (v1, digest no proprio cabecalho de 96 B,
@@ -495,19 +555,39 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     const uint8_t* shaWant = hdr + (hsize == kHeaderSizeV2 ? 80 : 56);
     psa_hash_operation_t shaCtx = PSA_HASH_OPERATION_INIT;
     bool shaActive = psa_crypto_init() == PSA_SUCCESS &&
-                     psa_hash_setup(&shaCtx, PSA_ALG_SHA_256) == PSA_SUCCESS &&
-                     psa_hash_update(&shaCtx, baseData, blobSize) == PSA_SUCCESS;
+                     psa_hash_setup(&shaCtx, PSA_ALG_SHA_256) == PSA_SUCCESS;
+    // Uma leitura de 12 MiB no SD pode ultrapassar o prazo do watchdog.
+    // Verificar em partes, sem duplicar a imagem nem fazer uma segunda passada.
+    for (size_t off = 0; off < blobSize;) {
+        constexpr size_t chunk = 64 * 1024;
+        const size_t n = blobSize - off < chunk ? blobSize - off : chunk;
+        if (fread(baseData + off, 1, n, f) != n) {
+            psa_hash_abort(&shaCtx);
+            fclose(f);
+            if (mapped) esp_mmu_unmap(mmapRoot);
+            heap_caps_free(baseData);
+            heap_caps_free(scratch);
+            if (fast) heap_caps_free(fast);
+            celer_log_printf("[Native] load: blob curto");
+            return -1;
+        }
+        if (shaActive && psa_hash_update(&shaCtx, baseData + off, n) != PSA_SUCCESS)
+            shaActive = false;
+        off += n;
+        esp_task_wdt_reset();
+    }
     if (!shaActive) psa_hash_abort(&shaCtx);
 
     // v2/v3: zera o .bss e aplica as relocacoes absolutas. v3 (header r4=1):
     // bit31 do offset = KIND — 1 aponta para dados/rodata (alias de dados),
     // 0 para funcao (alias executavel). v2 antigo: tudo com a mesma base.
-    if (bssSize) memset(baseData + bssOff, 0, bssSize);
+    if (bssSize) memset(baseData + bssOff, 0, bssSize - arena.bytes - extra.bytes);
+    if (arena.bytes) memset(scratch + frameBytes, 0, arena.bytes);
     // Regiao fast = os ULTIMOS fastSize bytes do .bss: vai para a RAM
     // interna se sobrar folga; as relocacoes de DADOS que caem nela sao
     // redirecionadas abaixo (codigo nunca aponta para la).
     uint32_t fastOff = bssOff + bssSize - fastSize;
-    uint8_t* fast = nullptr;
+    if (extra.bytes) memset(fast, 0, extra.bytes);
     if (fastSize) {
         size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -542,7 +622,13 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
                 uint32_t o = relocKindFlag ? (raw & 0x7FFFFFFFu) : raw;
                 if ((o & 3u) || (size_t)o + 4 > blobSize) { relocOk = false; break; }
                 uint32_t v = rd32(baseData + o);
-                if (fast != nullptr && isData && v >= fastOff && v - fastOff < fastSize)
+                if (extra.contains(v)) {
+                    if (!extra.bind(baseData, o, isData, v)) { relocOk = false; break; }
+                    v = (uint32_t)(uintptr_t)fast;
+                } else if (arena.contains(v)) {
+                    if (!arena.bind(baseData, o, isData, v)) { relocOk = false; break; }
+                    v = (uint32_t)(uintptr_t)(scratch + frameBytes);
+                } else if (fast != nullptr && isData && v >= fastOff && v - fastOff < fastSize)
                     v = (uint32_t)(uintptr_t)fast + (v - fastOff);
                 else
                     v += (uint32_t)(uintptr_t)(isData ? baseData : base);
@@ -564,6 +650,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
                 shaLen == sizeof(shaGot) &&
                 memcmp(shaGot, shaWant, sizeof(shaGot)) == 0;
     }
+    if ((arena.bytes && !arena.bound) || (extra.bytes && !extra.bound)) relocOk = false;
     const char* failWhy = !relocOk     ? "relocacao invalida"
                           : !shaActive ? "sha256 indisponivel (psa)"
                           : !shaOk     ? "sha256 nao confere (blob corrompido ou "
@@ -576,8 +663,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
         heap_caps_free(baseData);
         heap_caps_free(scratch);
         celer_log_printf("[Native] load: %s", failWhy);
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
 
 #if CONFIG_IDF_TARGET_ARCH_RISCV
@@ -588,9 +674,9 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
                                       ESP_CACHE_MSYNC_FLAG_TYPE_INST) != ESP_OK) {
         heap_caps_free(baseData);
         heap_caps_free(scratch);
+        if (fast != nullptr) heap_caps_free(fast);
         celer_log_printf("[Native] load: falha ao sincronizar PSRAM");
-        duk_push_int(ctx, -1);
-        return 1;
+        return -1;
     }
     asm volatile("fence.i" ::: "memory");
 #else
@@ -621,10 +707,21 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
     m.scratch = scratch;
     m.fast = fast;
     m.blobSize = blobSize;
-    m.scratchSize = scratchSize;
+    m.scratchSize = frameBytes;
+    if (arena.bytes) {
+        celer_log_printf("[Native] RAM%u: imagem+bss=%u B, scratch=%u B, extra=%u B\n",
+                         extra.bytes ? 2u : 1u, (unsigned)arena.start, (unsigned)scratchSize,
+                         (unsigned)extra.bytes);
+    }
     m.entryCount = (int)entryCount;
     m.directVideo = hsize == kHeaderSizeV2 && rd32(hdr + 116) == CELER_VIDEO_V1;
     m.swapVideo = m.directVideo && rd32(hdr + 120) == CELER_SWAP_V1;
+#if CONFIG_CELEROS_NATIVE_JOBS
+    // JOB1 para calculo em CIO1 ou desenho na superficie privada do APP1.
+    // Nenhuma tarefa recebe o painel ou sobrevive a chamada do modulo.
+    m.jobs = hsize == kHeaderSizeV2 && !m.directVideo &&
+             (rd32(hdr + 112) == CELER_IO_V1 || isApp) && rd32(hdr + 124) == CELER_APP_JOBS_V1;
+#endif
     if (hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_IO_V1) {
         const CelerIO io = {CELER_IO_V1, sizeof(CelerIO), &m, streamOpen, streamRead,
                             vsnprintf, streamLog, streamYield, forkFrame, joinFrame};
@@ -640,8 +737,7 @@ duk_ret_t JSBindings::js_nativeLoad(duk_context* ctx) {
                      (void*)base, (void*)baseData, (unsigned)blobSize,
                      (unsigned)bssSize, (void*)scratch, (unsigned)scratchSize,
                      (int)mapped);
-    duk_push_int(ctx, slot + 1);
-    return 1;
+    return slot + 1;
 }
 
 
@@ -664,7 +760,16 @@ duk_ret_t JSBindings::js_nativeCall(duk_context* ctx) {
     // primeira instrucao (pc = entry+1 -> StoreProhibited). O callx8 que o
     // compilador emite ja define a janela; o endereco vai cru.
     NativeEntry fn = (NativeEntry)(m->code + m->entries[fnIdx]);
+#if CONFIG_CELEROS_NATIVE_JOBS
+    if (m->jobs) m->frameOwner = xTaskGetCurrentTaskHandle();
+#endif
     uint32_t r = fn(m->scratch, a0, a1);  // scratch: bloco PSRAM separado
+#if CONFIG_CELEROS_NATIVE_JOBS
+    if (m->jobs) {
+        joinFrame(m);
+        m->frameOwner = nullptr;
+    }
+#endif
     duk_push_number(ctx, (duk_double_t)r);  // uint32 exato em double
     return 1;
 }
@@ -700,6 +805,9 @@ duk_ret_t JSBindings::js_nativeFree(duk_context* ctx) {
         delete m->feed;
         m->feed = nullptr;
     }
+#endif
+#ifdef CELER_PANEL_PIPELINE
+    if (m == s_swapOwner) CelerDisplay::finishBackFb();
 #endif
     releaseWorker(m);
     releaseVideoWork(m);
@@ -999,11 +1107,20 @@ static void* videoWork(void* ctx, uint32_t bytes) {
     // Uma tentativa por modulo evita fragmentar o heap a cada quadro.
     if (!m->videoBytes) {
         m->videoBytes = bytes;
-        constexpr unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-        if (heap_caps_get_largest_free_block(caps) >= bytes + kFastBlockSlack &&
-            heap_caps_get_free_size(caps) >= bytes + kFastReserve) {
-            m->videoWork = heap_caps_aligned_alloc(64, bytes, caps);
-            if (m->videoWork) memset(m->videoWork, 0, bytes);
+        // Preferir HP SRAM (DMA): evita LP RAM na S31 onde XespV nao acessa.
+        constexpr unsigned capsList[2] = {
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
+        };
+        for (unsigned caps : capsList) {
+            if (heap_caps_get_largest_free_block(caps) >= bytes + kFastBlockSlack &&
+                heap_caps_get_free_size(caps) >= bytes + kFastReserve) {
+                m->videoWork = heap_caps_aligned_alloc(64, bytes, caps);
+                if (m->videoWork) {
+                    memset(m->videoWork, 0, bytes);
+                    break;
+                }
+            }
         }
     }
     return bytes <= m->videoBytes ? m->videoWork : nullptr;
@@ -1130,6 +1247,10 @@ duk_ret_t JSBindings::js_nativeScreen(duk_context* ctx) {
     // um bloco pendente se o core realmente entregou linhas a dmaPut.
     if (swap) {
         // Inclusive rowCount=0: DMA2D completou a imagem no buffer inativo.
+#ifdef CELER_PANEL_PIPELINE
+        if (r && (scr.flags & CELER_SCREEN_PIPELINE)) tftInstance->submitBackFb();
+        else
+#endif
         tftInstance->presentBackFb();
     } else if (dp.slot >= 0) {
         dmaFinish(&dp);  // espera a GDMA: o proximo quadro reusa os blocos
@@ -1226,3 +1347,257 @@ duk_ret_t JSBindings::js_nativeAudioStop(duk_context* ctx) {
     (void)m;
     return 0;
 }
+
+#if CONFIG_CELEROS_NATIVE_APPS
+namespace {
+#if CONFIG_CELEROS_AUDIO
+struct AppSound {
+    const char *path;
+    TaskHandle_t owner;
+    uint8_t *data = nullptr;
+    uint32_t size = 0, checksum = 0, samples = 0;
+    AudioPlayer::PcmFeed *feed = nullptr;
+
+    void stop() {
+        if (!feed) return;
+        celer_log_printf("[APP1] PCM samples=%u starves=%u\n", unsigned(samples), unsigned(feed->starves()));
+        delete feed;
+        feed = nullptr;
+        samples = 0;
+    }
+    ~AppSound() {
+        stop();
+        if (data) heap_caps_free(data);
+    }
+    static const uint8_t *bank(void *ctx, uint32_t bytes, uint32_t crc) {
+        auto &a = *static_cast<AppSound *>(ctx);
+        if (a.owner != xTaskGetCurrentTaskHandle() || bytes < 5 || bytes > celer_audio::limit) return nullptr;
+        if (a.data) return bytes == a.size && crc == a.checksum ? a.data : nullptr;
+        auto *buf = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!buf) return nullptr;
+        if (!celer_audio::read(a.path, bytes, buf, fsPathAllowed) || esp_rom_crc32_le(0, buf, bytes) != crc) {
+            heap_caps_free(buf);
+            return nullptr;
+        }
+        a.size = bytes;
+        a.checksum = crc;
+        celer_log_printf("[APP1] AUD1 bank=%u crc=%08x\n", unsigned(bytes), unsigned(crc));
+        return a.data = buf;
+    }
+    static int pcm(void *ctx, const int16_t *p, int count) {
+        auto &a = *static_cast<AppSound *>(ctx);
+        if (a.owner != xTaskGetCurrentTaskHandle()) return -1;
+        if (!p && count == -1) { a.stop(); return 0; }
+        if (!count) return a.feed ? int(a.feed->bufferedMs()) : 0;
+        if (!p || count < 0 || count > 4096) return -1;
+        if (!a.feed) {
+            auto *feed = new (std::nothrow) AudioPlayer::PcmFeed;
+            if (!feed || !feed->begin(11025, 22050, true)) { delete feed; return -1; }
+            a.feed = feed;
+        }
+        if (a.feed->bufferedMs() > 500 || !a.feed->write(p, size_t(count)*2)) return -1;
+        a.feed->start();
+        a.samples += count;
+        return int(a.feed->bufferedMs());
+    }
+};
+#endif
+struct AppAssets {
+    const char *path;
+    TaskHandle_t owner;
+    uint8_t *block = nullptr;
+
+    void release() {
+        if (block) heap_caps_free(block);
+        block = nullptr;
+    }
+
+    static const uint8_t *load(void *ctx, uint32_t offset, uint32_t length, uint32_t crc) {
+        auto &a = *static_cast<AppAssets *>(ctx);
+        if (a.owner != xTaskGetCurrentTaskHandle()) return nullptr;
+        a.release();
+        if (!celer_asset::valid(offset, length)) return nullptr;
+        a.block = static_cast<uint8_t *>(heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!a.block || !celer_asset::read(a.path, offset, length, a.block, fsPathAllowed) ||
+            esp_rom_crc32_le(0, a.block, length) != crc) {
+            celer_log_printf("[APP1] asset failed at %u (%u B)\n", unsigned(offset), unsigned(length));
+            a.release();
+        }
+        return a.block;
+    }
+};
+#if CONFIG_CELEROS_UI
+struct AppVideo {
+    NativeModule *m;
+    TaskHandle_t owner;
+    bool acquired = false;
+    bool waited = false;
+    int validCount = 0;
+
+    static uint16_t *acquire(void *ctx, int32_t *stride, uint32_t *flags) {
+        auto &v = *static_cast<AppVideo *>(ctx);
+        if (v.owner != xTaskGetCurrentTaskHandle() || v.m->paint) return nullptr;
+        if (!s_jsTft || !s_frame || !JSBindings::screenDirectOk()) {
+            v.validCount = 0;
+            return nullptr;
+        }
+        int32_t st = 0;
+        if (!s_jsTft->directFb(&st) ||
+            s_jsTft->width() != s_frame->width() ||
+            s_jsTft->height() != s_frame->height()) {
+            v.validCount = 0;
+            return nullptr;
+        }
+        const int64_t t0 = esp_timer_get_time();
+        uint16_t *back = s_jsTft->backFb();
+        const int64_t waitUs = esp_timer_get_time() - t0;
+        if (!back) {
+            v.validCount = 0;
+            return nullptr;
+        }
+        if (waitUs >= 100) v.waited = true;
+        const bool touched = JSBindings::takePanelTouched();
+        if (s_frameDirty || touched || s_swapOwner != v.m) {
+            v.validCount = 0;
+        }
+        s_swapOwner = v.m;
+        celer::ClippedRect tmp[FrameSprite::kMaxDirty];
+        s_frame->takeDirty(tmp);
+        s_frameDirty = false;
+        const bool retained = v.validCount >= 2;
+        if (v.validCount < 2) ++v.validCount;
+        v.acquired = true;
+        if (stride) *stride = st;
+        if (flags) *flags = CELER_APP_VIDEO_DIRECT | (retained ? CELER_APP_VIDEO_RETAINED : 0);
+        return back;
+    }
+
+    static void *work(void *ctx, uint32_t bytes) {
+        auto &v = *static_cast<AppVideo *>(ctx);
+        if (v.owner != xTaskGetCurrentTaskHandle()) return nullptr;
+        return videoWork(v.m, bytes);
+    }
+};
+#endif
+}
+
+bool JSBindings::runNativeApp(const char* path) {
+    if (!s_frame || !fsPathAllowed(path) || s_topbarFixed || s_appPkg.empty()) return false;
+    auto *m = moduleAt(loadClrn(path, 4, true));
+    if (!m) return false;
+    auto tick = reinterpret_cast<CelerAppTick>(m->code + m->entries[0]);
+    static_assert(sizeof(CelerAppFrameVideo) <= 4096);
+    auto *video = new (m->scratch) CelerAppFrameVideo{};
+    auto *sound = &video->audio;
+    auto *contacts = &sound->touch;
+#if CONFIG_CELEROS_UI
+    AppVideo appVideo{m, xTaskGetCurrentTaskHandle()};
+    video->videoAbi = CELER_APP_VIDEO_V1;
+    video->videoCtx = &appVideo;
+    video->acquireFb = AppVideo::acquire;
+    video->videoWork = AppVideo::work;
+#endif
+#if CONFIG_CELEROS_AUDIO
+    AppSound audio{path, xTaskGetCurrentTaskHandle()};
+    sound->audioAbi = CELER_APP_AUDIO_V1;
+    sound->audioCtx = &audio;
+    sound->soundBank = AppSound::bank;
+    sound->pcm = AppSound::pcm;
+#endif
+    static_assert(kui::kTouchMax <= sizeof(contacts->touches) / sizeof(contacts->touches[0]));
+    contacts->touchAbi = CELER_APP_TOUCH_V1;
+    auto *api = &contacts->assets;
+    AppAssets assets{path, xTaskGetCurrentTaskHandle()};
+    api->assetAbi = CELER_APP_ASSETS_V1;
+    api->assetCtx = &assets;
+    api->loadAsset = AppAssets::load;
+    auto *ext = &api->jobs;
+    auto *f = &ext->base;
+    f->abi = CELER_APP_V1;
+    f->bytes = sizeof(*video);
+#if CONFIG_CELEROS_NATIVE_JOBS
+    if (m->jobs) {
+        ext->ctx = m;
+        ext->forkFrame = forkFrame;
+        ext->joinFrame = joinFrame;
+    }
+#endif
+    f->pixels = static_cast<uint16_t*>(s_frame->getBuffer());
+    f->width = s_frame->width();
+    f->height = s_frame->height();
+    f->stride = s_frame->stride();
+    f->log = streamLog;
+    f->micros = esp_timer_get_time;
+    auto saved = storageGetFor(s_appPkg, "app1");
+    if (saved.size() < sizeof(f->storage)) memcpy(f->storage, saved.c_str(), saved.size()+1);
+    ScreenPower::keepAwake(true);
+    s_nativeCanvas = true;
+    s_appTouchRead = true;
+    celer_log_printf("[APP1] %s, app heap Duktape=0, %dx%d\n", path, int(f->width), int(f->height));
+    uint32_t last = millis();
+    uint32_t lastYieldMs = last;
+    for (;;) {
+        if (LauncherUI::consumeAppExitRequest()) break;
+        kui::TouchPoint pts[kui::kTouchMax];
+        auto n = kui::readTouches(pts, kui::kTouchMax);
+        bool down = n != 0;
+        uint16_t x = down ? pts[0].x : 0, y = down ? pts[0].y : 0;
+        if (pollAppChrome(down, x, y) || nativeTouchExit(*contacts, pts, n, down)) break;
+        f->nowMs = millis();
+        f->deltaMs = f->nowMs - last;
+        last = f->nowMs;
+        f->left = f->top = f->right = f->bottom = 0;
+        video->videoFlags = 0;
+#if CONFIG_CELEROS_UI
+        appVideo.acquired = false;
+        appVideo.waited = false;
+#endif
+        m->frameOwner = xTaskGetCurrentTaskHandle();
+        uint32_t rc = tick(f);
+#if CONFIG_CELEROS_NATIVE_JOBS
+        if (m->jobs) joinFrame(m);
+#endif
+        m->frameOwner = nullptr;
+        assets.release();
+        if (f->save) {
+            f->storage[sizeof(f->storage)-1] = 0;
+            if (!storageSetFor(s_appPkg, "app1", f->storage))
+                celer_log_printf("[APP1] storage failed\n");
+            f->save = 0;
+        }
+        if (rc) {
+            celer_log_printf("[APP1] exit %u\n", unsigned(rc));
+            return rc == 1;
+        }
+#if CONFIG_CELEROS_UI
+        if (appVideo.acquired && (video->videoFlags & CELER_APP_VIDEO_SWAP)) {
+            const int64_t presT0 = esp_timer_get_time();
+#ifdef CELER_PANEL_PIPELINE
+            if (video->videoFlags & CELER_APP_VIDEO_PIPELINE) s_jsTft->submitBackFb();
+            else
+#endif
+            s_jsTft->presentBackFb();
+            DeviceStats::notePresent((uint32_t)(esp_timer_get_time() - presT0), true);
+            present();
+            const bool yielded = appVideo.waited || !(video->videoFlags & CELER_APP_VIDEO_PIPELINE);
+            if (yielded) {
+                lastYieldMs = f->nowMs;
+            } else if (f->nowMs - lastYieldMs >= 30) {
+                vTaskDelay(1);
+                lastYieldMs = f->nowMs;
+            }
+            continue;
+        }
+#endif
+        if (f->right > f->left && f->bottom > f->top) {
+            if (f->left < 0 || f->top < 0 || f->right > s_frame->width() ||
+                f->bottom > s_frame->height()) return false;
+            s_frame->markDirty(f->left, f->top, f->right-1, f->bottom-1);
+        }
+        present();
+        vTaskDelay(1);
+        lastYieldMs = f->nowMs;
+    }
+    return true;
+}
+#endif

@@ -52,6 +52,18 @@ CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
 CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE=y
 CONFIG_FREERTOS_UNICORE=y
 CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
+# ISRs e codificadores de driver na flash: a IRAM livre e heap nesta placa.
+# Nenhum destes drivers pede CACHE_SAFE nem ESP_INTR_FLAG_IRAM, entao as ISRs
+# ja ficavam mascaradas durante escrita na flash; so muda onde o codigo mora.
+# A ISR da UART continua na IRAM (UART_ISR_IN_IRAM).
+# CONFIG_SPI_MASTER_ISR_IN_IRAM is not set
+# CONFIG_SPI_SLAVE_ISR_IN_IRAM is not set
+# CONFIG_I2C_MASTER_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_MCPWM_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_RMT_ENCODER_FUNC_IN_IRAM is not set
 # Alocador do TLS em main/Kernel/Core/TlsReserve.cpp: a mesma politica do
 # MBEDTLS_IRAM_8BIT_MEM_ALLOC, mais um bloco contiguo guardado para o app
 # com rede (sem ele o https falhava com a memoria fragmentada).

@@ -7,10 +7,12 @@ compile contado pelo tamanho ENXUTO.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -179,6 +181,177 @@ class TestTetoPosStrip(unittest.TestCase):
             d = self._app(td)
             msg = die_saida(lambda: H.validate(d, strip=False))
             self.assertIn("psram", msg)
+
+
+class TestClrnS31(unittest.TestCase):
+    @staticmethod
+    def module(size, chip=2, bss=0):
+        blob = bytearray(size)
+        struct.pack_into("<4s5I", blob, 0, b"CLRN", 128, size - 128, chip, 70, 1)
+        struct.pack_into("<3I", blob, 56, size - 128, bss, size)
+        return bytes(blob)
+
+    @patch.object(H, "run_app_lint", return_value=[])
+    def test_teto_do_snapshot_independe_do_lint(self, _lint):
+        half = 512 * 1024
+        full = 12 * 1024 * 1024
+        rv = self.module
+        meta = dict(name="Teste", packageName="celeros.teste", version="1.0.0",
+                    api=70, author="t", description="d", boards=["guition-s31"],
+                    requires=["native", "psram"])
+        for case, override, modules, error in [
+            ("exato", {}, [rv(full, bss=128)], None),
+            ("soma", {}, [rv(full // 2), rv(full // 2)], None),
+            ("excesso", {}, [rv(full + 1)], "12582912B"),
+            ("soma maior", {}, [rv(half), rv(full - half + 1)], "12582912B"),
+            ("misto", {}, [rv(half), rv(132, chip=1)], "524288B"),
+            ("portatil", {"boards": []}, [rv(half + 1)], "524288B"),
+            ("sem psram", {"requires": ["native"]}, [rv(full)], "524288B"),
+            ("bss misto", {}, [rv(132, bss=4194304), rv(132, chip=1)], "imagem + BSS"),
+            ("bss", {}, [rv(full, bss=129)], "imagem + BSS"),
+        ]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                d = Path(td)
+                (d / "app.json").write_text(json.dumps({**meta, **override}))
+                (d / "main.js").write_text("System.delay(1);")
+                snap = {f"part{i}.bin": b for i, b in enumerate(modules)}
+                for name in snap:
+                    (d / name).write_bytes(rv(132))
+                if error:
+                    msg = die_saida(lambda: H.validate(d, strip=False, snapshot=snap))
+                    self.assertIn(error, msg)
+                else:
+                    H.validate(d, strip=False, snapshot=snap)
+
+
+class TestApp1Native(unittest.TestCase):
+    """Jogo APP1 (Godot compilado pelo GDNC): a entrada e o modulo main.clrn e
+    o pacote nao tem uma linha de JS. Espelha o hub (_extract_package e
+    publish_app): sem main.js, api >= 70, marca APP1 no cabecalho, requires
+    native+psram e exclusivo da Guition S31."""
+
+    @staticmethod
+    def module(size=300, bss=1024, chip=2, api=70, cnt=1, marca=0x31505041):
+        blob = bytearray(size)
+        struct.pack_into("<4s5I", blob, 0, b"CLRN", 128, size - 128, chip, api, cnt)
+        struct.pack_into("<3I", blob, 56, size - 128, bss, size)
+        struct.pack_into("<I", blob, 112, marca)
+        return bytes(blob)
+
+    META = dict(name="Jogo", packageName="celeros.jogo", version="1.0.0", api=70,
+                author="t", description="d", main="main.clrn", topbar=False,
+                boards=["guition-s31"], requires=["psram", "native"])
+    SOM = b"AUD1" + bytes(96)
+
+    def _app(self, td, override=None, mod=None, files=None):
+        d = Path(td) / "Jogo"
+        d.mkdir()
+        (d / "app.json").write_text(json.dumps({**self.META, **(override or {})}),
+                                    encoding="utf-8")
+        (d / "main.clrn").write_bytes(self.module() if mod is None else mod)
+        for n, b in (files or {}).items():
+            (d / n).write_bytes(b)
+        return d
+
+    @patch.object(H, "run_app_lint", return_value=[])
+    def test_valida_sem_js(self, _lint):
+        with tempfile.TemporaryDirectory() as td:
+            d = self._app(td, files={"sound0.bin": self.SOM})
+            meta, _avisos, js_sum, extras = H.validate(d, strip=True)
+            self.assertEqual((meta["main"], js_sum), ("main.clrn", 0))
+            self.assertEqual(list(extras), ["sound0.bin"])
+            self.assertEqual(list(H.package_files(d, "main.clrn")), ["sound0.bin"])
+            self.assertEqual(H.app_js_md5s(d),
+                             {hashlib.md5((d / "main.clrn").read_bytes()).hexdigest()})
+
+    @patch.object(H, "run_app_lint", return_value=[])
+    def test_recusa_o_que_o_hub_recusa(self, _lint):
+        meio = 6 * 1024 * 1024
+        for case, override, mod, files, erro in [
+            ("sem marca", {}, self.module(marca=0), {}, "modulo APP1 invalido"),
+            ("duas entradas", {}, self.module(cnt=2), {}, "mais de uma entrada"),
+            ("xtensa", {}, self.module(chip=1), {}, "chip S31"),
+            ("api 69", {"api": 69}, None, {}, "api >= 70"),
+            ("outro nome", {"main": "jogo.clrn"}, None, {"jogo.clrn": self.module()}, "main.clrn"),
+            ("sem placa", {"boards": []}, None, {}, "exclusivo da Guition S31"),
+            ("sem native", {"requires": ["psram"]}, None, {}, '"psram", "native"'),
+            ("sem psram", {"requires": ["native"]}, None, {}, '"psram", "native"'),
+            ("com js", {}, None, {"main.js": b"System.delay(1);"}, "nao leva main.js"),
+            ("extra sem magic", {}, None, {"core.clrn": bytes(200)}, "sem a assinatura CLRN"),
+            ("excesso", {}, self.module(meio), {"p1.bin": self.module(meio + 1)}, "12582912B"),
+            ("bss", {}, self.module(bss=H.S31_NATIVE_TOTAL), {}, "imagem + BSS"),
+        ]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                d = self._app(td, override, mod, files)
+                msg = die_saida(lambda: H.validate(d, strip=False))
+                self.assertIn(erro, msg)
+
+    @patch.object(H, "run_app_lint", return_value=[])
+    def test_sem_o_modulo_ou_teto_do_snapshot(self, _lint):
+        with tempfile.TemporaryDirectory() as td:
+            d = self._app(td)
+            (d / "main.clrn").unlink()
+            msg = die_saida(lambda: H.validate(d, strip=False))
+            self.assertIn("precisa conter app.json e main.clrn", msg)
+        with tempfile.TemporaryDirectory() as td:
+            d = self._app(td)
+            snap = {"app.json": (d / "app.json").read_bytes(),
+                    "main.clrn": self.module(bss=H.S31_NATIVE_TOTAL)}
+            msg = die_saida(lambda: H.validate(d, strip=True, snapshot=snap))
+            self.assertIn("imagem + BSS", msg)
+
+    def _repo(self):
+        td = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, td, ignore_errors=True)
+        for cmd in (["git", "-C", td, "init", "-q"],
+                    ["git", "-C", td, "config", "user.email", "t@t"],
+                    ["git", "-C", td, "config", "user.name", "t"]):
+            subprocess.run(cmd, check=True, capture_output=True)
+        d = self._app(td, files={"sound0.bin": self.SOM})
+        subprocess.run(["git", "-C", td, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", td, "commit", "-qm", "x"], check=True,
+                       capture_output=True)
+        return d
+
+    def _publish(self, d, dry):
+        """cmd_publish com o http stubado; devolve (stdout, zips enviados)."""
+        from types import SimpleNamespace
+        zips = []
+
+        def fake_http(method, url, token=None, data=None, headers=None, timeout=30):
+            if method == "GET":
+                return 200, {"apps": {}, "deps": {}}
+            zips.append(data)
+            return 200, {"package": "celeros.jogo", "version": "1.0.0",
+                         "size": 1, "md5": "x", "store": {"apps": 1}}
+
+        args = SimpleNamespace(dry=dry, force=False, folders=[str(d)],
+                               no_strip=False, token="t", hub=None)
+        out = io.StringIO()
+        with patch.dict(os.environ, {"CELER_HUB_TOKEN": "fake"}), \
+                patch.object(H, "http", side_effect=fake_http), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                H.cmd_publish(args)
+        self.assertEqual(cm.exception.code, 0)
+        return out.getvalue(), zips
+
+    def test_dry_e_zip_levam_o_modulo_cru(self):
+        # lint de verdade: o app_lint tambem aceita a entrada main.clrn
+        d = self._repo()
+        out, zips = self._publish(d, dry=True)
+        self.assertEqual(zips, [])
+        self.assertIn("[dry] celeros.jogo v1.0.0 (300B de modulo nativo + 1 extra(s)) ok", out)
+        out, zips = self._publish(d, dry=False)
+        import zipfile
+        with tempfile.TemporaryDirectory() as tdz:
+            zp = Path(tdz) / "a.zip"
+            zp.write_bytes(zips[0])
+            with zipfile.ZipFile(zp) as zf:
+                self.assertEqual(sorted(zf.namelist()),
+                                 ["app.json", "main.clrn", "sound0.bin"])
+                self.assertEqual(zf.read("main.clrn"), (d / "main.clrn").read_bytes())
+                self.assertEqual(zf.read("sound0.bin"), self.SOM)
 
 
 class TestGitDirtyGuard(unittest.TestCase):

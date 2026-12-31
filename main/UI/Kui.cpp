@@ -10,6 +10,7 @@
 #include "TextLayout.h"
 #include "ScrollPhysics.h"
 #include <cmath>
+#include <utility>
 #include <new>
 #include <cstring>  // memmove do shiftX
 #include "esp_attr.h"
@@ -1552,7 +1553,7 @@ void Navigator::toast(const std::string& message, uint32_t color, uint32_t durat
     t.shownAtMs = 0;
     if (offUiTask()) {
         xSemaphoreTake(s_pendMux, portMAX_DELAY);
-        if (s_pendToasts.size() < 8) s_pendToasts.push_back(t);  // rajada nao cresce sem fim
+        if (s_pendToasts.size() < 8) s_pendToasts.push_back(std::move(t));  // rajada nao cresce sem fim
         xSemaphoreGive(s_pendMux);
         return;
     }
@@ -1561,7 +1562,7 @@ void Navigator::toast(const std::string& message, uint32_t color, uint32_t durat
     // do celular com o vidro apagado, erro de servico em laco) crescia sem
     // fim e a RAM interna de uma placa sem PSRAM ia a ruina.
     if (s_toasts.size() < 8) {
-        s_toasts.push_back(t);
+        s_toasts.push_back(std::move(t));
         s_repaint = true;
     }
 }
@@ -1613,7 +1614,7 @@ void Navigator::tick() {
             // std::string dele (RAM interna de placa sem PSRAM).
             if (s_toasts.size() >= 8) break;
             t.shownAtMs = 0;  // conta a partir de quando aparece
-            s_toasts.push_back(t);
+            s_toasts.push_back(std::move(t));
             s_repaint = true;
         }
         for (Screen* sc : pushes) push(sc);

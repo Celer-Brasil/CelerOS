@@ -123,7 +123,7 @@ function FDI() { di = null; if (!Net.isConnected()) return; var d = null; try { 
     } A.list.sort(out, function (a) { return String(a.name).toLowerCase(); }); return out; }
 
 // ---- catalogo --------------------------------------------------------------
-function ETI(pk, e) { return { pkg: pk, metaUrl: e.meta || "", appUrl: e.app || "", name: e.name || "", desc: e.description || "",
+function ETI(pk, e) { return { pkg: pk, metaUrl: e.meta || "", appUrl: e.app || "", entry: ENM(e.main || bn(e.app || "")), name: e.name || "", desc: e.description || "",
              author: e.author || "Desconhecido", ver: e.version || "1.0.0", api: e.api || 1, cat: e.category || "Apps", icon: e.icon || "", changelog: e.changelog || "",
              size: e.size || 0, md5: e.md5 || "", req: e.requires || [], files: e.files || null, nfiles: e.nfiles || 0, deps: e.deps || null, zip: e.zip || null }; }
 // campos que o catalogo compacto nao traz (descricao/autor/changelog/
@@ -141,7 +141,7 @@ var PDF = U.parseDepsField, PCC = U.parseCompactCatalog;
 // cache compacto: a lista/estado nao precisam de changelog/permissoes; o
 // detalhe busca o app.json quando abre (1 request por app visto). Na CYD o
 // texto encurta e o changelog nem entra (cache pequeno no /local apertado).
-function CTI(j) { var o = {}, ks = "pkg name ver api cat desc author icon size md5 metaUrl appUrl req files nfiles deps zip".split(" ");
+function CTI(j) { var o = {}, ks = "pkg name ver api cat desc author icon size md5 metaUrl appUrl entry req files nfiles deps zip".split(" ");
     for (var i = 0; i < ks.length; i++) o[ks[i]] = j[ks[i]]; o.desc = String(o.desc || "").substring(0, SM ? 80 : 160);
     o.changelog = SM ? "" : String(o.changelog || "").substring(0, 400); return o; }
 
@@ -371,8 +371,13 @@ function ERS() { A.error(em || "Erro", eh || ""); return rm === "install" ? "ins
 function WFS() { return A.wifiWait("Conecte o Wi-Fi para usar a loja.") ? "load" : A.BACK; }
 
 // ---- instalacao ------------------------------------------------------------
-function PKF(j) { var out = [{ name: "main.js", url: j.appUrl, md5: j.md5 }], base = ""; if (j.appUrl) base = j.appUrl.substring(0, j.appUrl.lastIndexOf("/") + 1);
-    for (var n in (j.files || {})) { if (n === "icon.png" || n === "main.js" || n === "app.json") continue;
+// entrada do pacote: main.js, ou o modulo APP1 (main.clrn) de um jogo nativo
+// sem Duktape (API 70). Vem do catalogo (campo main, ou o fim da URL "app")
+// e, no install, do app.json — que vence quando o catalogo em cache e de
+// antes de o app trocar de entrada.
+function ENM(n) { return ZIPN(n) ? String(n) : "main.js"; }
+function PKF(j) { var en = ENM(j.entry), out = [{ name: en, url: j.appUrl, md5: j.md5 }], base = ""; if (j.appUrl) base = j.appUrl.substring(0, j.appUrl.lastIndexOf("/") + 1);
+    for (var n in (j.files || {})) { if (n === "icon.png" || n === en || n === "app.json") continue;
         out.push({ name: n, url: base + n, md5: (j.files[n] || {}).md5 || "" }); } return out; }
 function PKT(j) { var n = j.size || 0, fn; for (fn in (j.files || {})) if (j.files.hasOwnProperty(fn)) n += (j.files[fn] || {}).size || 0; return n; }
 // Pacote unico (API 42): it.zip = {url,size,md5} do hub + System.installZip.
@@ -420,6 +425,10 @@ function IA(batch) { var j = si; if (!j) return "err"; if (SI(j).code === "hw") 
             if (!meta || meta.packageName !== j.pkg || !meta.version) fail = "app.json inválido"; } }
     var hadFiles = !!j.files; if (!fail && meta) { if (!j.files && meta.files) j.files = meta.files; if ((!j.req || !j.req.length) && meta.requires) j.req = meta.requires;
         if (meta.permissions) j.perms = meta.permissions; if (j.nfiles > 0 && !j.files) fail = "app.json inválido";
+        // entrada (e md5/tamanho dela) do app.json vencem o catalogo em cache:
+        // app que passou de main.js para o modulo APP1 main.clrn
+        if (meta.main && ENM(meta.main) !== ENM(j.entry)) { j.entry = ENM(meta.main); if (j.appUrl) j.appUrl = j.appUrl.substring(0, j.appUrl.lastIndexOf("/") + 1) + j.entry; }
+        if (meta.md5) j.md5 = meta.md5; if (meta.size) j.size = meta.size;
         if (!lm2[j.pkg] && !j.consented && !CNS(j)) fail = "Instalação cancelada";
         if (!hadFiles && j.files && free > 0) { var extra = 0, en; for (en in j.files) if (j.files.hasOwnProperty(en)) extra += (j.files[en] || {}).size || 0;
             if (free < need + extra) fail = "Sem espaço no disco"; } }
@@ -450,7 +459,7 @@ function IA(batch) { var j = si; if (!j) return "err"; if (SI(j).code === "hw") 
                 if (md !== fe.md5) { D(tm); fail = "MD5 falhou"; break; } } st.push([tm, d + "/" + fe.name]); }
         // app.json entra no MESMO lote: a versao nova so aparece com os arquivos
         if (!fail && json) { var jt = d + "/app.json.new"; if (!FS.writeTextFile(jt, json)) fail = "Erro ao gravar app.json"; else st.push([jt, d + "/app.json"]); }
-        if (fail) { for (var x = 0; x < st.length; x++) { D(st[x][0]); } D(d + "/main.js.new"); } }
+        if (fail) { for (var x = 0; x < st.length; x++) { D(st[x][0]); } D(d + "/" + ENM(j.entry) + ".new"); } }
     if (!fail) for (var r2 = 0; r2 < st.length && !fail; r2++) if (!FS.renameFile(st[r2][0], st[r2][1])) fail = "Erro ao gravar " + bn(st[r2][1]);
     // deps por ULTIMO: app + cache prontos, este e o commit do conjunto
     if (!fail && dep && !FS.writeTextFile(d + "/deps.json", JSON.stringify(dep))) fail = "Erro no deps.json"; if (!fail) { if (j.icon) {
@@ -460,7 +469,7 @@ function IA(batch) { var j = si; if (!j) return "err"; if (SI(j).code === "hw") 
         } else if (FS.exists(d + "/icon.png")) FS.deleteFile(d + "/icon.png");
         // orfaos: a pasta e espelho do pacote; update que removeu modulo/asset
         // (ou .new de tentativa antiga) nao deixa lixo. deps.json e do installer.
-        try { var keep = { "app.json": 1, "main.js": 1, "icon.png": 1 }, fn2; for (fn2 in (j.files || {})) keep[fn2] = 1; if (dep) keep["deps.json"] = 1;
+        try { var keep = { "app.json": 1, "icon.png": 1 }, fn2; keep[ENM(j.entry)] = 1; for (fn2 in (j.files || {})) keep[fn2] = 1; if (dep) keep["deps.json"] = 1;
             var l3 = FS.listDir(d) || []; for (var li = 0; li < l3.length; li++) if (!FS.isDirectory(l3[li]) && !keep[bn(l3[li])]) FS.deleteFile(l3[li]); } catch (e) {} }
     if (fail) { em = fail; eh = j.name; return "err"; } try { RSH(j.pkg, d); } catch (e) {} System.rescanApps(); RFS(); if (j.pkg === SP) su = true;
     return "done"; }

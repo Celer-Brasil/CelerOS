@@ -54,8 +54,12 @@ public:
     static void* heapAlloc(void* udata, duk_size_t size);
     static void* heapRealloc(void* udata, void* ptr, duk_size_t size);
     static void heapFree(void* udata, void* ptr);
+    // Informa ao Duktape a pilha da task corrente (a que vai executar o JS):
+    // recursao funda vira RangeError em vez de estouro com reinicio.
+    static void guardStack();
 
 private:
+    static void finishApp(const char* appPkg, const char* appVersion, duk_int_t rc);
     static void checkJSError(duk_context *ctx, duk_int_t result);
 };
 

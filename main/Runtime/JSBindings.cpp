@@ -822,6 +822,14 @@ void JSBindings::present() {
     // puro sem NENHUMA chamada continua no WDT — conter esse exige o
     // interrupt do executor do Duktape (proximo degrau, ver ENGINE_NOTES).
     esp_task_wdt_reset();
+    // A IDLE tambem e vigiada: com quadros mais lentos que o fps pedido,
+    // UI.end() nao espera nada e, na CYD (um nucleo), ela passava 15 s sem
+    // rodar e o aparelho reiniciava. 1 ms por segundo basta.
+    static int64_t lastIdleUs = 0;
+    if (presStart - lastIdleUs >= 1000000) {
+        lastIdleUs = presStart;
+        delay(1);
+    }
     // Cedida universal: alem do WDT, reinicia a janela do interrupt do
     // executor (loop JS puro sem passar AQUI virava reboot do aparelho)
     CelerKernel::noteAppYield();

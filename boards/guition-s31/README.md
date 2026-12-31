@@ -63,6 +63,25 @@ Run the [synthetic ROM bench](../../tools/native/README.md#comparacao-na-placa)
 to check loading from the card. To restore protection, install the firmware
 from the standard or Bluetooth audio build directory by OTA.
 
+## Native games profile (APP1)
+
+With `sdkconfig.app` (after `sdkconfig.clrn`), the S31 also runs native apps
+whose `app.json` declares `"main": "main.clrn"`: GDScript and the scene tree
+compiled by the C3D exporter with GDNC, without a Duktape heap. The Store
+(3.5.1+) installs these packages (`requires: ["psram", "native"]`), such as
+the six C3D Godot games. `sdkconfig.jobs` adds the optional JOB1 parallel
+helpers for games.
+
+```sh
+idf.py -B build-guition-app -DIDF_TARGET=esp32s31 -DCELEROS_BOARD=guition-s31 \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/guition-s31/sdkconfig.defaults;boards/guition-s31/sdkconfig.app;boards/guition-s31/sdkconfig.jobs;boards/guition-s31/sdkconfig.clrn" build
+python3 tools/celerctl.py -p "$PORT" ota push build-guition-app/CelerOS.bin
+```
+
+Use it only on the trusted bench: like the CLRN profile it disables the PSRAM
+execution protection of the standard firmware. A standard OTA restores the
+default protection and stops loading `main.clrn` apps.
+
 ## Bluetooth audio profile
 
 The default firmware uses NimBLE for Celer Link, CelerNet, Pack and BLE HID.

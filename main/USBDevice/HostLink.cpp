@@ -37,6 +37,9 @@
 #include "../WebManager/WebAuth.h"  // senha do web server no `celerctl info`
 #include "../Kernel/DeviceStats.h"  // KL_STATS: foto de profiling (top)
 
+// main.cpp: confirma o slot OTA PENDING depois dos 30 s de boot sao.
+void confirmPendingOta();
+
 #if !defined(CELEROS_VERSION)
 #define CELEROS_VERSION "?"
 #endif
@@ -844,6 +847,11 @@ void handleOtaBegin() {
     // (bancada 2026-10-10 — push com jogo rodando caia em "payload grande
     // demais"). Aqui o guard ja esta seguro: recusado acima nao derruba app.
     OtaManager::evictRunningApp();
+    // O app sai e o celerLoop ainda pode nao ter girado: um slot
+    // PENDING_VERIFY (OTA anterior sem os 30 s de boot so) faz o
+    // esp_ota_begin recusar com "Running app has not confirmed state".
+    // Confirma agora, antes de abrir a gravacao.
+    confirmPendingOta();
     esp_err_t err = esp_ota_begin(s_otaPart, OTA_SIZE_UNKNOWN, &s_ota);
     if (err != ESP_OK) {
         s_ota = 0;

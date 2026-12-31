@@ -28,10 +28,16 @@ As três capturas mostram protótipos no perfil nativo experimental (CLRN), desa
 
 ## Novidades
 
+**Firmware 1.23.1 · API JS 71**
+
+* **Primeira atualização entregue por delta** — um aparelho na 1.23.0 baixa só a diferença (de 3 a 61 KB conforme a placa, no lugar de 1,4 a 3,7 MB) e reconstrói o resto a partir do firmware em execução.
+* **A CYD não reinicia mais sozinha em apps lentos** — na placa de um núcleo, um app que desenhava mais devagar que o ritmo pedido deixava a tarefa ociosa sem rodar, e o watchdog reiniciava o aparelho após 15 segundos. Versões antigas de Ajustes sempre caíam nisso.
+* A instalação de firmware pelo cabo também funciona enquanto a atualização anterior ainda espera a confirmação de 30 segundos.
+
 **Firmware 1.23.0 · API JS 71**
 
 * **Diagnóstico de memória e controle de serviços** — `System.memoryInfo()` e `System.setServiceRunning()` (API 71) mostram a RAM interna e a PSRAM (livre, maior bloco, fragmentação) e listam os serviços de fundo com o estado. Ajustes ganha a página Memória nas placas com PSRAM; sob pressão o sistema pausa serviços não essenciais e os retoma quando a memória volta.
-* **Atualização OTA por delta** — o Hub publica `<base>-<alvo>.bin` junto da imagem completa; o aparelho reconstrói o firmware novo a partir da partição em execução mais o delta assinado e continua conferindo a assinatura do manifesto e o SHA-256 da imagem inteira.
+* **Atualização OTA por delta** — o Hub publica `<base>-<alvo>.bin` junto da imagem completa; o aparelho reconstrói o firmware novo a partir da partição em execução mais o delta e só permite o boot depois de conferir o SHA-256 da imagem inteira com o manifesto assinado. Se algo falhar, ele baixa a imagem completa.
 * **Jogos nativos sem motor JS** — com o perfil de bancada (`sdkconfig.app`), um app cujo `main` é `main.clrn` (APP1) abre pelo carregador CLRN sem heap Duktape; os jogos Godot da C3D chegam assim.
 * **Uma regra por borda** — a borda de baixo é da navegação (deslizar para cima mostra Voltar, Início e Recentes), a de cima é a bandeja de notificações na largura inteira (o segundo arrasto abre os ajustes rápidos), em qualquer app; em tela cheia com a barra automática o primeiro arrasto só revela a barra.
 * **O Storage sobrevive à NVS cheia** — valores de apps que não cabem na pequena partição NVS vão para arquivos protegidos em `/local` (`AppStore`), sem mudar o `Storage.*` para os apps.

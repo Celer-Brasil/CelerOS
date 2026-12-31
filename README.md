@@ -28,10 +28,16 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 ## What's new
 
+**Firmware 1.23.1 · JS API 71**
+
+* **First update delivered by delta** — a device on 1.23.0 downloads only the difference (3 to 61 KB, depending on the board, instead of 1.4 to 3.7 MB) and rebuilds the rest from the firmware it is running.
+* **The CYD no longer restarts by itself in slow apps** — on the single-core board, an app that drew slower than its frame rate starved the idle task, and the watchdog rebooted the device after 15 seconds. Older versions of Settings always hit this.
+* Installing firmware over the cable also works while the previous update is still waiting for its 30-second confirmation.
+
 **Firmware 1.23.0 · JS API 71**
 
 * **Memory diagnostics and service control** — `System.memoryInfo()` and `System.setServiceRunning()` (API 71) expose internal and PSRAM usage (free, largest block, fragmentation) and list the background services with their state. Settings gains a Memory page on PSRAM boards; under pressure the system pauses nonessential services and resumes them when memory returns.
-* **OTA updates by delta** — the Hub publishes `<base>-<target>.bin` patches next to the full image; the device rebuilds the new firmware from the running partition plus the signed delta and still verifies the manifest signature and the SHA-256 of the whole image.
+* **OTA updates by delta** — the Hub publishes `<base>-<target>.bin` patches next to the full image; the device rebuilds the new firmware from the running partition plus the delta, then checks the SHA-256 of the whole image against the signed manifest before it can boot. If anything fails, it downloads the full image.
 * **Native games without the JS engine** — with the bench profile (`sdkconfig.app`), an app whose `main` is `main.clrn` (APP1) starts through the CLRN loader with no Duktape heap; the C3D Godot games ship this way.
 * **One rule per edge** — the bottom edge belongs to navigation (swipe up shows Back, Home and Recents), the top edge is the notification shade across its width (a second pull opens quick settings), in any app; in a full-screen app with the auto bar the first pull only reveals the bar.
 * **Storage survives a full NVS** — app key-values that do not fit in the small NVS partition overflow into protected files under `/local` (`AppStore`), transparently to `Storage.*`.

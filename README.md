@@ -28,6 +28,12 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 ## What's new
 
+**Firmware 1.24.0 · JS API 71**
+
+* **Optional single-slot layout for the CYD** — with `partitions_4MB_single.csv`, storage for apps and files grows from 768 KB to 1408 KB and the firmware gets 2 MB instead of 1.6 MB. Each update is a signed package with a forward and a reverse delta. The device rehearses it before restarting, the bootloader resumes after a power cut, and a firmware that does not stay up for 30 seconds is undone.
+* The standard CYD image keeps the two-slot layout and updates as before. Changing the layout needs the cable once, and it erases the storage: back up first.
+* The CYD image is smaller than 1.23.1, even with the new update path.
+
 **Firmware 1.23.1 · JS API 71**
 
 * **First update delivered by delta** — a device on 1.23.0 downloads only the difference (3 to 61 KB, depending on the board, instead of 1.4 to 3.7 MB) and rebuilds the rest from the firmware it is running.

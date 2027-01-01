@@ -629,6 +629,9 @@ bool download(const std::string& firmwareUrl, OtaSlot& slot, OtaDelta* delta,
             // Sem delta para esta base (404) ou hub com problema: a imagem
             // completa resolve, insistir so atrasaria.
             if (delta != nullptr && status != 0) break;
+            // 404 nao muda em segundos (slot unico: o hub nao tem pacote para
+            // esta base): falha ja, sem ~28 s de retentativas.
+            if (status == 404) { err = ESP_ERR_NOT_FOUND; break; }
             fails++;
             continue;
         }

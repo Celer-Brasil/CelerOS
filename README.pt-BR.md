@@ -28,6 +28,12 @@ As três capturas mostram protótipos no perfil nativo experimental (CLRN), desa
 
 ## Novidades
 
+**Firmware 1.24.0 · API JS 71**
+
+* **Slot único opcional na CYD** — com `partitions_4MB_single.csv`, o espaço para apps e arquivos sobe de 768 KB para 1408 KB, e o firmware passa a ter 2 MB no lugar de 1,6 MB. Cada atualização é um pacote assinado com o delta de ida e o de volta. O aparelho ensaia o resultado antes de reiniciar, o bootloader continua depois de uma queda de energia, e um firmware que não fica 30 segundos de pé é desfeito.
+* A imagem padrão da CYD mantém os dois slots e atualiza como antes. Trocar de esquema exige o cabo uma vez e apaga o armazenamento: faça backup antes.
+* A imagem da CYD ficou menor que a da 1.23.1, mesmo com a função nova.
+
 **Firmware 1.23.1 · API JS 71**
 
 * **Primeira atualização entregue por delta** — um aparelho na 1.23.0 baixa só a diferença (de 3 a 61 KB conforme a placa, no lugar de 1,4 a 3,7 MB) e reconstrói o resto a partir do firmware em execução.

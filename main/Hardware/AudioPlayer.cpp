@@ -484,7 +484,11 @@ static constexpr uint32_t kEndDrainMaxMs = 1200;
 void PcmFeed::playerTask(void* arg) {
     PcmFeed* f = (PcmFeed*)arg;
     int16_t frames[256][2];  // bloco estereo (mono duplicado + volume)
-    const size_t resume = (size_t)f->_rate * (f->_bt.live ? 24 : kResumeMs) / 1000;
+    // Efeitos locais isolados podem durar menos que a reserva da fala.
+    // No I2S interativo retomar no primeiro bloco, mesmo após silêncio.
+    const size_t resume = f->_interactive && !f->_bt.live
+                            ? 1u
+                            : (size_t)f->_rate * (f->_bt.live ? 24 : kResumeMs) / 1000;
     int32_t previous = 0;
     bool starving = false;
     int64_t starveT0 = 0;

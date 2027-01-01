@@ -52,6 +52,8 @@ A função `soundBank(audioCtx, bytes, crc)` lê de um a seis arquivos contíguo
 
 Use `pcm(audioCtx, samples, count)` com até 4.096 amostras PCM16 mono por chamada a 11.025 Hz. O sistema copia o bloco antes de retornar e informa quantos milissegundos estão na fila. Passe nulo e zero para consultar a fila, ou nulo e -1 para interromper e liberar a saída. O retorno -1 indica falha. O sistema também libera a fila e o banco ao sair do aplicativo.
 
+No I2S interativo, um efeito após silêncio começa com o primeiro bloco disponível. O contador `starves` também inclui o esvaziamento normal da fila entre efeitos isolados. O reabastecimento de 200 ms se aplica à fala em fluxo contínuo.
+
 ### Trabalho paralelo opcional na S31
 
 O perfil de bancada `sdkconfig.jobs` habilita `CONFIG_CELEROS_NATIVE_JOBS` somente em builds CLRN da S31. A opção fica desligada por padrão. Aplique o perfil CLRN por último, em um diretório novo. Use apenas módulos confiáveis na bancada, conforme o [aviso sobre PSRAM executável](../../boards/guition-s31/README.md#experimental-clrn-loader-from-microsd-or-littlefs).

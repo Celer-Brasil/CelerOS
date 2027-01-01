@@ -28,7 +28,11 @@ As três capturas mostram protótipos no perfil nativo experimental (CLRN), desa
 
 ## Novidades
 
-**Firmware 1.24.1 · API JS 71**
+**Firmware 1.24.2 · API JS 71**
+
+* **10,9 MB de armazenamento na SmartDisplay** — no lugar de 3,4 MB, com o mesmo slot único da CYD. Rode o **CelerOS Flasher** uma vez pelo cabo USB e escolha a opção 2 para mudar uma placa em uso sem perder apps, arquivos ou Wi-Fi. A SmartDisplay que ficar no esquema antigo continua atualizando por Wi-Fi.
+
+**Na 1.24.1**
 
 * **1408 KB de armazenamento em toda CYD** — o slot único agora é o padrão de fábrica, no lugar dos 768 KB. Para mudar uma CYD em uso, rode o **CelerOS Flasher** uma vez pelo cabo USB e escolha a opção 2: ele faz backup da placa inteira, mantém apps, arquivos e Wi-Fi, e retoma se o cabo cair. A CYD que ficar no esquema antigo continua recebendo atualizações por Wi-Fi.
 * **O Flasher atualiza sem apagar** — em qualquer placa que já roda o CelerOS.

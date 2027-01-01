@@ -100,6 +100,34 @@ class InPlaceTest(unittest.TestCase):
     def test_tampered_delta_stays_in_bounds(self):
         self.parallel([("fuzz", i, 300) for i in range(4)])
 
+    def test_full_slot_of_the_smartdisplay(self):
+        """4 MB, 1024 passos: o diario enche o setor inteiro."""
+        block = random.Random(9).randbytes(4096)
+        a = image(block * 1023 + block[:4000])
+        b = bytearray(a[24:-32])
+        for i in range(0, len(b), 4099):
+            b[i] ^= 0x55
+        b = image(bytes(b))
+        self.assertEqual(-(-len(b) // 4096), oi.MAX_STEPS)
+        self.assertEqual(oi.layout("smartdisplay"), (1024 * 1024, 1024 * 4096))
+        recs = [(diff(a, b), b"", 0)], [(diff(b, a), b"", 0)]
+        real, oi.records = oi.records, lambda x, y: recs[x != a]
+        try:
+            files = a, b, oi.make(a, b)[0], oi.make(b, a)[0]
+        finally:
+            oi.records = real
+        args = []
+        for name, data in zip(("A", "B", "F", "R"), files):
+            (self.dir / name).write_bytes(data)
+            args.append(str(self.dir / name))
+        old, self.args = self.args, args
+        try:
+            self.assertGreater(int(self.run_case("normal").split()[1]), 1000 * 5)
+            self.parallel([("azar", i, 6) for i in range(4)])
+            self.parallel([("corte", i * 211, 1531) for i in range(4)])
+        finally:
+            self.args = old
+
     def test_package_must_fit(self):
         rnd = random.Random(1)
         big = image(rnd.randbytes(600000))

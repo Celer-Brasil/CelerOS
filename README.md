@@ -28,7 +28,11 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 ## What's new
 
-**Firmware 1.24.1 · JS API 71**
+**Firmware 1.24.2 · JS API 71**
+
+* **10.9 MB of storage on the SmartDisplay** — up from 3.4 MB, with the same single-slot layout as the CYD. Run the **CelerOS Flasher** once over USB and pick option 2 to move a board you already use without losing apps, files or Wi-Fi. A SmartDisplay that stays on the old layout keeps updating over Wi-Fi.
+
+**In 1.24.1**
 
 * **1408 KB of storage on every CYD** — the single-slot layout is now the factory default, up from 768 KB. To move a CYD you already use, run the **CelerOS Flasher** once over USB and pick option 2: it backs up the whole board, keeps apps, files and Wi-Fi, and resumes if the cable drops. A CYD that stays on the old layout keeps getting updates over Wi-Fi.
 * **The Flasher can update without erasing** — on any board that already runs CelerOS.

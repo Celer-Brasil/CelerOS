@@ -1,7 +1,7 @@
 {
  "smartdisplay": {
-  "image": 2912880,
-  "slot": 6553600,
+  "image": 2924192,
+  "slot": 4194304,
   "archives": {
    "libmain.a": 857131,
    "libduktape.a": 238602,

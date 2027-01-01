@@ -20,13 +20,19 @@ recomendado para a primeira instalação — sem ESP-IDF, sem build:
    Dê ENTER — as imagens são gravadas com verificação e a placa boota direto
    no CelerOS.
 
-### CYD: passar para o esquema de 1408 KB
+### CYD e SmartDisplay: passar para o slot único
 
-Até a 1.24.0 a CYD saía de fábrica com dois slots de firmware e 768 KB para
-apps e arquivos. Desde a 1.24.1 o pacote de fábrica usa um slot de 2 MB e
-**1408 KB** de armazenamento. As atualizações por Wi-Fi funcionam nos dois
-esquemas, mas nunca trocam de um para o outro. Por isso uma CYD antiga precisa
-do cabo USB uma vez: rode o flasher com o zip da CYD e escolha a **opção 2**.
+Os pacotes de fábrica antigos dividiam a flash entre dois slots de firmware. Os
+atuais usam um só, e sobra muito mais espaço para apps e arquivos:
+
+| Placa | Antes | Agora | Desde |
+|---|---:|---:|---|
+| CYD | 768 KB | **1408 KB** | 1.24.1 |
+| SmartDisplay 4" | 3,4 MB | **10,9 MB** | 1.24.2 |
+
+As atualizações por Wi-Fi funcionam nos dois
+esquemas, mas nunca trocam de um para o outro. Por isso uma placa antiga precisa
+do cabo USB uma vez: rode o flasher com o zip da sua placa e escolha a **opção 2**.
 
 O flasher primeiro copia a flash inteira para um arquivo `CelerOS_backup_*.bin`,
 amplia o sistema de arquivos no computador, compara cada arquivo e só então

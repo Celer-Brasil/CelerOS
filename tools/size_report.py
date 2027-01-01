@@ -38,6 +38,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOARDS_JSON = os.path.join(ROOT, "boards", "boards.json")
 
 
+def slot_size(csv_name):
+    with open(os.path.join(ROOT, csv_name)) as f:
+        for row in csv.reader(f):
+            if row and row[0].strip() in ("app0", "app"):
+                return int(row[4].strip(), 0)
+    raise SystemExit(f"particao de app nao encontrada em {csv_name}")
+
+
 def load_boards():
     with open(BOARDS_JSON, encoding="utf-8") as f:
         data = json.load(f)
@@ -45,8 +53,9 @@ def load_boards():
         board: {
             "build": cfg["build_dir"],
             # Placas em uso com a tabela antiga recebem o mesmo binario por OTA:
-            # o slot delas continua sendo o limite.
-            "csv": cfg.get("legacy_partitions", cfg["partitions"]),
+            # vale o menor dos dois slots.
+            "csv": min([c for c in (cfg["partitions"], cfg.get("legacy_partitions")) if c],
+                       key=slot_size),
         }
         for board, cfg in data["boards"].items()
     }
@@ -57,14 +66,6 @@ BOARDS = load_boards()
 # Archive cujo conteudo o repo controla: e o que o ledger vigia. Bibliotecas
 # do IDF (wifi, TLS, Duktape) variam com a versao do IDF e nao entram.
 LEDGER_ARCHIVES = ("libmain.a",)
-
-
-def slot_size(csv_name):
-    with open(os.path.join(ROOT, csv_name)) as f:
-        for row in csv.reader(f):
-            if row and row[0].strip() == "app0":
-                return int(row[4].strip(), 0)
-    raise SystemExit(f"app0 nao encontrada em {csv_name}")
 
 
 def archive_sizes(map_path):

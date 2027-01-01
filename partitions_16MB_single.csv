@@ -1,0 +1,9 @@
+# Slot unico da SmartDisplay (CELEROS_OTA_INPLACE): sem par A/B; o bootloader
+# aplica o pacote da particao update por cima do app. Trocar uma placa para ca
+# exige o cabo (tools/release/flasher.py, opcao 2, mantem os dados).
+# Name,   Type, SubType,  Offset,  Size,     Flags
+nvs,      data, nvs,      0x9000,  0x5000,
+app,      app,  factory,  0x10000, 0x400000,
+update,   data, 0x40,     0x410000,0x100000,
+littlefs, data, spiffs,   0x510000,0xAE0000,
+coredump, data, coredump, 0xFF0000,0x10000,

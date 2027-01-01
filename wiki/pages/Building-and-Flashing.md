@@ -20,13 +20,19 @@ recommended first-install path — no ESP-IDF, no build:
    Wi-Fi. Press ENTER — images are written and verified, and the board
    reboots into CelerOS.
 
-### CYD: move to the 1408 KB layout
+### CYD and SmartDisplay: move to the single-slot layout
 
-Up to 1.24.0 the CYD shipped with two firmware slots and 768 KB for apps and
-files. Since 1.24.1 the factory package uses one 2 MB slot and **1408 KB** of
-storage. Updates over Wi-Fi keep working on both layouts but never change
-it, so an older CYD needs the USB cable once: run the flasher with the CYD
-zip and pick **option 2**.
+Older factory packages split the flash between two firmware slots. The current
+ones use a single slot, which leaves much more room for apps and files:
+
+| Board | Before | Now | Since |
+|---|---:|---:|---|
+| CYD | 768 KB | **1408 KB** | 1.24.1 |
+| SmartDisplay 4" | 3.4 MB | **10.9 MB** | 1.24.2 |
+
+Updates over Wi-Fi keep working on both layouts but never change
+it, so an older board needs the USB cable once: run the flasher with the zip
+of your board and pick **option 2**.
 
 The flasher copies the whole flash to a `CelerOS_backup_*.bin` file first,
 enlarges the file system on the computer, compares every file and only then

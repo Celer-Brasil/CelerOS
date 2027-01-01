@@ -158,9 +158,9 @@ def esptool_mode(argv_tail: list[str]) -> int:
     return esptool.main(argv_tail) or 0
 
 
-def esptool_args(board: dict, port: str, after: str = "hard-reset") -> list[str]:
+def esptool_args(board: dict, port: str, after: str = "hard-reset", baud: int = 460800) -> list[str]:
     args = ["--chip", board.get("target") or "auto",
-            "-p", port, "-b", "460800",
+            "-p", port, "-b", str(baud),
             "--before", "default-reset", "--after", after]
     if not board.get("stub", True):
         args.append("--no-stub")
@@ -261,7 +261,11 @@ def update_keeping(board: dict, port: str, backup_dir: Path) -> None:
             if whole is None:
                 end = max(p[2] + p[3] for p in old.values())
                 print(f"\ncopiando a placa inteira para o PC ({end // 1024} KB, alguns minutos)...")
-                whole = read_flash(common, 0, end)
+                try:  # 16 MB levam 3 minutos assim, e o dobro na velocidade normal
+                    whole = read_flash(esptool_args(board, port, baud=921600), 0, end)
+                except SystemExit:
+                    print("\na leitura rapida falhou; repetindo na velocidade normal...")
+                    whole = read_flash(common, 0, end)
                 saved = backup_dir / f"CelerOS_backup_{mac}_{time.strftime('%Y%m%d-%H%M%S')}.bin"
                 saved.write_bytes(whole)
                 print(f"backup: {saved}  (contem suas senhas de Wi-Fi: nao compartilhe)")
@@ -272,7 +276,10 @@ def update_keeping(board: dict, port: str, backup_dir: Path) -> None:
                 raise SystemExit(f"\nerro: os arquivos da placa nao puderam ser convertidos ({e}). "
                                  "Nada foi gravado.")
             img = Path(tmp) / "littlefs.bin"
-            img.write_bytes(grown)
+            # O fim apagado nao precisa ir pelo cabo: a LittleFS apaga cada
+            # bloco antes de usar, entao tanto faz o que estava la.
+            used = -(-len(grown.rstrip(b"\xff")) // BLOCK) * BLOCK
+            img.write_bytes(grown[:used])
             pairs.append((fs_off, img))
             pending.write_text(saved.name, encoding="utf-8")
             print(f"apps e arquivos conferidos: {size // 1024} KB -> {fs_size // 1024} KB")

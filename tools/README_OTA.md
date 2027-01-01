@@ -13,7 +13,7 @@ ESP-IDF:
    page flashes a `firmware.bin` uploaded from the browser.
 
 The partition tables have `ota_0`/`ota_1` slots + `otadata`, except the CYD
-since 1.24.1 (`partitions_4MB_single.csv`, see the last section).
+and the SmartDisplay (`partitions_*_single.csv`, see the last section).
 Flashing is done by `OtaManager::performUpdate`: the image is written to the
 inactive slot and only activated after `esp_ota_end` validates the whole
 image — if anything fails midway, the running system stays up. Since 1.8 the
@@ -135,12 +135,14 @@ OTA running over Wi-Fi (`OTA em curso em outro canal`).
 
 Details in [README_USBTOOL.md](README_USBTOOL.md).
 
-## Moving a CYD to the single-slot layout — cable, once
+## Moving a CYD or SmartDisplay to the single-slot layout — cable, once
 
 Since 1.24.1 the CYD build and factory package use `partitions_4MB_single.csv`
-(one 2 MB app, 1408 KB of LittleFS). **OTA never rewrites the partition
-table**: boards flashed up to 1.24.0 stay on `partitions_4MB.csv` (two slots,
-768 KB) and keep updating over the air until someone migrates them by cable:
+(one 2 MB app, 1408 KB of LittleFS). Since 1.24.2 the SmartDisplay uses
+`partitions_16MB_single.csv` (one 4 MB app, 1 MB for packages, 10.9 MB of
+LittleFS, up from 3.4 MB); the steps are the same. **OTA never rewrites the partition
+table**: older boards stay on the two-slot table (`legacy_partitions` in
+`boards/boards.json`) and keep updating over the air until someone migrates them by cable:
 
 ```bash
 pip install "esptool==5.6.0" "littlefs-python==0.19.2" pyserial
@@ -154,7 +156,7 @@ from the backup. `idf.py flash` does NOT migrate: it writes the new table over
 a board whose LittleFS is still at the old offset, and the files are lost.
 
 On the single-slot layout `celerctl ota push` takes a package made by
-`tools/ota_inplace.py`, not `CelerOS.bin`. The SmartDisplay 4" (16 MB) never changed tables.
+`tools/ota_inplace.py`, not `CelerOS.bin`.
 
 System apps (Settings, App Store, Installer, Help, Web Server) now live on
 LittleFS and are not touched by OTA — update them with

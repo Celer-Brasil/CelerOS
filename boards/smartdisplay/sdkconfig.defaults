@@ -5,7 +5,10 @@ CONFIG_CELEROS_SDKCONFIG_BOARD="smartdisplay"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB_single.csv"
+# Slot unico: 10,9 MB de LittleFS. O mesmo binario serve as 4848 gravadas ate a
+# 1.24.1 (partitions_16MB.csv, dois slots): a tabela da placa decide.
+CONFIG_CELEROS_OTA_INPLACE=y
 # Leitura de /local pelo cache da flash, sem transacao SPI por bloco.
 CONFIG_LITTLEFS_MMAP_PARTITION=y
 CONFIG_SPIRAM=y

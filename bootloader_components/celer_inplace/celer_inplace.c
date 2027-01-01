@@ -22,9 +22,18 @@ static int ip_tinfl(IP_TINFL* r, const uint8_t* in, size_t* inLen, uint8_t* base
 }
 #include "OtaInPlace.h"
 
-// DRAM do app, livre ate o bootloader carregar a imagem. Longe da pilha e dos
-// dados do bootloader (0x3FFE0000 em diante) e da area da ROM (ate 0x3FFB0000).
+// DRAM do app, livre ate o bootloader carregar a imagem.
+#if CONFIG_IDF_TARGET_ESP32
+// Longe da pilha e dos dados do bootloader (0x3FFE0000 em diante) e da area da
+// ROM (ate 0x3FFB0000).
 #define WORK ((IpWork*)0x3FFC0000)
+#elif CONFIG_IDF_TARGET_ESP32S3
+// O bootloader comeca em 0x3FCD8700 (iram_seg visto pelo barramento de dados)
+// e a area da ROM em 0x3FCD7E00.
+#define WORK ((IpWork*)0x3FCA0000)
+#else
+#error "slot unico: defina a area de trabalho do bootloader para este chip"
+#endif
 _Static_assert(sizeof(IpWork) < 0x10000, "area de trabalho");
 
 static uint32_t s_at[2];

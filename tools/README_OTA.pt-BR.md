@@ -10,8 +10,8 @@ ESP-IDF:
 2. **Upload web** — com o servidor web ligado, a página `/update` do file
    manager flashea um `firmware.bin` enviado pelo navegador.
 
-As tabelas de partição têm slots `ota_0`/`ota_1` + `otadata`, menos a da CYD
-desde a 1.24.1 (`partitions_4MB_single.csv`, ver a última seção). O flash é
+As tabelas de partição têm slots `ota_0`/`ota_1` + `otadata`, menos as da CYD
+e da SmartDisplay (`partitions_*_single.csv`, ver a última seção). O flash é
 feito pelo `OtaManager::performUpdate`: a imagem vai para o slot inativo e só é
 ativada depois que o `esp_ota_end` valida a imagem inteira — se algo falhar no
 meio, o sistema atual continua no ar. Desde a 1.8 o download é **retomável**:
@@ -126,12 +126,15 @@ a resposta se perde (o aparelho confirma de novo um END já aplicado). Um
 
 Detalhes em [README_USBTOOL.md](README_USBTOOL.md).
 
-## Passar uma CYD para o slot único — por cabo, uma vez
+## Passar uma CYD ou SmartDisplay para o slot único — por cabo, uma vez
 
 Desde a 1.24.1 o build e o pacote de fábrica da CYD usam
-`partitions_4MB_single.csv` (um app de 2 MB, LittleFS de 1408 KB). **A OTA nunca
-reescreve a tabela de partições**: placas gravadas até a 1.24.0 continuam na
-`partitions_4MB.csv` (dois slots, 768 KB) e seguem atualizando pela rede até
+`partitions_4MB_single.csv` (um app de 2 MB, LittleFS de 1408 KB). Desde
+a 1.24.2 a SmartDisplay usa `partitions_16MB_single.csv` (um app de 4 MB, 1 MB
+para pacotes, LittleFS de 10,9 MB no lugar de 3,4 MB); os passos são os mesmos.
+**A OTA nunca
+reescreve a tabela de partições**: placas antigas continuam na tabela
+de dois slots (`legacy_partitions` no `boards/boards.json`) e seguem atualizando pela rede até
 alguém migrá-las pelo cabo:
 
 ```bash
@@ -146,7 +149,7 @@ retoma a partir do backup. O `idf.py flash` NÃO migra: ele grava a tabela nova
 numa placa cuja LittleFS ainda está no offset antigo, e os arquivos se perdem.
 
 No slot único, o `celerctl ota push` recebe um pacote do `tools/ota_inplace.py`,
-não o `CelerOS.bin`. O SmartDisplay 4" (16 MB) não mudou de tabela.
+não o `CelerOS.bin`.
 
 Os apps de sistema (Settings, App Store, Installer, Help, Web Server) agora
 vivem no LittleFS e não são afetados por OTA — atualize-os com

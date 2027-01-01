@@ -16,8 +16,8 @@ static int ip_tinfl(IP_TINFL* r, const uint8_t* in, size_t* inLen, uint8_t* base
 #include "../../main/OTA/OtaInPlace.h"
 
 using Bytes = std::vector<uint8_t>;
-static const uint32_t kApp = 2048 * 1024, kUpd = 512 * 1024;
-static Bytes g_flash[2] = {Bytes(kApp, 0xFF), Bytes(kUpd, 0xFF)};
+static uint32_t kApp = 2048 * 1024, kUpd = 512 * 1024;  // CYD; main() passa para a 4848
+static Bytes g_flash[2];
 static long g_ops = 0, g_cut = -1;
 static std::mt19937 g_rng(1);
 static jmp_buf g_power;
@@ -59,7 +59,7 @@ static bool er(void*, int a, uint32_t o) {
 static Bytes g_emit;
 static bool emit(void*, const uint8_t* d, uint32_t n) { g_emit.insert(g_emit.end(), d, d + n); return true; }
 
-static IpIo io = {nullptr, rd, wr, er, nullptr, nullptr, kApp, kUpd};
+static IpIo io = {nullptr, rd, wr, er, nullptr, nullptr, 0, 0};
 static IpWork g_w;
 
 static void arm(const Bytes& base, const Bytes& neu, const Bytes& f, const Bytes& r) {
@@ -92,6 +92,11 @@ int main(int n, char** a) {
     if (n < 6) return 2;
     const Bytes base = load(a[1]), neu = load(a[2]), f = load(a[3]), r = load(a[4]);
     const std::string mode = a[5];
+    if (neu.size() > kApp) kApp = 4096 * 1024, kUpd = 1024 * 1024;
+    io.appSize = kApp;
+    io.updSize = kUpd;
+    g_flash[0].resize(kApp);
+    g_flash[1].resize(kUpd);
     const long from = n > 6 ? atol(a[6]) : 0, step = n > 7 ? atol(a[7]) : 1;
 #define CHECK(x) do { if (!(x)) { printf("FALHOU %s (linha %d)\n", #x, __LINE__); return 1; } } while (0)
     if (mode == "normal") {

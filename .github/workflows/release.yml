@@ -162,11 +162,13 @@ jobs:
              files and Wi-Fi.** Press ENTER and wait — images are written and
              verified, and the board reboots into CelerOS.
 
-          **CYD owners:** versions up to 1.24.0 shipped with 768 KB of storage.
-          Option 2 moves the board to the new layout with **1408 KB**. It saves
-          a full backup next to the flasher first; that file contains your
-          Wi-Fi passwords, so do not share it. This needs the USB cable once:
-          updates over Wi-Fi never change the layout.
+          **CYD and SmartDisplay owners:** older versions shipped with two
+          firmware slots. Option 2 moves the board to the single-slot layout:
+          **1408 KB** of storage instead of 768 KB on the CYD, **10.9 MB**
+          instead of 3.4 MB on the SmartDisplay. It saves a full backup next
+          to the flasher first; that file contains your Wi-Fi passwords, so
+          do not share it. This needs the USB cable once: updates over Wi-Fi
+          never change the layout.
 
           No port showing up? Install the USB-serial driver for your adapter
           (CP210x or CH34x) and replug it.

@@ -16,8 +16,10 @@ troca de SDK), publique um degrau no meio ou atualize pelo cabo.
 """
 
 import argparse
+import csv
 import hashlib
 import heapq
+import json
 import struct
 import subprocess
 import sys
@@ -27,7 +29,7 @@ from pathlib import Path
 from ota_delta import MIN_IMAGE, WBITS, image_id, images, of_board, records, rle, varint, zigzag
 
 SECTOR = 4096
-MAX_STEPS = 512
+MAX_STEPS = 1024
 
 
 def _copies(base: bytes, new: bytes):
@@ -116,13 +118,25 @@ def make(base: bytes, new: bytes):
 HEADER = struct.Struct("<4sI32s32s32s32s8I")  # + assinatura de 64 bytes
 PARTITION = 512 * 1024
 RESERVED = 5 * SECTOR
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def package(base: bytes, new: bytes, sign=None) -> bytes:
+def layout(board: str) -> tuple[int, int]:
+    """(particao update, slot do app) da tabela de slot unico da placa."""
+    name = json.loads((ROOT / "boards/boards.json").read_text())["boards"][board]["partitions"]
+    rows = [[c.strip() for c in r] for r in csv.reader((ROOT / name).read_text().splitlines())
+            if r and not r[0].startswith("#")]
+    size = {r[0]: int(r[4], 0) for r in rows}
+    if "update" not in size:
+        raise ValueError(f"{board} nao usa slot unico ({name})")
+    return size["update"], size["app"]
+
+
+def package(base: bytes, new: bytes, sign=None, room: int = PARTITION) -> bytes:
     """Cabecalho + ida + volta. sign(bytes) -> r||s; None = so aceito pelo cabo."""
     fwd, order = make(base, new)
     rev, _ = make(new, base)
-    if RESERVED + len(fwd) + len(rev) > PARTITION:
+    if RESERVED + len(fwd) + len(rev) > room:
         raise ValueError(f"pacote de {len(fwd) + len(rev)} bytes nao cabe na particao update")
     emitted = b"".join(new[i * SECTOR:(i + 1) * SECTOR] for i in order)
     head = HEADER.pack(b"CUP1", 0, image_id(base), image_id(new), hashlib.sha256(emitted).digest(),
@@ -148,23 +162,27 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("firmware", type=Path)
     ap.add_argument("--base", action="append", type=Path, required=True, help=".bin, .zip ou pasta")
-    ap.add_argument("--board", help="filtra as bases pelo nome da placa no caminho")
+    ap.add_argument("--board", required=True,
+                    help="id em boards.json: filtra as bases e define os tamanhos")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--key", type=Path, help="chave privada ECDSA P-256 (obrigatoria para o hub)")
     args = ap.parse_args()
     new = args.firmware.read_bytes()
+    room, slot = layout(args.board)
+    if len(new) > slot:
+        ap.error(f"imagem de {len(new)} bytes nao cabe no slot de {slot}")
     sign, seen, failed = signer(args.key) if args.key else None, {image_id(new)}, 0
     args.out.mkdir(parents=True, exist_ok=True)
     for root in args.base:
         for origin, base in images(root):
-            if (args.board and root.is_dir() and not of_board(origin, args.board)) or len(base) < MIN_IMAGE:
+            if (root.is_dir() and not of_board(origin, args.board)) or len(base) < MIN_IMAGE:
                 continue
             ident = image_id(base)
             if ident in seen or base[12:14] != new[12:14]:
                 continue
             seen.add(ident)
             try:
-                blob = package(base, new, sign)
+                blob = package(base, new, sign, room)
             except ValueError as e:
                 print(f"PULADA {origin}: {e}", file=sys.stderr)
                 failed += 1

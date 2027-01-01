@@ -37,7 +37,7 @@
 // IP_TINFL (tipo), ip_tinfl_init(r) e ip_tinfl(r, in, inLen, base, out, outLen).
 
 #define IP_SECTOR 4096u
-#define IP_MAX_STEPS 512u  // 2 MB
+#define IP_MAX_STEPS 1024u  // 4 MB: uma palavra por passo enche o setor do diario
 #define IP_BLOB_OFF (5u * IP_SECTOR)
 #define IP_NONE 0xFFFFFFFFu
 

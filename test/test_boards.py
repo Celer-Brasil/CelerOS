@@ -197,9 +197,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(set(S.BOARDS), set(manifest))
         for board, cfg in manifest.items():
             self.assertEqual(S.BOARDS[board]["build"], cfg["build_dir"])
-            self.assertEqual(S.BOARDS[board]["csv"], cfg.get("legacy_partitions", cfg["partitions"]))
-        # As CYDs de dois slots em uso recebem o mesmo binario por OTA
+            self.assertIn(S.BOARDS[board]["csv"], (cfg["partitions"], cfg.get("legacy_partitions")))
+        # Dois slots e slot unico recebem o mesmo binario: vale o menor
         self.assertEqual(S.slot_size(S.BOARDS["cyd"]["csv"]), 0x190000)
+        self.assertEqual(S.slot_size(S.BOARDS["smartdisplay"]["csv"]), 0x400000)
 
     def test_canal_ota_confere_todos_os_perfis_sem_espelho_local(self):
         with tempfile.TemporaryDirectory() as td:

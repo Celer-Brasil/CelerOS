@@ -1031,7 +1031,9 @@ struct MultipartCtx {
     void writeData(const char* data, size_t len) {
         if (errored || len == 0) return;
         if (isFirmware) {
-            if (OtaTarget::write(ota, data, len) != ESP_OK) fail("ota write");
+            if (OtaTarget::write(ota, data, len) != ESP_OK)
+                fail(OtaTarget::inPlace() ? "single-slot board: send a package made for the running version"
+                                          : "ota write");
         } else if (file != nullptr) {
             if (fwrite(data, 1, len, file) != len) fail("file write");
         }

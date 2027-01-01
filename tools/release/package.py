@@ -89,6 +89,10 @@ def build_data_image(board: str, out: Path) -> None:
                     die(f"imagem littlefs incompleta: {rel} (particao {size})")
             if sum(p.is_file() for p in Path(tmp).rglob("*")) != len(arquivos):
                 die("imagem littlefs com arquivos inesperados")
+        # O fim apagado (ate 10 MB na SmartDisplay) so atrasaria a gravacao: a
+        # LittleFS apaga cada bloco antes de usar.
+        img = out.read_bytes()
+        out.write_bytes(img[:-(-len(img.rstrip(b"\xff")) // 4096) * 4096])
         print(f"  data.img: {out.stat().st_size} bytes ({size} de particao)")
     finally:
         shutil.rmtree(stage, ignore_errors=True)

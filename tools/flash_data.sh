@@ -23,7 +23,8 @@ fi
 echo "placa: $BOARD  porta: $PORT"
 
 case "$BOARD" in
-  smartdisplay|guition-s31|spotpear-dog|devkit-s3) PART_CSV="partitions_16MB.csv" ;;
+  smartdisplay) PART_CSV="partitions_16MB_single.csv" ;;
+  guition-s31|spotpear-dog|devkit-s3) PART_CSV="partitions_16MB.csv" ;;
   cyd)          PART_CSV="partitions_4MB_single.csv" ;;
   cyd-vspi|devkit) PART_CSV="partitions_4MB.csv" ;;
   esp32-cam)    PART_CSV="partitions_4MB_cam.csv" ;;

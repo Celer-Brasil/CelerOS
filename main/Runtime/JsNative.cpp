@@ -23,9 +23,14 @@
 #include "NativeAppArena.h"
 #include "../Kernel/MemoryManager.h"
 #include "../../tools/native/common/celer_app.h"
+#if CONFIG_CELEROS_LP_GAME
+#include "../Hardware/LpGame.h"
+#endif
 #if CONFIG_CELEROS_NATIVE_APPS
 #include "../UI/Kui.h"
 #include "NativeTouch.h"
+#include "NativeInput.h"
+#include "../Utils/AppPerms.h"
 #include "../../tools/native/common/celer_asset_reader.h"
 #include "../../tools/native/common/celer_audio_bank.h"
 #include "esp_rom_crc.h"
@@ -113,6 +118,7 @@ struct NativeModule {
     void* videoWork;
     size_t videoBytes;
     size_t blobSize;
+    size_t dataSpan;     // imagem e BSS contigua, sem as arenas RAM1/RAM2
     size_t scratchSize;
     FILE* stream;
     uint32_t streamSize;
@@ -131,6 +137,9 @@ struct NativeModule {
     int entryCount;
 #if CONFIG_CELEROS_AUDIO
     AudioPlayer::PcmFeed* feed;  // dreno de PCM do modulo (nativeAudio)
+#endif
+#if CONFIG_CELEROS_LP_GAME
+    LpGame* lp;                  // enxame no LP para modulos CIO1
 #endif
 };
 
@@ -266,6 +275,34 @@ void streamLog(const char* message) {
     celer_log_printf("[CLRN] %.192s\n", message);
 }
 
+#if CONFIG_CELEROS_LP_GAME
+uint32_t ioSwarmSubmit(void* ctx, const void* src, unsigned count, unsigned batch) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (!m || !src) return 0;
+    if (!m->lp) m->lp = new (std::nothrow) LpGame();
+    return m->lp ? m->lp->submitBatch(static_cast<const CelerAgent*>(src), count, batch) : 0;
+}
+
+int ioSwarmTake(void* ctx, uint32_t ticket, void* dst, unsigned batch) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    return (m && m->lp) ? m->lp->takeBatch(ticket, static_cast<CelerAgent*>(dst), batch) : 0;
+}
+
+void ioSwarmStop(void* ctx) {
+    auto* m = static_cast<NativeModule*>(ctx);
+    if (m && m->lp) m->lp->stopSession();
+}
+
+void releaseLp(NativeModule* m) {
+    if (m && m->lp) {
+        delete m->lp;
+        m->lp = nullptr;
+    }
+}
+#else
+void releaseLp(NativeModule*) {}
+#endif
+
 uint32_t rd32(const uint8_t* p) {
     uint32_t v;
     memcpy(&v, p, 4);  // esp32 e little-endian: leitura direta
@@ -296,6 +333,7 @@ void jsNativeReset() {
 #endif
         releaseWorker(&s_modules[i]);
         releaseVideoWork(&s_modules[i]);
+        releaseLp(&s_modules[i]);
         streamOpen(&s_modules[i], nullptr);
         if (s_modules[i].code != nullptr) {
             if (s_modules[i].mmap_vaddr != nullptr)
@@ -707,6 +745,7 @@ static int loadClrn(const char* path, int32_t scratchKB, bool app) {
     m.scratch = scratch;
     m.fast = fast;
     m.blobSize = blobSize;
+    m.dataSpan = arena.bytes ? arena.start : imgSpan;
     m.scratchSize = frameBytes;
     if (arena.bytes) {
         celer_log_printf("[Native] RAM%u: imagem+bss=%u B, scratch=%u B, extra=%u B\n",
@@ -724,7 +763,13 @@ static int loadClrn(const char* path, int32_t scratchKB, bool app) {
 #endif
     if (hsize == kHeaderSizeV2 && rd32(hdr + 112) == CELER_IO_V1) {
         const CelerIO io = {CELER_IO_V1, sizeof(CelerIO), &m, streamOpen, streamRead,
-                            vsnprintf, streamLog, streamYield, forkFrame, joinFrame};
+                            vsnprintf, streamLog, streamYield, forkFrame, joinFrame,
+#if CONFIG_CELEROS_LP_GAME
+                            ioSwarmSubmit, ioSwarmTake, ioSwarmStop
+#else
+                            nullptr, nullptr, nullptr
+#endif
+        };
         memcpy(scratch, &io, sizeof(io));
     }
     for (uint32_t i = 0; i < entryCount; i++) {
@@ -811,6 +856,7 @@ duk_ret_t JSBindings::js_nativeFree(duk_context* ctx) {
 #endif
     releaseWorker(m);
     releaseVideoWork(m);
+    releaseLp(m);
     streamOpen(m, nullptr);
     if (m->mmap_vaddr != nullptr) esp_mmu_unmap(m->mmap_vaddr);
     heap_caps_free(m->data);
@@ -1433,6 +1479,22 @@ struct AppVideo {
     bool acquired = false;
     bool waited = false;
     int validCount = 0;
+    VideoTarget target{};
+
+    static int transfer(void *ctx, const CelerVideoOp *request, const void *base, uint32_t bytes) {
+        auto &v = *static_cast<AppVideo *>(ctx);
+        if (v.owner != xTaskGetCurrentTaskHandle() || !request || !v.acquired || v.m->paint) return 0;
+        const auto op = *request;
+        const auto &t = v.target;
+        if (!NativeVideo::valid(op, t.w, t.h, bytes)) return 0;
+        const uint16_t *src = nullptr;
+        if (op.op != CELER_VIDEO_FILL) {
+            const uintptr_t offset = uintptr_t(base) - uintptr_t(v.m->data);
+            if (offset > v.m->dataSpan || bytes > v.m->dataSpan - offset) return 0;
+            src = reinterpret_cast<const uint16_t *>(v.m->data + offset + op.srcOffset);
+        }
+        return CelerDisplay::videoTransfer(t.fb, t.stride, t.rows, op.x, op.y, op, src);
+    }
 
     static uint16_t *acquire(void *ctx, int32_t *stride, uint32_t *flags) {
         auto &v = *static_cast<AppVideo *>(ctx);
@@ -1466,6 +1528,8 @@ struct AppVideo {
         s_frameDirty = false;
         const bool retained = v.validCount >= 2;
         if (v.validCount < 2) ++v.validCount;
+        v.target = {back, unsigned(st), unsigned(s_frame->height()), 0, 0,
+                    unsigned(s_frame->width()), unsigned(s_frame->height())};
         v.acquired = true;
         if (stride) *stride = st;
         if (flags) *flags = CELER_APP_VIDEO_DIRECT | (retained ? CELER_APP_VIDEO_RETAINED : 0);
@@ -1486,8 +1550,14 @@ bool JSBindings::runNativeApp(const char* path) {
     auto *m = moduleAt(loadClrn(path, 4, true));
     if (!m) return false;
     auto tick = reinterpret_cast<CelerAppTick>(m->code + m->entries[0]);
-    static_assert(sizeof(CelerAppFrameVideo) <= 4096);
-    auto *video = new (m->scratch) CelerAppFrameVideo{};
+    static_assert(sizeof(CelerAppFrameInput) <= 4096);
+    auto *input = new (m->scratch) CelerAppFrameInput{};
+    auto *transfers = &input->transfers;
+    auto *swarm = &transfers->swarm;
+#if CONFIG_CELEROS_LP_GAME
+    LpGame session(*swarm);
+#endif
+    auto *video = &swarm->video;
     auto *sound = &video->audio;
     auto *contacts = &sound->touch;
 #if CONFIG_CELEROS_UI
@@ -1496,6 +1566,9 @@ bool JSBindings::runNativeApp(const char* path) {
     video->videoCtx = &appVideo;
     video->acquireFb = AppVideo::acquire;
     video->videoWork = AppVideo::work;
+    transfers->transferAbi = CELER_APP_TRANSFERS_V1;
+    transfers->caps = CelerDisplay::videoCaps();
+    transfers->transfer = AppVideo::transfer;
 #endif
 #if CONFIG_CELEROS_AUDIO
     AppSound audio{path, xTaskGetCurrentTaskHandle()};
@@ -1514,7 +1587,7 @@ bool JSBindings::runNativeApp(const char* path) {
     auto *ext = &api->jobs;
     auto *f = &ext->base;
     f->abi = CELER_APP_V1;
-    f->bytes = sizeof(*video);
+    f->bytes = sizeof(*input);
 #if CONFIG_CELEROS_NATIVE_JOBS
     if (m->jobs) {
         ext->ctx = m;
@@ -1543,6 +1616,7 @@ bool JSBindings::runNativeApp(const char* path) {
         bool down = n != 0;
         uint16_t x = down ? pts[0].x : 0, y = down ? pts[0].y : 0;
         if (pollAppChrome(down, x, y) || nativeTouchExit(*contacts, pts, n, down)) break;
+        nativeInput(*input, perm(celer::PERM_INPUT));
         f->nowMs = millis();
         f->deltaMs = f->nowMs - last;
         last = f->nowMs;

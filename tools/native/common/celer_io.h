@@ -23,5 +23,12 @@ typedef struct CelerIO {
      *  O loader tambem faz join antes de devolver o quadro ao compositor. */
     int (*forkFrame)(void *ctx, void (*fn)(void*), void *arg);
     void (*joinFrame)(void *ctx);
+    /** Extensao opcional de enxame no LP (SWM1). Testar size >= sizeof(CelerIO)
+     *  e ponteiros nao nulos. Contrato igual ao de CelerAppFrameSwarm: src/dst
+     *  apontam para vetores CelerAgent, copiar sempre, chamar na tarefa dona. */
+    uint32_t (*swarmSubmit)(void *ctx, const void *src, unsigned count, unsigned batch);
+    int (*swarmTake)(void *ctx, uint32_t ticket, void *dst, unsigned batch);
+    void (*swarmStop)(void *ctx);
 } CelerIO;
 #define CELER_IO_BASE_SIZE offsetof(CelerIO, forkFrame)
+#define CELER_IO_SWARM_SIZE offsetof(CelerIO, swarmStop) + sizeof(((CelerIO *)0)->swarmStop)

@@ -63,6 +63,14 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -o lp_mix_test test/cpp/lp_mix_test.cpp
           ./lp_mix_test
+      - name: Enxame LP e HP (grade espacial e particao)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -o lp_game_test test/cpp/lp_game_test.cpp
+          ./lp_game_test
+      - name: Entrada APP1 (permissao, eventos HID e gamepad)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -o native_input_test test/cpp/native_input_test.cpp
+          ./native_input_test
       - name: Storage dos apps com a NVS cheia (cai em /local, nao toma a folga do sistema)
         run: |
           g++ -std=c++17 -Wall -Wextra -DCELER_HOST_TEST -o app_store_test test/cpp/app_store_test.cpp

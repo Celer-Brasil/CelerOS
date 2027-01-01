@@ -1,4 +1,5 @@
 #include "LpMix.h"
+#include "LpOwner.h"
 
 #include "AudioPlayer.h"
 #include "esp_timer.h"
@@ -48,15 +49,21 @@ void halt() {
 }  // namespace
 
 void stop() {
-    if (running) halt();
+    if (!running) return;
+    halt();
     running = false;
+    LpOwner::release();
 }
 
 bool start(uint32_t rate) {
     stop();
+    if (!LpOwner::claim()) return false;
     const size_t size = binaryEnd - binaryStart;
 #if CONFIG_ULP_COPROC_TYPE_LP_CORE
-    if (ulp_lp_core_load_binary(binaryStart, size) != ESP_OK) return false;
+    if (ulp_lp_core_load_binary(binaryStart, size) != ESP_OK) {
+        LpOwner::release();
+        return false;
+    }
 #if !CONFIG_ULP_LP_CORE_MEMPROT
     ulp_mix_dest = (uintptr_t)pcm;
 #endif
@@ -65,7 +72,10 @@ bool start(uint32_t rate) {
 #else
     if (rate == 44100) ahead.reset(rate);
     if (ulp_riscv_load_binary(binaryStart, size) != ESP_OK ||
-        ulp_set_wakeup_period(0, 1000) != ESP_OK) return false;
+        ulp_set_wakeup_period(0, 1000) != ESP_OK) {
+        LpOwner::release();
+        return false;
+    }
 #endif
     pipeline.init(rate);
     late = 0;
@@ -74,7 +84,10 @@ bool start(uint32_t rate) {
 #else
     running = ulp_riscv_run() == ESP_OK;
 #endif
-    if (!running) halt();
+    if (!running) {
+        halt();
+        LpOwner::release();
+    }
     return running;
 }
 

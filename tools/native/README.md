@@ -28,6 +28,23 @@ Implemente `extern "C" uint32_t core_app(CelerAppFrame*)` com [celer_app.h](comm
 
 Em `celerctl stats --json`, o campo `app1` vale 1 durante a sessão nativa, incluindo a carga e a liberação dos recursos. O campo `js.active` acompanha somente o contexto Duktape. Antes de instalar ou remover um aplicativo, verifique ambos. Em firmware antigo, a ausência de `app1` deixa o estado nativo desconhecido. Em testes de bancada, confirme a saída no log do aplicativo antes de remover a cópia de teste.
 
+### Teclado e gamepad INP1 no APP1
+
+Declare `"permissions": ["input"]` quando o app usa o barramento. O sufixo `CelerAppFrameInput` vem depois de TRF1 em [celer_app.h](common/celer_app.h). Verifique o tamanho antes de ler qualquer campo. Com permissão, defina `requestInput` uma vez. A leitura começa no tick seguinte. Um firmware anterior pode continuar usando o toque.
+
+```cpp
+if (frame->bytes >= sizeof(CelerAppFrameInput)) {
+    auto* input = reinterpret_cast<CelerAppFrameInput*>(frame);
+    if (input->inputAbi == CELER_APP_INPUT_V1) {
+        input->requestInput = CELER_APP_INPUT_V1;
+        // keys[0..keyCount) traz ate 16 eventos HID em ordem.
+        // pad.seq diferente de zero indica um estado de gamepad publicado.
+    }
+}
+```
+
+Cada evento contém `usage`, `mods` e `down`. O aplicativo mantém as teclas pressionadas entre chamadas. O gamepad é uma fotografia do último relatório com `buttons`, `dpad` e quatro eixos de −127 a 127. Os bits seguem [InputBus.h](../../main/Hardware/InputBus.h). O ponteiro do mouse já chega pelo fluxo de toque. Sem permissão ou sem pedido, a fila permanece disponível para os outros consumidores. Teste com `g++ -std=c++17 test/cpp/native_input_test.cpp -o /tmp/native_input_test && /tmp/native_input_test`.
+
 ### Reservas opcionais de PSRAM no APP1 RV32
 
 O empacotador de jogos 3D da C3D pode anexar à BSS até duas reservas que o [carregador](../../main/Runtime/NativeAppArena.h) aloca separadamente. Isso permite abrir um jogo mesmo quando nenhum bloco livre comporta a imagem e a BSS juntas. O aplicativo continua sujeito ao teto combinado de 12 MiB. O total de PSRAM livre e os tamanhos dos blocos disponíveis limitam a execução.
@@ -55,6 +72,12 @@ A função `soundBank(audioCtx, bytes, crc)` lê de um a seis arquivos contíguo
 Use `pcm(audioCtx, samples, count)` com até 4.096 amostras PCM16 mono por chamada a 11.025 Hz. O sistema copia o bloco antes de retornar e informa quantos milissegundos estão na fila. Passe nulo e zero para consultar a fila, ou nulo e -1 para interromper e liberar a saída. O retorno -1 indica falha. O sistema também libera a fila e o banco ao sair do aplicativo.
 
 No I2S interativo, um efeito após silêncio começa com o primeiro bloco disponível. O contador `starves` também inclui o esvaziamento normal da fila entre efeitos isolados. O reabastecimento de 200 ms se aplica à fala em fluxo contínuo.
+
+### Transferência de pixels TRF1 no APP1
+
+Confira `frame->bytes >= sizeof(CelerAppFrameTransfers)`, `transferAbi == CELER_APP_TRANSFERS_V1`, o ponteiro `transfer` e a operação desejada em `caps`. O sufixo vem após SWM1 e usa o mesmo `videoCtx` de `CelerAppFrameVideo`. A disponibilidade de TRF1 independe da ativação do LP.
+
+Chame `acquireFb` antes de transferir. Use `transfer(videoCtx, &op, base, bytes)` na tarefa dona do quadro após concluir qualquer trabalho paralelo com `joinFrame`. As coordenadas são absolutas no framebuffer adquirido. Para cópias, a origem fica em `base + op.srcOffset`, com deslocamento em bytes. A faixa inteira deve caber na imagem ou BSS contígua do app. As reservas separadas RAM1 e RAM2 ficam fora dessa faixa. Um preenchimento dispensa origem. A chamada é síncrona e o retorno zero indica que o app deve desenhar por CPU. O framebuffer e o contexto valem apenas durante o tick.
 
 ### Trabalho paralelo opcional na S31
 

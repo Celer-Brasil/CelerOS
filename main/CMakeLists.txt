@@ -296,6 +296,14 @@ if(CONFIG_CELEROS_LP_MIX)
     list(APPEND CELEROS_SRCS "${CELEROS_ULP_EXP}")
 endif()
 
+if(CONFIG_CELEROS_LP_GAME)
+    if(CONFIG_ULP_COPROC_RESERVE_MEM LESS 16384)
+        message(FATAL_ERROR "LP game requer reserva de pelo menos 16384 bytes")
+    endif()
+    set(CELEROS_ULP_REQUIRES ulp)
+    list(APPEND CELEROS_SRCS "Hardware/LpGame.cpp")
+endif()
+
 # O sdkconfig tem que ser DESTA placa (carimbo dos boards/<b>/sdkconfig.defaults).
 # Vazio = os defaults da placa nunca entraram neste sdkconfig.
 # (a varredura de requisitos do IDF roda este arquivo SEM o sdkconfig carregado)
@@ -369,7 +377,7 @@ endif()
 
 # O subprojeto ULP precisa dos includes na interface do main (IDF 6.2).
 # TYPE riscv seleciona o runtime do S3 e nao se aplica ao LP Core do S31.
-if(CELEROS_ULP_APP)
+if(CELEROS_ULP_APP OR CONFIG_CELEROS_LP_GAME)
     target_link_libraries(${COMPONENT_LIB} PRIVATE idf::ulp)
     if(CONFIG_ULP_COPROC_TYPE_LP_CORE)
         set(ulp_dir lp_core)
@@ -386,8 +394,13 @@ if(CELEROS_ULP_APP)
         "$ENV{IDF_PATH}/components/ulp/ulp_common/include"
         "$ENV{IDF_PATH}/components/ulp/${ulp_dir}/include"
         "$ENV{IDF_PATH}/components/ulp/${ulp_dir}/shared/include")
-    ulp_embed_binary(${CELEROS_ULP_APP} "${CELEROS_ULP_SOURCES}"
-                     "${CELEROS_ULP_EXP}" ${ulp_type})
+    if(CELEROS_ULP_APP)
+        ulp_embed_binary(${CELEROS_ULP_APP} "${CELEROS_ULP_SOURCES}"
+                         "${CELEROS_ULP_EXP}" ${ulp_type})
+    endif()
+    if(CONFIG_CELEROS_LP_GAME)
+        ulp_embed_binary(ulp_game "Hardware/ulp/game.c" "Hardware/LpGame.cpp")
+    endif()
 endif()
 
 target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/${CELEROS_BOARD_DIR}")

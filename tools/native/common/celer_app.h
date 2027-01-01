@@ -88,3 +88,52 @@ struct CelerAppFrameVideo {
     uint16_t *(*acquireFb)(void *ctx, int32_t *stride, uint32_t *flags);
     void *(*videoWork)(void *ctx, uint32_t bytes);
 };
+
+// SWM1: extensao opcional apos o video. Verificar base.bytes e swarmAbi.
+// O envio copia count agentes e devolve um ticket ou zero (usar o HP).
+// take nao espera. Copia os primeiros batch resultados se o ticket acabou.
+// O envio seguinte descarta um resultado anterior ja pronto. Nenhum
+// ponteiro do app e guardado. Usar apenas na tarefa dona do quadro.
+#include "celer_swarm.h"
+#define CELER_APP_SWARM_V1 0x314d5753u
+struct CelerAppFrameSwarm {
+    CelerAppFrameVideo video;
+    uint32_t swarmAbi;
+    void *swarmCtx;
+    uint32_t (*submit)(void *, const CelerAgent *, unsigned count, unsigned batch);
+    int (*take)(void *, uint32_t ticket, CelerAgent *, unsigned batch);
+    void (*stop)(void *);
+};
+
+// TRF1, opcional após SWM1. Destino é o framebuffer obtido por acquireFb
+// neste tick. Coordenadas absolutas. srcOffset é relativo à base fornecida,
+// que deve estar na imagem ou BSS contígua do app. Transferência síncrona,
+// só na tarefa dona, sem job pendente. Zero pede fallback pela CPU.
+#define CELER_APP_TRANSFERS_V1 0x31465254u
+struct CelerVideoOp;
+struct CelerAppFrameTransfers {
+    CelerAppFrameSwarm swarm;
+    uint32_t transferAbi, caps;
+    int (*transfer)(void* videoCtx, const CelerVideoOp* op, const void* base, uint32_t bytes);
+};
+
+// INP1 opcional, depois de TRF1. Apenas com a permissao "input".
+// Verifique base.bytes e inputAbi, escreva requestInput = CELER_APP_INPUT_V1.
+// A partir do proximo tick, leia as teclas HID em ordem e o estado atual
+// do gamepad (seq zero se ainda nao houve report). O mouse ja entra por toque.
+#define CELER_APP_INPUT_V1 0x31504e49u
+struct CelerAppKey {
+    uint8_t usage, mods, down, reserved;
+};
+struct CelerAppPad {
+    uint32_t seq, buttons;
+    uint8_t dpad;
+    int8_t lx, ly, rx, ry;
+    uint8_t reserved[3];
+};
+struct CelerAppFrameInput {
+    CelerAppFrameTransfers transfers;
+    uint32_t inputAbi, requestInput, keyCount;
+    CelerAppKey keys[16];
+    CelerAppPad pad;
+};

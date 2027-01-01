@@ -267,6 +267,15 @@ config CELEROS_NATIVE_APPS
       Apenas para a bancada de jogos com codigo confiavel. Usa o mesmo
       carregador de modulos CLRN, sem interpretador no aplicativo.
 
+config CELEROS_LP_GAME
+    bool "Simulacao de enxames no LP Core para jogos APP1"
+    depends on CELEROS_NATIVE_APPS && !FREERTOS_UNICORE
+    depends on ULP_COPROC_TYPE_LP_CORE && !ULP_COPROC_RUN_FROM_HP_MEM && !ULP_LP_CORE_MEMPROT
+    default n
+    help
+      Experimental. Requer 16 KiB de memoria RTC. O aplicativo pode delegar
+      uma faixa de agentes por quadro, independentemente da saida de som.
+
 config CELEROS_NATIVE_JOBS
     bool "Trabalho paralelo sob demanda em modulos CLRN de jogos"
     depends on CELEROS_JS_NATIVE && IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE

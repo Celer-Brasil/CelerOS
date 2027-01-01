@@ -473,7 +473,7 @@ foreach(page ${CELEROS_WEB_PAGES})
 endforeach()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    CELEROS_VERSION="1.24.0"
+    CELEROS_VERSION="1.24.1"
     CELEROS_API_LEVEL=71
 )
 

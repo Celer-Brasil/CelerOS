@@ -91,13 +91,15 @@ jobs:
       - name: PyInstaller
         shell: bash
         run: |
-          pip install "esptool==5.6.0" pyinstaller
+          pip install "esptool==5.6.0" "littlefs-python==0.19.2" pyinstaller
           VERSION=$(sed -n 's/project(CelerOS[[:space:]]*VERSION[[:space:]]*\(.*\))/\1/p' CMakeLists.txt)
           # --collect-all: embute os stub_flasher_*.json do esptool (sem eles
           # o exe conecta e morre no run_stub)
-          pyinstaller --onefile --console --clean --collect-all esptool \
+          pyinstaller --onefile --console --clean --collect-all esptool --collect-all littlefs \
             --name "CelerOS_Flasher_${VERSION}_${{ matrix.suffix }}" \
             tools/release/flasher.py
+          # o exe precisa trazer o esptool e a littlefs de verdade
+          "dist/CelerOS_Flasher_${VERSION}_${{ matrix.suffix }}" --self-test
       - uses: actions/upload-artifact@v7
         with:
           name: dist-flash-${{ matrix.suffix }}
@@ -154,9 +156,17 @@ jobs:
              release.
           2. Extract everything into the same folder and run the flasher.
           3. Pick **board**, then the **USB port** the board is plugged into.
-          4. Answer **"erase everything" = yes** on the first flash (clears
-             stale NVS data), press ENTER and wait — images are written and
+          4. Pick what to do with the data on the board. **Option 1 erases
+             everything** and is the one for the first flash. **Option 2
+             updates a board that already runs CelerOS and keeps its apps,
+             files and Wi-Fi.** Press ENTER and wait — images are written and
              verified, and the board reboots into CelerOS.
+
+          **CYD owners:** versions up to 1.24.0 shipped with 768 KB of storage.
+          Option 2 moves the board to the new layout with **1408 KB**. It saves
+          a full backup next to the flasher first; that file contains your
+          Wi-Fi passwords, so do not share it. This needs the USB cable once:
+          updates over Wi-Fi never change the layout.
 
           No port showing up? Install the USB-serial driver for your adapter
           (CP210x or CH34x) and replug it.

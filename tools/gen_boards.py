@@ -137,6 +137,9 @@ def validate(root=ROOT):
         csv = cfg.get("partitions")
         if not csv or not (root / csv).is_file():
             errors.append(f"{board}: particao {csv!r} nao existe na raiz")
+        legacy = cfg.get("legacy_partitions")
+        if legacy and not (root / legacy).is_file():
+            errors.append(f"{board}: particao antiga {legacy!r} nao existe na raiz")
 
         channel = cfg.get("ota_channel")
         source = read_text(root / "main" / "Boards" / board / "Board.cpp")

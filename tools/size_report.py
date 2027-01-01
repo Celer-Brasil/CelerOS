@@ -42,7 +42,12 @@ def load_boards():
     with open(BOARDS_JSON, encoding="utf-8") as f:
         data = json.load(f)
     return {
-        board: {"build": cfg["build_dir"], "csv": cfg["partitions"]}
+        board: {
+            "build": cfg["build_dir"],
+            # Placas em uso com a tabela antiga recebem o mesmo binario por OTA:
+            # o slot delas continua sendo o limite.
+            "csv": cfg.get("legacy_partitions", cfg["partitions"]),
+        }
         for board, cfg in data["boards"].items()
     }
 

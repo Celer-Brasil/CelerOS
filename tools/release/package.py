@@ -101,7 +101,7 @@ Conteudo
 --------
   firmware/bootloader.bin          bootloader
   firmware/partition-table.bin     tabela de particoes
-  firmware/ota_data_initial.bin    estado inicial do OTA (boota no app0)
+  firmware/ota_data_initial.bin    estado inicial do OTA (so nas placas de dois slots)
   firmware/CelerOS.bin             firmware ({version})
   firmware/data.img                particao de dados (apps de sistema + icones)
   flash.json                       offsets/parametros usados pelo flasher
@@ -111,10 +111,12 @@ Como gravar (CelerOS Flasher)
 1. Baixe o CelerOS Flasher do release (linux ou windows) na MESMA pasta
    desta (ou de todas as placas que voce extraiu).
 2. Execute o flasher, escolha a placa e a porta, e confirme.
-3. Primeira gravacao recomenda "apagar tudo" (limpa NVS antiga).
+3. Primeira gravacao: opcao 1 (apagar tudo). Placa que ja roda o CelerOS:
+   a opcao 2 atualiza e mantem apps, arquivos e Wi-Fi.
 
 Como gravar (manual, esptool)
 -----------------------------
+ATENCAO: este caminho apaga os apps e arquivos da placa.
 pip install esptool
 esptool --chip {target}{stub_arg} -p PORTA -b 460800 \\
     --before default-reset --after hard-reset write-flash \\

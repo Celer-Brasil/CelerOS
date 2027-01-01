@@ -28,10 +28,15 @@ As três capturas mostram protótipos no perfil nativo experimental (CLRN), desa
 
 ## Novidades
 
-**Firmware 1.24.0 · API JS 71**
+**Firmware 1.24.1 · API JS 71**
 
-* **Slot único opcional na CYD** — com `partitions_4MB_single.csv`, o espaço para apps e arquivos sobe de 768 KB para 1408 KB, e o firmware passa a ter 2 MB no lugar de 1,6 MB. Cada atualização é um pacote assinado com o delta de ida e o de volta. O aparelho ensaia o resultado antes de reiniciar, o bootloader continua depois de uma queda de energia, e um firmware que não fica 30 segundos de pé é desfeito.
-* A imagem padrão da CYD mantém os dois slots e atualiza como antes. Trocar de esquema exige o cabo uma vez e apaga o armazenamento: faça backup antes.
+* **1408 KB de armazenamento em toda CYD** — o slot único agora é o padrão de fábrica, no lugar dos 768 KB. Para mudar uma CYD em uso, rode o **CelerOS Flasher** uma vez pelo cabo USB e escolha a opção 2: ele faz backup da placa inteira, mantém apps, arquivos e Wi-Fi, e retoma se o cabo cair. A CYD que ficar no esquema antigo continua recebendo atualizações por Wi-Fi.
+* **O Flasher atualiza sem apagar** — em qualquer placa que já roda o CelerOS.
+* **A App Store volta a instalar pacotes na CYD**, e o sistema deixa mais RAM livre para os apps nessa placa.
+
+**Na 1.24.0**
+
+* **Slot único na CYD** — com `partitions_4MB_single.csv`, o espaço para apps e arquivos sobe de 768 KB para 1408 KB, e o firmware passa a ter 2 MB no lugar de 1,6 MB. Cada atualização é um pacote assinado com o delta de ida e o de volta. O aparelho ensaia o resultado antes de reiniciar, o bootloader continua depois de uma queda de energia, e um firmware que não fica 30 segundos de pé é desfeito.
 * A imagem da CYD ficou menor que a da 1.23.1, mesmo com a função nova.
 
 **Firmware 1.23.1 · API JS 71**

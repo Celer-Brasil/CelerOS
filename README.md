@@ -28,10 +28,15 @@ These screenshots show prototypes running on the experimental native profile (CL
 
 ## What's new
 
-**Firmware 1.24.0 · JS API 71**
+**Firmware 1.24.1 · JS API 71**
 
-* **Optional single-slot layout for the CYD** — with `partitions_4MB_single.csv`, storage for apps and files grows from 768 KB to 1408 KB and the firmware gets 2 MB instead of 1.6 MB. Each update is a signed package with a forward and a reverse delta. The device rehearses it before restarting, the bootloader resumes after a power cut, and a firmware that does not stay up for 30 seconds is undone.
-* The standard CYD image keeps the two-slot layout and updates as before. Changing the layout needs the cable once, and it erases the storage: back up first.
+* **1408 KB of storage on every CYD** — the single-slot layout is now the factory default, up from 768 KB. To move a CYD you already use, run the **CelerOS Flasher** once over USB and pick option 2: it backs up the whole board, keeps apps, files and Wi-Fi, and resumes if the cable drops. A CYD that stays on the old layout keeps getting updates over Wi-Fi.
+* **The Flasher can update without erasing** — on any board that already runs CelerOS.
+* **The App Store installs packages on the CYD again**, and the system leaves more RAM free for apps on that board.
+
+**In 1.24.0**
+
+* **Single-slot layout for the CYD** — with `partitions_4MB_single.csv`, storage for apps and files grows from 768 KB to 1408 KB and the firmware gets 2 MB instead of 1.6 MB. Each update is a signed package with a forward and a reverse delta. The device rehearses it before restarting, the bootloader resumes after a power cut, and a firmware that does not stay up for 30 seconds is undone.
 * The CYD image is smaller than 1.23.1, even with the new update path.
 
 **Firmware 1.23.1 · JS API 71**

@@ -12,8 +12,8 @@ ESP-IDF:
 2. **Web upload** — with the web server on, the file manager's `/update`
    page flashes a `firmware.bin` uploaded from the browser.
 
-The partition tables (`partitions_16MB.csv` SmartDisplay and
-`partitions_4MB.csv` CYD) already have `ota_0`/`ota_1` slots + `otadata`.
+The partition tables have `ota_0`/`ota_1` slots + `otadata`, except the CYD
+since 1.24.1 (`partitions_4MB_single.csv`, see the last section).
 Flashing is done by `OtaManager::performUpdate`: the image is written to the
 inactive slot and only activated after `esp_ota_end` validates the whole
 image — if anything fails midway, the running system stays up. Since 1.8 the
@@ -135,24 +135,26 @@ OTA running over Wi-Fi (`OTA em curso em outro canal`).
 
 Details in [README_USBTOOL.md](README_USBTOOL.md).
 
-## W8 migration (new partition table on the CYD) — cable reflash
+## Moving a CYD to the single-slot layout — cable, once
 
-W8 shrank the core (system screens became JS apps on LittleFS) and the CYD
-table changed (`partitions_4MB.csv`): OTA slots 1.875 MB → 1.75 MB each and
-LittleFS 128 KB → 384 KB. **OTA over the network does not rewrite the
-partition table** — migrating a firmware with the old table is a one-time
-cable operation:
+Since 1.24.1 the CYD build and factory package use `partitions_4MB_single.csv`
+(one 2 MB app, 1408 KB of LittleFS). **OTA never rewrites the partition
+table**: boards flashed up to 1.24.0 stay on `partitions_4MB.csv` (two slots,
+768 KB) and keep updating over the air until someone migrates them by cable:
 
 ```bash
-idf.py -B build-cyd build
-python3 -m esptool --chip esp32 -p /dev/ttyUSB0 -b 460800 write-flash \
-  0x1000 build-cyd/bootloader/bootloader.bin 0x8000 build-cyd/partition_table/partition-table.bin \
-  0xe000 build-cyd/ota_data_initial.bin 0x10000 build-cyd/CelerOS.bin
-tools/flash_data.sh cyd /dev/ttyUSB0    # LittleFS: icons + system apps
+pip install "esptool==5.6.0" "littlefs-python==0.19.2" pyserial
+python3 tools/release/package.py --board cyd      # or extract the release zip
+cd dist && python3 ../tools/release/flasher.py    # option 2 keeps apps, files and Wi-Fi
 ```
 
-After that, normal OTAs (network, web or `celerctl ota push`) work again
-without the cable. The SmartDisplay 4" (16 MB) never changed tables.
+The flasher saves a full backup, enlarges the LittleFS on the PC, compares
+every file and writes the partition table last. An interrupted run resumes
+from the backup. `idf.py flash` does NOT migrate: it writes the new table over
+a board whose LittleFS is still at the old offset, and the files are lost.
+
+On the single-slot layout `celerctl ota push` takes a package made by
+`tools/ota_inplace.py`, not `CelerOS.bin`. The SmartDisplay 4" (16 MB) never changed tables.
 
 System apps (Settings, App Store, Installer, Help, Web Server) now live on
 LittleFS and are not touched by OTA — update them with

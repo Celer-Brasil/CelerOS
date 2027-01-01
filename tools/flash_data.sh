@@ -24,7 +24,8 @@ echo "placa: $BOARD  porta: $PORT"
 
 case "$BOARD" in
   smartdisplay|guition-s31|spotpear-dog|devkit-s3) PART_CSV="partitions_16MB.csv" ;;
-  cyd|cyd-vspi|devkit) PART_CSV="partitions_4MB.csv" ;;
+  cyd)          PART_CSV="partitions_4MB_single.csv" ;;
+  cyd-vspi|devkit) PART_CSV="partitions_4MB.csv" ;;
   esp32-cam)    PART_CSV="partitions_4MB_cam.csv" ;;
   waveshare-watch) PART_CSV="partitions_32MB.csv" ;;
   *) echo "board invalida: $BOARD (smartdisplay|guition-s31|cyd|cyd-vspi|spotpear-dog|waveshare-watch|devkit|devkit-s3|esp32-cam)"; exit 1 ;;
@@ -33,6 +34,14 @@ esac
 # Tamanho vem do proprio CSV (fonte unica, sem duplicar valor aqui)
 SIZE=$(awk -F',' '$1 ~ /^littlefs/ {gsub(/[[:space:]]/, "", $5); print $5}' "$ROOT/$PART_CSV")
 if [ -z "$SIZE" ]; then echo "littlefs nao encontrada em $PART_CSV"; exit 1; fi
+# Quem manda e a tabela gravada na placa: ha CYDs de dois slots (768 KB) e de
+# slot unico (1408 KB) em uso, e a imagem tem de ter o tamanho da particao.
+REAL=$(python "$IDF_PATH/components/partition_table/parttool.py" --port "$PORT" --quiet \
+    get_partition_info --partition-name=littlefs --info size | tr -d '[:space:]' || true)
+if [[ "$REAL" == 0x* && $((REAL)) -ne $((SIZE)) ]]; then
+    echo "a placa tem a tabela antiga: littlefs de $((REAL / 1024)) KB (o padrao e $((SIZE / 1024)) KB)"
+    SIZE="$REAL"
+fi
 
 # Mesma selecao de apps, icones e dependencias do pacote de release.
 mkdir -p "$ROOT/build"

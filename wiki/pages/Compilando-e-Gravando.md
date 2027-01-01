@@ -15,9 +15,24 @@ recomendado para a primeira instalação — sem ESP-IDF, sem build:
    [releases](https://github.com/Celer-Brasil/CelerOS/releases).
 2. Extraia os dois na mesma pasta e execute o flasher.
 3. Escolha a **placa** e a **porta USB** em que ela está.
-4. Responda **"apagar tudo" = sim** (a 1ª gravação limpa uma NVS antiga),
-   dê ENTER — as imagens são gravadas com verificação e a placa boota
-   direto no CelerOS.
+4. Escolha a **opção 1 (apagar tudo)** na 1ª gravação, ou a **opção 2** para
+   atualizar uma placa que já roda o CelerOS e manter apps, arquivos e Wi-Fi.
+   Dê ENTER — as imagens são gravadas com verificação e a placa boota direto
+   no CelerOS.
+
+### CYD: passar para o esquema de 1408 KB
+
+Até a 1.24.0 a CYD saía de fábrica com dois slots de firmware e 768 KB para
+apps e arquivos. Desde a 1.24.1 o pacote de fábrica usa um slot de 2 MB e
+**1408 KB** de armazenamento. As atualizações por Wi-Fi funcionam nos dois
+esquemas, mas nunca trocam de um para o outro. Por isso uma CYD antiga precisa
+do cabo USB uma vez: rode o flasher com o zip da CYD e escolha a **opção 2**.
+
+O flasher primeiro copia a flash inteira para um arquivo `CelerOS_backup_*.bin`,
+amplia o sistema de arquivos no computador, compara cada arquivo e só então
+grava a placa. Se o cabo cair, rode de novo com a mesma opção: ele retoma a
+partir desse backup. Guarde o backup até conferir a placa e não o compartilhe,
+porque ele contém suas senhas de Wi-Fi.
 
 Porta não aparece? Instale o driver USB-serial do seu adaptador (CP210x ou
 CH34x) e reconecte a placa. Prefere o caminho manual? O `README.txt` de

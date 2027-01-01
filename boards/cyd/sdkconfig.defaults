@@ -8,7 +8,7 @@ CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 # flash). Vale na gravacao por cabo: o clock mora no cabecalho do bootloader,
 # que o OTA nao troca.
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4MB.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4MB_single.csv"
 # Leitura de /local pelo cache da flash, sem transacao SPI por bloco.
 CONFIG_LITTLEFS_MMAP_PARTITION=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
@@ -188,6 +188,7 @@ CONFIG_MBEDTLS_CIPHER_MODE_XTS=n
 CONFIG_SPI_FLASH_ENABLE_ENCRYPTED_READ_WRITE=n
 CONFIG_VFS_INITIALIZE_DEV_NULL=n
 CONFIG_ESP_NETIF_REPORT_DATA_TRAFFIC=n
-# O mesmo binario serve aos dois esquemas: A/B (partitions_4MB.csv, o padrao)
-# e slot unico (partitions_4MB_single.csv), decidido pela tabela da placa.
+# O mesmo binario serve aos dois esquemas: slot unico (partitions_4MB_single.csv,
+# o padrao) e A/B (partitions_4MB.csv, as CYDs gravadas ate a 1.24.0), decidido
+# pela tabela da placa. Por isso a imagem ainda precisa caber no slot A/B.
 CONFIG_CELEROS_OTA_INPLACE=y

@@ -197,7 +197,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(set(S.BOARDS), set(manifest))
         for board, cfg in manifest.items():
             self.assertEqual(S.BOARDS[board]["build"], cfg["build_dir"])
-            self.assertEqual(S.BOARDS[board]["csv"], cfg["partitions"])
+            self.assertEqual(S.BOARDS[board]["csv"], cfg.get("legacy_partitions", cfg["partitions"]))
+        # As CYDs de dois slots em uso recebem o mesmo binario por OTA
+        self.assertEqual(S.slot_size(S.BOARDS["cyd"]["csv"]), 0x190000)
 
     def test_canal_ota_confere_todos_os_perfis_sem_espelho_local(self):
         with tempfile.TemporaryDirectory() as td:

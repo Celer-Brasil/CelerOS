@@ -15,9 +15,24 @@ recommended first-install path — no ESP-IDF, no build:
    board** from [releases](https://github.com/Celer-Brasil/CelerOS/releases).
 2. Extract both into the same folder and run the flasher.
 3. Pick **board**, then the **USB port** the board is on.
-4. Answer **"erase everything" = yes** (first flash clears stale NVS data),
-   press ENTER — images are written and verified, and the board reboots
-   into CelerOS.
+4. Pick **option 1 (erase everything)** on the first flash, or **option 2**
+   to update a board that already runs CelerOS and keep its apps, files and
+   Wi-Fi. Press ENTER — images are written and verified, and the board
+   reboots into CelerOS.
+
+### CYD: move to the 1408 KB layout
+
+Up to 1.24.0 the CYD shipped with two firmware slots and 768 KB for apps and
+files. Since 1.24.1 the factory package uses one 2 MB slot and **1408 KB** of
+storage. Updates over Wi-Fi keep working on both layouts but never change
+it, so an older CYD needs the USB cable once: run the flasher with the CYD
+zip and pick **option 2**.
+
+The flasher copies the whole flash to a `CelerOS_backup_*.bin` file first,
+enlarges the file system on the computer, compares every file and only then
+writes the board. If the cable drops, run it again with the same option: it
+resumes from that backup. Keep the backup until you have checked the board,
+and do not share it, because it contains your Wi-Fi passwords.
 
 No port listed? Install the USB-serial driver of your adapter (CP210x or
 CH34x) and replug the board. Prefer the manual route? Each zip's

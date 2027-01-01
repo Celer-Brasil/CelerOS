@@ -35,7 +35,13 @@ void setupDeviceAlloc() {
         [](size_t n) -> void* {
             void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
             if (p != nullptr) return p;
-            return heap_caps_malloc(n, MALLOC_CAP_8BIT | MALLOC_CAP_IRAM_8BIT);
+            // Sem PSRAM (CYD/devkit): DRAM 8-bit e, se faltar, a IRAM
+            // acessivel a byte. MALLOC_CAP_8BIT|MALLOC_CAP_IRAM_8BIT nao
+            // casa com nenhum heap do IDF (a regiao IRAM 8-bit nao tem
+            // MALLOC_CAP_8BIT) e fazia o installZip recusar todo pacote.
+            p = heap_caps_malloc(n, MALLOC_CAP_8BIT);
+            if (p != nullptr) return p;
+            return heap_caps_malloc(n, MALLOC_CAP_IRAM_8BIT);
         },
         free);
 }

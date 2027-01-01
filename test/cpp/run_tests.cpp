@@ -828,6 +828,18 @@ static void testDeviceStatsJson() {
     CHECK(js.find("\"stk\":12000") != std::string::npos);
     CHECK(js.find("\"trunc\":0") != std::string::npos);
     CHECK(js.find("\"allocs_peak\":700") != std::string::npos);
+    CHECK(js.find("\"app1\":0") != std::string::npos);
+    {
+        auto app = s;
+        app.jsActive = false;
+        char status[2048];
+        std::string idle(status, DeviceStats::toJson(app, status, sizeof(status)));
+        CHECK(idle.find("\"app1\":0") != std::string::npos);
+        app.nativeActive = true;
+        std::string native(status, DeviceStats::toJson(app, status, sizeof(status)));
+        CHECK(native.find("\"app1\":1") != std::string::npos);
+        CHECK(native.find("\"js\":{\"active\":0,") != std::string::npos);
+    }
     CHECK(js.find("\"low\":0") != std::string::npos);
     s.memLow = true;
     char lb[2048];

@@ -739,6 +739,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
 #if CONFIG_CELEROS_NATIVE_APPS
     const char* base = strrchr(filePath, '/');
     if (base && strcmp(base, "/main.clrn") == 0) {
+        DeviceStats::noteNativeApp(true);
         extern std::string s_appDir;
         s_appDir.assign(filePath, size_t(base - filePath));
         s_appWindow = {};
@@ -750,6 +751,7 @@ void CelerKernel::runFile(const char* filePath, const char* appTitle, bool topba
             celer_log_printf("[APP1] failed: %s\n", filePath);
         }
         finishApp(appPkg, appVersion, 0);
+        DeviceStats::noteNativeApp(false);
         return;
     }
 #endif

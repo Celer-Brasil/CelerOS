@@ -41,6 +41,7 @@ struct Snapshot {
     // o my_realloc nao conhece o tamanho antigo e header por bloco num heap
     // base de ~8KB esta fora de questao)
     bool jsActive;
+    bool nativeActive;  // APP1 nao possui contexto Duktape
     uint32_t jsLaunchFree, jsNowFree;
     uint32_t jsAllocs, jsAllocsPeak;
     // carga (cumulativos): celerLoop do SO/launcher (congela com app aberto —
@@ -86,6 +87,7 @@ bool take(Snapshot& out);
 // iteracao do celerLoop (busy = sem o delay) e cada present() dos apps
 // (pushedFrame = quadro que efetivamente foi ao vidro).
 void noteJsAlloc();
+void noteNativeApp(bool active);
 void noteJsFree();
 void noteLoopIter(uint32_t busyUs, uint32_t totalUs);
 void notePresent(uint32_t us, bool pushedFrame);
@@ -144,6 +146,7 @@ inline size_t toJson(const Snapshot& s, char* buf, size_t cap) {
           "\"heap\":{\"free\":%u,\"min\":%u,\"largest\":%u,"
           "\"int_free\":%u,\"int_min\":%u,\"int_largest\":%u,\"low\":%d,"
           "\"psram_free\":%u,\"psram_total\":%u,\"psram_min\":%u,\"psram_largest\":%u},"
+          "\"app1\":%d,"
           "\"js\":{\"active\":%d,\"launch_free\":%u,\"now_free\":%u,"
           "\"allocs\":%u,\"allocs_peak\":%u},"
           "\"loop\":{\"busy_us\":%llu,\"total_us\":%llu},"
@@ -154,6 +157,7 @@ inline size_t toJson(const Snapshot& s, char* buf, size_t cap) {
           s.heapFree, s.heapMin, s.heapLargest,
           s.intFree, s.intMin, s.intLargest, s.memLow ? 1 : 0,
           s.psramFree, s.psramTotal, s.psramMin, s.psramLargest,
+          s.nativeActive ? 1 : 0,
           s.jsActive ? 1 : 0, s.jsLaunchFree, s.jsNowFree, s.jsAllocs, s.jsAllocsPeak,
           (unsigned long long)s.loopBusyUs, (unsigned long long)s.loopTotalUs,
           (unsigned long long)s.uiFrames, (unsigned long long)s.uiPresents,

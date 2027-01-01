@@ -2100,6 +2100,8 @@ def _summary_lines(b, a=None, window_s=None):
     lines.append(f"RAM interna {human_size(h['int_free'])} (min {human_size(h['int_min'])}"
                  f"{largest}){change}{low}")
     js = b["js"]
+    if b.get("app1"):
+        lines.append("APP1 nativo em execucao (sem heap Duktape)")
     if js["active"]:
         uso = max(0, js["launch_free"] - js["now_free"])
         lines.append(f"app JS: heap {human_size(uso)} desde o lancamento  "

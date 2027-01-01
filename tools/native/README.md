@@ -26,6 +26,8 @@ No manifesto, use `"main": "main.clrn"`, `"topbar": false` e `"requires": ["psra
 
 Implemente `extern "C" uint32_t core_app(CelerAppFrame*)` com [celer_app.h](common/celer_app.h). A cada chamada, valide a versão e o tamanho da estrutura. Desenhe no framebuffer RGB565 com o stride informado e informe a área alterada em coordenadas semiabertas. A saída 0 continua, 1 encerra e os demais valores indicam falha. O sistema trata a apresentação e a saída por dois dedos. Para persistir o registro do pacote, termine `storage` com NUL e marque `save`. A entrada APP1 dispensa a criação do heap Duktape do aplicativo.
 
+Em `celerctl stats --json`, o campo `app1` vale 1 durante a sessão nativa, incluindo a carga e a liberação dos recursos. O campo `js.active` acompanha somente o contexto Duktape. Antes de instalar ou remover um aplicativo, verifique ambos. Em firmware antigo, a ausência de `app1` deixa o estado nativo desconhecido. Em testes de bancada, confirme a saída no log do aplicativo antes de remover a cópia de teste.
+
 ### Reservas opcionais de PSRAM no APP1 RV32
 
 O empacotador de jogos 3D da C3D pode anexar à BSS até duas reservas que o [carregador](../../main/Runtime/NativeAppArena.h) aloca separadamente. Isso permite abrir um jogo mesmo quando nenhum bloco livre comporta a imagem e a BSS juntas. O aplicativo continua sujeito ao teto combinado de 12 MiB. O total de PSRAM livre e os tamanhos dos blocos disponíveis limitam a execução.

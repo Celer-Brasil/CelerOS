@@ -1361,6 +1361,13 @@ class TestStats(unittest.TestCase):
         self.assertEqual(len(snap["tasks"]), 3)
         self.assertEqual(snap["tasks"][0]["n"], "main")
 
+    def test_top_app1_sem_heap_js(self):
+        native = dict(STATS_SNAP_B, app1=1, js=dict(STATS_SNAP_B["js"], active=0))
+        text = C._render_top(STATS_SNAP_A, native, 0.3)
+        self.assertIn("APP1 nativo", text)
+        self.assertNotIn("app JS:", text)
+        self.assertNotIn("APP1 nativo", C._render_top(STATS_SNAP_A, STATS_SNAP_B, 0.3))
+
     def test_delta_cpu_por_task(self):
         rows, total = C._task_rows(STATS_SNAP_A, STATS_SNAP_B)
         self.assertEqual(total, 1_060_000)  # 56.060.000 - 55.000.000

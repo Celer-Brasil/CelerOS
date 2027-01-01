@@ -42,6 +42,7 @@ static std::atomic<uint32_t> s_svcOverruns{0};
 static std::atomic<uint32_t> s_svcBusyMsMax{0};
 static std::atomic<uint64_t> s_svcBusyMsSum{0};
 static std::atomic<bool> s_memLow{false};
+static std::atomic<bool> s_nativeActive{false};
 
 void noteJsAlloc() {
     uint32_t n = s_jsAlive.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -95,6 +96,10 @@ void noteSvcTick(uint32_t busyMs, uint32_t budgetMs) {
     if (budgetMs > 0 && busyMs > budgetMs) s_svcOverruns.fetch_add(1, std::memory_order_relaxed);
 }
 
+void noteNativeApp(bool active) {
+    s_nativeActive.store(active, std::memory_order_relaxed);
+}
+
 void noteMemLevel(bool low) {
     s_memLow.store(low, std::memory_order_relaxed);
 }
@@ -139,6 +144,7 @@ bool take(Snapshot& out) {
 
     // app JS: mesmas contas do appLaunchFreeHeap para o delta fazer sentido
     out.jsActive = CelerKernel::ctx != nullptr;
+    out.nativeActive = s_nativeActive.load(std::memory_order_relaxed);
     out.jsLaunchFree = (uint32_t)CelerKernel::appLaunchFreeHeap;
     out.jsNowFree = out.heapFree + (uint32_t)heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT);
     out.jsAllocs = s_jsAlive.load(std::memory_order_relaxed);

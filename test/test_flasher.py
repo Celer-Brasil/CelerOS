@@ -194,7 +194,10 @@ class Keep(unittest.TestCase):
     def test_pacote_da_cyd_e_slot_unico(self):
         cfg = json.loads((ROOT / "boards/boards.json").read_text())["boards"]["cyd"]
         self.assertEqual(cfg["partitions"], "partitions_4MB_single.csv")
-        self.assertEqual(F.self_test(), 0)
+        # O esptool de verdade so existe no executavel; o release.yml roda o
+        # --self-test nele.
+        with mock.patch.dict(sys.modules, {"esptool": types.ModuleType("esptool")}):
+            self.assertEqual(F.self_test(), 0)
 
 
 if __name__ == "__main__":

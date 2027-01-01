@@ -20,7 +20,6 @@
 #include <string.h>
 
 #include "../../USBDevice/LogSink.h"
-#include "CelerKernel.h"
 #include "CodeLog.h"
 
 // Faixa do codigo na flash, lida pelos macros do duktape.c (celeros_patch.py)
@@ -33,12 +32,18 @@ const uint32_t* celer_code_store(void* udata, const void* ins, size_t stride, si
 namespace {
 
 constexpr uint32_t kSector = 4096;
-constexpr uint32_t kMax = 128 * 1024;
+// A sobra real do slot em execucao limita o cache (slot unico da CYD: ~525
+// KB; A/B: ~65 KB). O teto so precisa cobrir o maior app + deps da CYD.
+constexpr uint32_t kMax = 384 * 1024;
 // App novo so entra num log com esta folga; senao o log e apagado antes
 constexpr uint32_t kWant = 48 * 1024;
 // Com mais RAM livre que isto o codigo fica nela: le sem passar pelo cache,
 // que no ESP32 instrucao e dado dividem com o interpretador.
 constexpr size_t kPlentyRam = 100 * 1024;
+// App grande (Ajustes 2.10 = 41 KB + ~23 KB de deps): a RAM e mais curta que
+// a velocidade; guarda TODAS as instrucoes na flash desde a primeira funcao.
+constexpr size_t kBigApp = 24 * 1024;
+bool s_force = false;  // sessao atual (app grande ou svchost): cache-first
 
 celer::CodeLog s_log;
 uint32_t s_addr = 0, s_size = 0;
@@ -87,6 +92,7 @@ void open() {
 
 void CodeCache::beginApp(const char* src, size_t len) {
     if (!s_tried) open();
+    s_force = len >= kBigApp;
     if (!s_log.ready()) return;
     uint32_t tag = 2166136261u;
     for (size_t i = 0; i + 4 <= len; i += 4) {
@@ -99,11 +105,24 @@ void CodeCache::beginApp(const char* src, size_t len) {
                      (unsigned)(s_log.words() / 256), wiped ? " (apagado)" : "");
 }
 
+void CodeCache::beginServices() {
+    if (!s_tried) open();
+    s_force = true;
+    if (!s_log.ready()) return;
+    // Um conjunto de servicos por vez: no no-PSRAM o svchost morre em
+    // suspendForApp antes de qualquer app e so renasce depois que o heap do
+    // app foi destruido — nenhum bytecode em uso quando o log e reaproveitado.
+    static constexpr uint32_t kSvcTag = 0x53564331u;  // "SVC1"
+    const bool wiped = s_log.begin(kSvcTag, 16 * 1024 / 4);
+    celer_log_printf("[duk] codigo na flash: %u de %u KB%s\n", (unsigned)(s_log.used() / 256),
+                     (unsigned)(s_log.words() / 256), wiped ? " (apagado)" : "");
+}
+
 const uint32_t* celer_code_store(void* udata, const void* ins, size_t stride, size_t n) {
-    // Servicos ficam na RAM: o heap deles vive atras do app em foreground e
-    // o log pode ser apagado na proxima abertura.
-    if (!s_log.ready() || udata == CelerKernel::kBackgroundHeap) return nullptr;
-    if (heap_caps_get_free_size(MALLOC_CAP_8BIT) + heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT) > kPlentyRam)
+    (void)udata;
+    if (!s_log.ready()) return nullptr;
+    if (!s_force &&
+        heap_caps_get_free_size(MALLOC_CAP_8BIT) + heap_caps_get_free_size(MALLOC_CAP_IRAM_8BIT) > kPlentyRam)
         return nullptr;
     return s_log.store(ins, stride, n);
 }

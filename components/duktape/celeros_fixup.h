@@ -49,6 +49,7 @@ extern duk_bool_t celer_exec_timeout_check(void *udata);
  * inteiras). O slot OTA da CYD e o recurso escasso.
  */
 #if !(defined(CONFIG_SPIRAM) && CONFIG_SPIRAM)
+#undef DUK_USE_PC2LINE
 #undef DUK_USE_HEX_FASTPATH
 #undef DUK_USE_BASE64_FASTPATH
 #undef DUK_USE_PARANOID_DATE_COMPUTATION

@@ -2,6 +2,7 @@
 
 #include "Services.h"
 #include "MemoryManager.h"
+#include "Core/CodeCache.h"
 #if CONFIG_SPIRAM
 #include "ServiceArena.h"
 #include "../OTA/OtaGuard.h"
@@ -390,6 +391,7 @@ bool ensureHeap(uint32_t now) {
     }
     s_heapRetry.waiting = false;
     JSBindings::timersResetSvc();
+    CodeCache::beginServices();  // no-PSRAM: bytecode dos servicos na flash
     celer_log_println("[svc] heap criado");
     return true;
 }
